@@ -25,10 +25,6 @@ export function fmtUSDCompact(v: number): string {
   return "$0";
 }
 
-export function fmtUSD0(v: number): string {
-  return "$" + Math.round(v || 0).toLocaleString("en-US");
-}
-
 export function fmtTok(v: number): string {
   if (v >= 1e9) return (v / 1e9).toFixed(2) + "B";
   if (v >= 1e6) return (v / 1e6).toFixed(1) + "M";

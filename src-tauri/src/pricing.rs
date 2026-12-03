@@ -161,16 +161,10 @@ fn default_tray_mode() -> String {
     "today".to_string()
 }
 
-fn default_monthly_plan_usd() -> f64 {
-    100.0
-}
-
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AppPreferences {
     #[serde(default = "default_tray_mode")]
     pub tray_mode: String, // "today" | "cur_week" | "icon_only"
-    #[serde(default = "default_monthly_plan_usd")]
-    pub monthly_plan_usd: f64,
     /// 本周期起始星期（0=周一 .. 6=周日，默认 0 周一）
     #[serde(default)]
     pub cycle_start_weekday: u8,
@@ -180,7 +174,6 @@ impl Default for AppPreferences {
     fn default() -> Self {
         Self {
             tray_mode: default_tray_mode(),
-            monthly_plan_usd: default_monthly_plan_usd(),
             cycle_start_weekday: 0,
         }
     }
@@ -461,9 +454,6 @@ impl PricingTable {
             if let Ok(content) = fs::read_to_string(path) {
                 if let Ok(mut p) = serde_json::from_str::<AppPreferences>(&content) {
                     p.cycle_start_weekday = p.cycle_start_weekday.min(6);
-                    if !p.monthly_plan_usd.is_finite() || p.monthly_plan_usd < 1.0 {
-                        p.monthly_plan_usd = default_monthly_plan_usd();
-                    }
                     return p;
                 }
             }
@@ -478,9 +468,6 @@ impl PricingTable {
         }
         let mut clean = prefs.clone();
         clean.cycle_start_weekday = clean.cycle_start_weekday.min(6);
-        if !clean.monthly_plan_usd.is_finite() || clean.monthly_plan_usd < 1.0 {
-            clean.monthly_plan_usd = default_monthly_plan_usd();
-        }
         let body = serde_json::to_string_pretty(&clean).map_err(|e| e.to_string())?;
         fs::write(path, body).map_err(|e| e.to_string())
     }

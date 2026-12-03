@@ -310,7 +310,6 @@ impl UsageEngine {
                 )
             })
             .collect();
-        let mut weekly_costs: BTreeMap<String, [f64; 5]> = BTreeMap::new();
 
         for e in &all_events {
             let Some(arr) = daily_map.get_mut(&e.date) else {
@@ -328,9 +327,6 @@ impl UsageEngine {
             b.ccr += e.ccr;
             b.ccw += e.ccw;
             b.co += e.co;
-
-            let wk_key = week_monday_key(&e.date);
-            weekly_costs.entry(wk_key).or_insert([0.0; 5])[idx] += e.cost;
         }
 
         let daily_rows: Vec<SummaryDailyRow> = dates_all
@@ -423,34 +419,6 @@ impl UsageEngine {
             }
         }
 
-        // 取最近最多 4 个完整自然周（剔除进行中的本周；超过 2 周时同时剔除可能不完整的首周）
-        let today_mon = week_monday_key(&today_str);
-        let full_week_vals: Vec<[f64; 5]> = weekly_costs
-            .into_iter()
-            .filter(|(wk, _)| wk.as_str() < today_mon.as_str())
-            .map(|(_, costs)| costs)
-            .collect();
-        let trimmed = if full_week_vals.len() >= 3 {
-            &full_week_vals[1..]
-        } else {
-            &full_week_vals[..]
-        };
-        let recent_full = &trimmed[trimmed.len().saturating_sub(4)..];
-        let full_week_avg = |plat_i: usize| -> f64 {
-            let vals: Vec<f64> = recent_full
-                .iter()
-                .map(|w| w[plat_i])
-                .filter(|&v| v > 0.0)
-                .collect();
-            if vals.is_empty() {
-                0.0
-            } else {
-                vals.iter().sum::<f64>() / vals.len() as f64
-            }
-        };
-        let cl_avg = full_week_avg(2);
-        let cx_avg = full_week_avg(1);
-
         let cur_week_map = PlatformCostMap {
             antigravity: round2(cur_week_costs[0]),
             codex: round2(cur_week_costs[1]),
@@ -493,10 +461,6 @@ impl UsageEngine {
                 zc_unpriced: zc.unpriced.clone(),
                 dsh_unpriced: dsh_res.unpriced.clone(),
                 dsh_zst_files: dsh_res.zst_files,
-                ag_cur_week_cost: round2(cur_week_costs[0]),
-                cx_cur_week_cost: round2(cur_week_costs[1]),
-                cl_full_weeks_avg: round2(cl_avg),
-                cx_full_weeks_avg: round2(cx_avg),
             },
             sessions: sessions_map,
             daily: daily_rows,
@@ -849,14 +813,6 @@ fn platform_idx(p: &str) -> usize {
         "zcode" => 3,
         _ => 4,
     }
-}
-
-fn week_monday_key(date_str: &str) -> String {
-    let Ok(nd) = NaiveDate::parse_from_str(date_str, "%Y-%m-%d") else {
-        return date_str.to_string();
-    };
-    let offset = nd.weekday().num_days_from_monday() as i64;
-    (nd - Duration::days(offset)).format("%Y-%m-%d").to_string()
 }
 
 /// 按起始星期（0=周一 .. 6=周日）计算包含 ref_day 的周期起始日

@@ -594,22 +594,6 @@ button, input, select {
   transition: width 0.35s cubic-bezier(0.22, 1, 0.36, 1);
 }
 
-.ledger-cols-3 {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 0;
-}
-.ledger-cols-3 > .lcol {
-  padding: 8px 18px 8px 0;
-}
-.ledger-cols-3 > .lcol + .lcol {
-  border-left: 1px solid var(--line);
-  padding-left: 18px;
-}
-.ledger-cols-3 > .lcol:last-child {
-  padding-right: 0;
-}
-
 .ledger-cols-5 {
   display: grid;
   grid-template-columns: repeat(5, minmax(0, 1fr));
@@ -961,13 +945,6 @@ tfoot td {
   background: transparent;
 }
 
-/* 滑块 */
-input[type="range"] {
-  width: 100%;
-  accent-color: var(--ink);
-  cursor: pointer;
-}
-
 /* 设置抽屉 */
 .modal-backdrop {
   position: fixed;
@@ -1252,7 +1229,6 @@ input[type="range"] {
   .split-main,
   .split-2,
   .split-3,
-  .ledger-cols-3,
   .ledger-cols-5 {
     grid-template-columns: 1fr;
   }
@@ -1278,8 +1254,6 @@ input[type="range"] {
   .split-main > .pane:last-child,
   .split-3 > .pane,
   .split-3 > .pane + .pane,
-  .ledger-cols-3 > .lcol,
-  .ledger-cols-3 > .lcol + .lcol,
   .ledger-cols-5 > .lcol,
   .ledger-cols-5 > .lcol + .lcol {
     border-left: 0;
@@ -1289,7 +1263,6 @@ input[type="range"] {
   .split-2 > .pane + .pane,
   .split-main > .pane + .pane,
   .split-3 > .pane + .pane,
-  .ledger-cols-3 > .lcol + .lcol,
   .ledger-cols-5 > .lcol + .lcol {
     border-top: 1px solid var(--line);
     padding-top: 20px;

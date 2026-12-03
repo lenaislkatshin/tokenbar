@@ -31,7 +31,6 @@ export interface PricingTable {
 
 export interface AppPreferences {
   tray_mode: "today" | "cur_week" | "icon_only" | string;
-  monthly_plan_usd: number;
   cycle_start_weekday: number;
 }
 
@@ -177,10 +176,6 @@ export interface SummaryMeta {
   zc_unpriced: Record<string, number>;
   dsh_unpriced: Record<string, number>;
   dsh_zst_files: number;
-  ag_cur_week_cost: number;
-  cx_cur_week_cost: number;
-  cl_full_weeks_avg: number;
-  cx_full_weeks_avg: number;
 }
 
 export interface SummaryData {

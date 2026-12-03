@@ -141,10 +141,6 @@ pub struct SummaryMeta {
     pub zc_unpriced: BTreeMap<String, u64>,
     pub dsh_unpriced: BTreeMap<String, u64>,
     pub dsh_zst_files: u64,
-    pub ag_cur_week_cost: f64,
-    pub cx_cur_week_cost: f64,
-    pub cl_full_weeks_avg: f64,
-    pub cx_full_weeks_avg: f64,
 }
 
 #[derive(Debug, Clone, Serialize, Default)]

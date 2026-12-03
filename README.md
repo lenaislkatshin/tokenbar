@@ -11,12 +11,11 @@
   - Claude Code：`~/.claude/projects/**/*.jsonl`（完整解析多轮 `iterations` 与 5m/1h 缓存写）
   - Zcode：`~/.zcode/cli/db/db.sqlite`（含 `-wal`）
   - DeepSeek Harness：`~/.dsh/sessions/**/session.v4.jsonl.zstd`（按 UTC 自动区分高峰与非高峰半价）
-- **九大视图（默认 Token 优先展示，费用随时对照切换）**：
+- **八大视图（默认 Token 优先展示，费用随时对照切换）**：
   - **总览（`⌘1`）**：五家总 Token 消耗、日均与缓存命中率、API 等价费用对照、五平台 Token 比例直尺与 14 天微折线、按日/按周趋势图（支持 Token / 费用 / 调用切换）、Token/费用构成与主力模型排行。
   - **实时动态（`⌘2`）**：今日 Token 实时汇总、过去 24 小时 30 分钟分箱走势、今日活跃会话与最近 60 条调用流水，支持单平台联动筛选。
   - **模型账单（`⌘3`）**：跨五家、默认按总 Token 降序、可搜索且支持任意列排序的全量模型明细与合计；未定价模型保留全部 Token 统计并提示补录单价。
-  - **套餐测算（`⌘4`）**：按本机实测周耗与额度占比测算订阅杠杆，支持自定义月费基准与利用率。
-  - **五端专项（`⌘5`–`⌘9`）**：Antigravity、Codex、Claude Code、Zcode、DeepSeek Harness 各自的活动日历、趋势、7×24 矩阵、模型明细、模式/强度/通道分布、项目与工具排行及全量会话明细。
+  - **五端专项（`⌘4`–`⌘8`）**：Antigravity、Codex、Claude Code、Zcode、DeepSeek Harness 各自的活动日历、趋势、7×24 矩阵、模型明细、模式/强度/通道分布、项目与工具排行及全量会话明细。
 - **偏好与动态单价（`⌘,`）**：支持登录 Mac 自动启动、自定义本周期起始日（周一至周日）、浅色/深色/跟随系统主题切换，以及五家 API 单价表可视化编辑（含 Claude 5m/1h 缓存写与 Codex 长上下文阈值，仅增量持久化改动项至 `~/Library/Application Support/com.tokenbar.desktop/`）。
 
 ## 目录结构
@@ -30,7 +29,7 @@ tokenbar/
 │   ├── App.tsx
 │   ├── styles/tokens.css     # 双主题设计令牌与去卡片化网格样式
 │   ├── components/           # 堆叠图、活动日历、7×24 矩阵、微折线等组件
-│   └── views/                # 总览、实时、账单、套餐、五端专项与设置抽屉
+│   └── views/                # 总览、实时、账单、五端专项与设置抽屉
 └── src-tauri/                # Tauri v2 + Rust 原生后端
     ├── Cargo.toml
     ├── tauri.conf.json
@@ -77,8 +76,8 @@ cargo test --release --manifest-path src-tauri/Cargo.toml -- --nocapture
 
 ## 常用快捷键
 
-- `⌘1`–`⌘4`：总览、实时动态、模型账单、套餐测算
-- `⌘5`–`⌘9`：Antigravity、Codex、Claude Code、Zcode、DeepSeek Harness
+- `⌘1`–`⌘3`：总览、实时动态、模型账单
+- `⌘4`–`⌘8`：Antigravity、Codex、Claude Code、Zcode、DeepSeek Harness
 - `⌘R`：立即全量校验并刷新数据
 - `⌘D`：切换浅色 / 深色主题
 - `⌘,`：打开设置与单价表

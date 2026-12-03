@@ -19,7 +19,6 @@ import { AnimatedNumber } from "./components/AnimatedNumber";
 import { OverviewView } from "./views/OverviewView";
 import { LiveView } from "./views/LiveView";
 import { ModelsView } from "./views/ModelsView";
-import { PlansView } from "./views/PlansView";
 import { AntigravityView } from "./views/AntigravityView";
 import { CodexView } from "./views/CodexView";
 import { ClaudeView } from "./views/ClaudeView";
@@ -31,7 +30,6 @@ type NavView =
   | "overview"
   | "live"
   | "models"
-  | "plans"
   | "antigravity"
   | "codex"
   | "claude"
@@ -42,19 +40,17 @@ const VIEW_SHORTCUTS: Record<string, NavView> = {
   "1": "overview",
   "2": "live",
   "3": "models",
-  "4": "plans",
-  "5": "antigravity",
-  "6": "codex",
-  "7": "claude",
-  "8": "zcode",
-  "9": "dsh",
+  "4": "antigravity",
+  "5": "codex",
+  "6": "claude",
+  "7": "zcode",
+  "8": "dsh",
 };
 
 const VIEW_TITLES: Record<NavView, string> = {
   overview: "总览",
   live: "实时动态",
   models: "模型账单",
-  plans: "套餐测算",
   antigravity: "Antigravity",
   codex: "Codex",
   claude: "Claude Code",
@@ -253,7 +249,6 @@ export function App() {
               ["overview", "总览"],
               ["live", "实时动态"],
               ["models", "模型账单"],
-              ["plans", "套餐测算"],
             ] as [NavView, string][]
           ).map(([id, label]) => (
             <button
@@ -425,7 +420,6 @@ export function App() {
                   onPlatformChange={setPlatform}
                 />
               )}
-              {view === "plans" && <PlansView data={data} />}
               {view === "antigravity" && <AntigravityView data={data} />}
               {view === "codex" && <CodexView data={data} />}
               {view === "claude" && <ClaudeView data={data} />}
