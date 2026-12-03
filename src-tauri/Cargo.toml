@@ -1,0 +1,29 @@
+[package]
+name = "tokenbar"
+version = "1.0.0"
+description = "本机 AI 实时用量与算力账本"
+authors = ["TokenBar"]
+edition = "2021"
+
+[lib]
+name = "tokenbar_lib"
+crate-type = ["rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = ["tray-icon", "image-png"] }
+tauri-plugin-autostart = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+rusqlite = { version = "0.32", features = ["bundled"] }
+zstd = "0.13"
+rayon = "1.10"
+chrono = { version = "0.4", features = ["serde"] }
+notify = "7"
+walkdir = "2"
+
+[profile.release]
+strip = "none"
+
