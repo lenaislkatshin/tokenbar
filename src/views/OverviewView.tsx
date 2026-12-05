@@ -222,7 +222,7 @@ export function OverviewView({
           value={range}
           onChange={onRangeChange}
           options={[
-            { value: "all", label: `全部 (${S.days}天)` },
+            { value: "all", label: "全部" },
             { value: "d90", label: "90 天" },
             { value: "d30", label: "30 天" },
             { value: "week", label: "7 天" },
@@ -240,43 +240,32 @@ export function OverviewView({
 
       <section className="band band-tight">
         <div className="hero-ledger">
-          <div className="hero-lead">
+          <div
+            className="hero-lead"
+            title={`活跃 ${agg.activeDays} / ${filteredDaily.length} 天 · 日均 ${fmtTok(dayAvgTok)} · 均次 ${t.n ? fmtTok(totalTok / t.n) : "0"}`}
+          >
             <div className="kicker">总 Token 消耗</div>
             <div className="figure-xl">
               <AnimatedNumber value={totalTok} formatter={(v) => fmtTok(v)} />
             </div>
-            <div className="sub-facts num">
-              <span>
-                活跃 <strong>{agg.activeDays}</strong> / {filteredDaily.length} 天
-              </span>
-              <span>
-                日均 <strong>{fmtTok(dayAvgTok)}</strong>
-              </span>
-              <span>
-                均次 <strong>{t.n ? fmtTok(totalTok / t.n) : "0"}</strong>
-              </span>
-            </div>
           </div>
 
           <div className="kpi-columns">
-            <div className="kpi-col">
+            <div className="kpi-col" title={`日均 ${fmtUSD(dayAvgCost)}`}>
               <span className="kpi-label">API 等价费用</span>
               <span className="kpi-val">
                 <AnimatedNumber value={t.cost} formatter={(v) => fmtUSD(v)} />
               </span>
-              <span className="kpi-sub num">日均 {fmtUSD(dayAvgCost)}</span>
             </div>
-            <div className="kpi-col">
+            <div className="kpi-col" title={`${fmtInt(agg.sessions)} 会话`}>
               <span className="kpi-label">API 请求</span>
               <span className="kpi-val">
                 <AnimatedNumber value={t.n} formatter={fmtInt} />
               </span>
-              <span className="kpi-sub num">{fmtInt(agg.sessions)} 会话</span>
             </div>
-            <div className="kpi-col">
+            <div className="kpi-col" title={`缓存读 ${fmtTok(t.cr)} · 输出 ${fmtTok(t.out)}`}>
               <span className="kpi-label">缓存命中</span>
               <span className="kpi-val num">{cacheHit.toFixed(1)}%</span>
-              <span className="kpi-sub num">输出 {fmtTok(t.out)}</span>
             </div>
           </div>
         </div>
@@ -316,7 +305,7 @@ export function OverviewView({
                   className="plat-strip-btn"
                   style={{ width: "100%", padding: "5px 6px", opacity: selected ? 1 : 0.32 }}
                   onClick={() => onNavigate(pid)}
-                  title={`查看 ${pm.name} 详情（右侧微折线为近 14 天 Token 走势）`}
+                  title={`${pm.name} · ${fmtTok(tok)} (${fmtPct(share)}) · ${fmtUSD(b.cost)} · ${fmtInt(b.n)} 次请求 · ${fmtInt(sessCnt)} 会话`}
                 >
                   <div
                     style={{
@@ -357,21 +346,6 @@ export function OverviewView({
                       {fmtTok(tok)}
                     </span>
                     <Sparkline values={sparklines[pid]} color={pm.cssVar} width={52} height={18} />
-                  </div>
-                  <div
-                    className="num text-muted"
-                    style={{
-                      display: "flex",
-                      justifyContent: "space-between",
-                      width: "100%",
-                      fontSize: 10.5,
-                      marginTop: 2,
-                    }}
-                  >
-                    <span>
-                      {fmtInt(b.n)} 次 · {fmtInt(sessCnt)}
-                    </span>
-                    <span>{fmtUSD(b.cost)}</span>
                   </div>
                 </button>
               </div>
@@ -470,9 +444,12 @@ export function OverviewView({
                   const val = topModelMetric === "tok" ? mTok : m.cost;
                   const pct = topModelTotal > 0 ? (val / topModelTotal) * 100 : 0;
                   const primaryStr = topModelMetric === "tok" ? fmtTok(mTok) : fmtUSD(m.cost);
-                  const secondaryStr = topModelMetric === "tok" ? fmtUSD(m.cost) : fmtTok(mTok);
                   return (
-                    <div className="rank-item" key={`${m.platform}-${m.model}`}>
+                    <div
+                      className="rank-item"
+                      key={`${m.platform}-${m.model}`}
+                      title={`${m.model} · ${pm.navName} · ${fmtTok(mTok)} · ${fmtUSD(m.cost)} · ${fmtInt(m.n)} 次`}
+                    >
                       <div className="rank-top">
                         <span className="rank-name">
                           <ModelLogo
@@ -486,7 +463,6 @@ export function OverviewView({
                         <span className="num rank-val-group">
                           <strong style={{ fontWeight: 600 }}>{primaryStr}</strong>
                           <span className="rank-share">{fmtPct(pct)}</span>
-                          <span className="rank-secondary">{secondaryStr}</span>
                         </span>
                       </div>
                       <div className="hair-track hair-track-lg">

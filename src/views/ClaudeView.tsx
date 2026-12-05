@@ -385,7 +385,6 @@ export function ClaudeView({
     <div className="sheet">
       <AgentFilterBar<TokMode>
         accentVar="var(--cl)"
-        dayCount={D.day_count}
         range={st.range}
         onRangeChange={st.setRange}
         metric={st.metric}

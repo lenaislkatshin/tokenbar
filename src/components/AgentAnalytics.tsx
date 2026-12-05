@@ -188,7 +188,10 @@ export function AgentSummaryRibbon({
   return (
     <section className="band band-compact">
       <div className="agent-ribbon">
-        <div className="ribbon-lead">
+        <div
+          className="ribbon-lead"
+          title={`日均 ${fmtTok(activeDays ? totalTok / activeDays : 0)} · ${activeDays} 活跃天`}
+        >
           <span className="ribbon-kicker">
             <PlatformLogo platform={platform} size={12} color={accentVar} />
             Token 消耗
@@ -196,33 +199,24 @@ export function AgentSummaryRibbon({
           <div className="ribbon-figure">
             <AnimatedNumber value={totalTok} formatter={(v) => fmtTok(v)} />
           </div>
-          <span className="ribbon-meta num">
-            日均 {fmtTok(activeDays ? totalTok / activeDays : 0)} · {activeDays} 活跃天
-          </span>
         </div>
 
         <div className="ribbon-cols">
-          <div className="ribbon-col">
+          <div className="ribbon-col" title={`日均 ${fmtUSD(activeDays ? cost / activeDays : 0)}`}>
             <span className="ribbon-label">API 等价费用</span>
             <span className="ribbon-val num">{fmtUSD(cost)}</span>
-            <span className="ribbon-sub num">
-              日均 {fmtUSD(activeDays ? cost / activeDays : 0)}
-            </span>
           </div>
-          <div className="ribbon-col">
+          <div className="ribbon-col" title={`${fmtInt(sessionsCount)} 会话`}>
             <span className="ribbon-label">API 请求</span>
             <span className="ribbon-val num">{fmtInt(reqs)}</span>
-            <span className="ribbon-sub num">{fmtInt(sessionsCount)} 会话</span>
           </div>
-          <div className="ribbon-col">
-            <span className="ribbon-label">提问与时长</span>
-            <span className="ribbon-val num">{fmtInt(prompts)}</span>
-            <span className="ribbon-sub num">{fmtDuration(activeMin)}</span>
+          <div className="ribbon-col" title={`${fmtInt(prompts)} 次提问`}>
+            <span className="ribbon-label">活跃时长</span>
+            <span className="ribbon-val num">{fmtDuration(activeMin)}</span>
           </div>
-          <div className="ribbon-col">
+          <div className="ribbon-col" title={`缓存读 ${fmtTok(totalCr)}`}>
             <span className="ribbon-label">缓存命中</span>
             <span className="ribbon-val num">{cacheHit.toFixed(1)}%</span>
-            <span className="ribbon-sub num">缓存读 {fmtTok(totalCr)}</span>
           </div>
         </div>
       </div>
@@ -427,7 +421,6 @@ export function ModelRankPane({
         : rankBy === "reqs"
           ? `${fmtInt(m.reqs)} 次`
           : fmtTok(m.tok);
-    const secondaryStr = rankBy === "cost" ? fmtTok(m.tok) : fmtUSD(m.cost);
 
     return (
       <>
@@ -448,7 +441,6 @@ export function ModelRankPane({
               {primaryStr}
             </strong>
             <span className="rank-share">{fmtPct(share)}</span>
-            <span className="rank-secondary">{secondaryStr}</span>
           </span>
         </div>
         <div className="hair-track hair-track-lg">
@@ -487,7 +479,11 @@ export function ModelRankPane({
           }
         >
           {shown.map((m) => (
-            <div className="rank-item" key={m.key}>
+            <div
+              className="rank-item"
+              key={m.key}
+              title={`${m.label} · ${fmtTok(m.tok)} · ${fmtUSD(m.cost)} · ${fmtInt(m.reqs)} 次`}
+            >
               {renderRowInner(m, false)}
             </div>
           ))}

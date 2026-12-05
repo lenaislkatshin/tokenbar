@@ -308,7 +308,6 @@ export function AntigravityView({
     <div className="sheet">
       <AgentFilterBar<TokMode>
         accentVar="var(--ag)"
-        dayCount={D.day_count}
         range={st.range}
         onRangeChange={st.setRange}
         metric={st.metric}

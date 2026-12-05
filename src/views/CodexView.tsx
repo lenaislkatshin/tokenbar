@@ -318,7 +318,6 @@ export function CodexView({
     <div className="sheet">
       <AgentFilterBar<TokMode>
         accentVar="var(--cx)"
-        dayCount={D.day_count}
         range={st.range}
         onRangeChange={st.setRange}
         metric={st.metric}

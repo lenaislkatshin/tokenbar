@@ -90,7 +90,6 @@ export function useAgentDetailState<TTokMode extends string>(
 /** 五端专项页顶部吸顶筛选栏 */
 export function AgentFilterBar<TTokMode extends string>({
   accentVar,
-  dayCount,
   range,
   onRangeChange,
   metric,
@@ -100,7 +99,6 @@ export function AgentFilterBar<TTokMode extends string>({
   tokModeOptions,
 }: {
   accentVar: string;
-  dayCount: number;
   range: DetailRangeId;
   onRangeChange: (r: DetailRangeId) => void;
   metric: AgentMetricId;
@@ -118,7 +116,7 @@ export function AgentFilterBar<TTokMode extends string>({
           value={range}
           onChange={onRangeChange}
           options={[
-            { value: "all", label: `全部 (${dayCount}天)` },
+            { value: "all", label: "全部" },
             { value: "90", label: "90 天" },
             { value: "30", label: "30 天" },
             { value: "7", label: "7 天" },

@@ -301,7 +301,6 @@ export function ModelsView({
                 const mColor = modelColorMap.get(`${r.platform}-${r.model}`) || pm.cssVar;
                 const tok = rowTokens(r);
                 const tps = rowTps(r);
-                const decTps = rowDecTps(r);
                 const val = rankVal(r);
                 const share = (val / rankSum) * 100;
                 const primaryStr =
@@ -312,23 +311,16 @@ export function ModelsView({
                       : rankMetric === "tps"
                         ? fmtTps(tps)
                         : fmtTok(tok);
-                const speedSuffix = tps !== null ? ` · ${fmtTps(tps, "short")}` : "";
-                const secondaryStr =
-                  rankMetric === "cost"
-                    ? `${fmtTok(tok)} · ${fmtInt(r.n)} 次${speedSuffix}`
-                    : rankMetric === "n"
-                      ? `${fmtTok(tok)} · ${fmtUSD(r.cost)}${speedSuffix}`
-                      : rankMetric === "tps"
-                        ? decTps !== null
-                          ? `纯解码 ${fmtTps(decTps, "short")} · ${fmtInt(r.n)} 次`
-                          : `${fmtTok(tok)} · ${fmtInt(r.n)} 次`
-                        : `${fmtUSD(r.cost)} · ${fmtInt(r.n)} 次${speedSuffix}`;
+                const speedTip = rowSpeedTip(r);
+                const itemTip = [
+                  `${r.model} · ${pm.navName}`,
+                  `${fmtTok(tok)} · ${fmtUSD(r.cost)} · ${fmtInt(r.n)} 次`,
+                  speedTip,
+                ]
+                  .filter(Boolean)
+                  .join(" · ");
                 return (
-                  <div
-                    className="rank-item"
-                    key={`${r.platform}-${r.model}`}
-                    title={rowSpeedTip(r)}
-                  >
+                  <div className="rank-item" key={`${r.platform}-${r.model}`} title={itemTip}>
                     <div className="rank-top">
                       <span className="rank-name">
                         <span className="num text-muted" style={{ fontSize: 11, width: 18 }}>
@@ -336,16 +328,12 @@ export function ModelsView({
                         </span>
                         <ModelLogo model={r.model} platform={r.platform} size={13} color={mColor} />
                         <span style={{ fontWeight: 500 }}>{r.model}</span>
-                        <span className="text-muted" style={{ fontSize: 11 }}>
-                          {pm.navName}
-                        </span>
                       </span>
-                      <span className="num rank-val-group" style={{ gap: 10 }}>
+                      <span className="num rank-val-group">
                         <strong style={{ fontWeight: 600 }}>{primaryStr}</strong>
                         {rankMetric !== "tps" && (
                           <span className="rank-share">{fmtPct(share)}</span>
                         )}
-                        <span className="rank-secondary-wide">{secondaryStr}</span>
                       </span>
                     </div>
                     <div className="hair-track hair-track-lg">
@@ -428,9 +416,8 @@ export function ModelsView({
                           {r.model}
                         </span>
                       </td>
-                      <td className="num">
+                      <td className="num" title={`占总 Token ${share.toFixed(1)}%`}>
                         <strong style={{ fontWeight: 600 }}>{fmtTok(tok)}</strong>
-                        <span className="cell-sub-share">{share.toFixed(1)}%</span>
                       </td>
                       <td className="num">{fmtInt(r.sessions)}</td>
                       <td className="num">{fmtInt(r.n)}</td>

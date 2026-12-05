@@ -139,7 +139,14 @@ export function LiveView({ data, onNavigate }: LiveViewProps) {
 
       <section className="band band-tight">
         <div className="hero-ledger">
-          <div className="hero-lead">
+          <div
+            className="hero-lead"
+            title={
+              platFilter === "all"
+                ? `均次 ${fmtTok(avgTokPerReq)} · 输出 ${fmtTok(todayStats.out)} · 活跃 ${activePlatCount} / ${ALL_PLATFORMS.length} 平台`
+                : `均次 ${fmtTok(avgTokPerReq)} · 输出 ${fmtTok(todayStats.out)}`
+            }
+          >
             <div className="kicker">
               {platFilter === "all"
                 ? "今日 Token 消耗"
@@ -148,42 +155,30 @@ export function LiveView({ data, onNavigate }: LiveViewProps) {
             <div className="figure-xl">
               <AnimatedNumber value={heroTodayTokens} formatter={(v) => fmtTok(v)} />
             </div>
-            <div className="sub-facts num">
-              <span>
-                均次 <strong>{fmtTok(avgTokPerReq)}</strong>
-              </span>
-              <span>
-                输出 <strong>{fmtTok(todayStats.out)}</strong>
-              </span>
-              {platFilter === "all" && (
-                <span>
-                  活跃 <strong>{activePlatCount}</strong> / {ALL_PLATFORMS.length} 平台
-                </span>
-              )}
-            </div>
           </div>
 
           <div className="kpi-columns">
-            <div className="kpi-col">
+            <div
+              className="kpi-col"
+              title={`均次 ${heroTodayReqs ? fmtUSD(heroTodayCost / heroTodayReqs, 3) : "$0.000"}`}
+            >
               <span className="kpi-label">今日费用</span>
               <span className="kpi-val">
                 <AnimatedNumber value={heroTodayCost} formatter={(v) => fmtUSD(v)} />
               </span>
-              <span className="kpi-sub num">
-                均次 {heroTodayReqs ? fmtUSD(heroTodayCost / heroTodayReqs, 3) : "$0.000"}
-              </span>
             </div>
-            <div className="kpi-col">
+            <div className="kpi-col" title={`${filteredSessions.length} 活跃会话`}>
               <span className="kpi-label">今日请求</span>
               <span className="kpi-val">
                 <AnimatedNumber value={heroTodayReqs} formatter={fmtInt} />
               </span>
-              <span className="kpi-sub num">{filteredSessions.length} 活跃会话</span>
             </div>
-            <div className="kpi-col">
+            <div
+              className="kpi-col"
+              title={`缓存读 ${fmtTok(todayStats.cr)} · 输出 ${fmtTok(todayStats.out)}`}
+            >
               <span className="kpi-label">缓存命中</span>
               <span className="kpi-val num">{todayStats.cacheHit.toFixed(1)}%</span>
-              <span className="kpi-sub num">缓存读 {fmtTok(todayStats.cr)}</span>
             </div>
           </div>
         </div>
@@ -255,7 +250,6 @@ export function LiveView({ data, onNavigate }: LiveViewProps) {
                     </div>
                     <div className="live-plat-bottom num">
                       <span className="live-plat-tok">{fmtTok(tok)}</span>
-                      {!isIdle && <span className="live-plat-cost">{fmtUSD(cost)}</span>}
                     </div>
                   </button>
                 </div>
@@ -269,8 +263,7 @@ export function LiveView({ data, onNavigate }: LiveViewProps) {
               <span>
                 {heroTodayTokens > 0 ? (
                   <>
-                    今日占全平台 <strong>{fmtPct(singlePlatShare)}</strong>（
-                    {fmtTok(heroTodayTokens)} / {fmtTok(live.today_tokens)}）
+                    今日占全平台 <strong>{fmtPct(singlePlatShare)}</strong>
                   </>
                 ) : (
                   `${PLATFORM_META[platFilter].navName} 今日暂无消耗`
@@ -317,18 +310,17 @@ export function LiveView({ data, onNavigate }: LiveViewProps) {
       <section className="band">
         <div className="band-head">
           <h2 className="band-title">今日活跃会话</h2>
-          <div className="inline-row" style={{ gap: 10 }}>
-            <span className="band-meta num">{filteredSessions.length} 个</span>
-            {filteredSessions.length > 12 && (
-              <button
-                type="button"
-                className="link-btn"
-                onClick={() => setShowAllSessions((v) => !v)}
-              >
-                {showAllSessions ? "收起至前 12 个" : `展开全部 ${filteredSessions.length} 个`}
-              </button>
-            )}
-          </div>
+          {filteredSessions.length > 12 ? (
+            <button
+              type="button"
+              className="link-btn"
+              onClick={() => setShowAllSessions((v) => !v)}
+            >
+              {showAllSessions ? "收起至前 12 个" : `展开全部 ${filteredSessions.length} 个`}
+            </button>
+          ) : (
+            <span className="band-meta num">{filteredSessions.length}</span>
+          )}
         </div>
         {filteredSessions.length === 0 ? (
           <div className="empty-note">今日暂无活跃会话</div>
@@ -383,7 +375,7 @@ export function LiveView({ data, onNavigate }: LiveViewProps) {
       <section className="band">
         <div className="band-head">
           <h2 className="band-title">调用流水</h2>
-          <span className="band-meta num">最近 {filteredEvents.length} 条</span>
+          <span className="band-meta num">{filteredEvents.length}</span>
         </div>
         {filteredEvents.length === 0 ? (
           <div className="empty-note">暂无调用流水</div>

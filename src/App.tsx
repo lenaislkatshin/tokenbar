@@ -351,11 +351,10 @@ export function App() {
             type="button"
             className="sidebar-foot"
             onClick={() => setView("live")}
-            title="查看今日实时动态"
+            title={`今日 ${fmtUSD(live.today_cost)} · ${fmtInt(live.today_requests)} 次请求`}
           >
             <div className="sf-label">
               <span>今日 Token</span>
-              <span className="num">{live.today_date.slice(5)}</span>
             </div>
             <div className="sf-amount">
               <AnimatedNumber value={live.today_tokens} formatter={(v) => fmtTok(v)} />
@@ -371,9 +370,7 @@ export function App() {
                 />
               ))}
             </div>
-            <div className="sf-meta num">
-              {fmtUSD(live.today_cost)} · {fmtInt(live.today_requests)} 次请求
-            </div>
+            <div className="sf-meta num">{fmtUSD(live.today_cost)}</div>
           </button>
         )}
       </aside>
