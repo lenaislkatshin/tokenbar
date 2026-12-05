@@ -374,31 +374,32 @@ export function OverviewView({
       </section>
 
       <section className="band band-tight">
+        <div className="band-head">
+          <h2 className="band-title">{trendTitleOf(chartMode)}</h2>
+          <div className="toolbar-row">
+            <SegmentedControl<TrendGrain>
+              value={chartMode}
+              onChange={setChartMode}
+              options={[
+                { value: "daily", label: "按日" },
+                { value: "weekly", label: "按周" },
+                { value: "monthly", label: "按月" },
+              ]}
+            />
+            <span className="seg-sep" />
+            <SegmentedControl<TrendMetric>
+              value={metric}
+              onChange={setMetric}
+              options={[
+                { value: "tok", label: "Token" },
+                { value: "cost", label: "费用" },
+                { value: "n", label: "请求" },
+              ]}
+            />
+          </div>
+        </div>
+
         <StackedBarChart
-          headerTitle={trendTitleOf(chartMode)}
-          headerControls={
-            <div className="toolbar-row">
-              <SegmentedControl<TrendGrain>
-                value={chartMode}
-                onChange={setChartMode}
-                options={[
-                  { value: "daily", label: "按日" },
-                  { value: "weekly", label: "按周" },
-                  { value: "monthly", label: "按月" },
-                ]}
-              />
-              <span className="seg-sep" />
-              <SegmentedControl<TrendMetric>
-                value={metric}
-                onChange={setMetric}
-                options={[
-                  { value: "tok", label: "Token" },
-                  { value: "cost", label: "费用" },
-                  { value: "n", label: "请求" },
-                ]}
-              />
-            </div>
-          }
           bins={trendBins}
           series={CHART_SERIES}
           formatAxis={formatAxis}
