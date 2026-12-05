@@ -18,18 +18,18 @@
   --accent-ink-fg: #fafafa;
 
   /* 五端语义色（低饱和度区分，适配高密度图表） */
-  --ag: #7869be; /* Antigravity：蓝铃紫 */
+  --ag: #9890be; /* Antigravity：柔雾淡紫 */
   --cx: #3a7e6c; /* Codex：薄荷绿 */
   --cl: #b56542; /* Claude Code：陶土橘 */
   --zc: #4e5563; /* Zcode：石板灰 */
   --dsh: #3d699e; /* DeepSeek Harness：深海蓝 */
 
   /* 模型家族五阶色板（1=最深主力 → 5=最浅次级，同家族统一色相） */
-  --ag-1: #5f4fa8;
-  --ag-2: #7869be;
-  --ag-3: #9285cc;
-  --ag-4: #ada3da;
-  --ag-5: #c9c2e8;
+  --ag-1: #857dae;
+  --ag-2: #9890be;
+  --ag-3: #ada6cc;
+  --ag-4: #c3bddb;
+  --ag-5: #d9d5ea;
   --cx-1: #296c5a;
   --cx-2: #3f8673;
   --cx-3: #58a08c;
@@ -91,18 +91,18 @@
   --accent-ink: #eeece7;
   --accent-ink-fg: #111214;
 
-  --ag: #a99ce6; /* Antigravity：浅蓝铃紫 */
+  --ag: #b4aed1; /* Antigravity：柔雾浅紫 */
   --cx: #68b39d; /* Codex：浅薄荷绿 */
   --cl: #cc8563; /* Claude Code：暖杏陶橘 */
   --zc: #a2acb9; /* Zcode：银石板灰 */
   --dsh: #6894c9; /* DeepSeek Harness：柔雾蓝 */
 
   /* 模型家族五阶色板（深色模式：1=最明晰主力 → 5=最沉静次级） */
-  --ag-1: #b0a3ea;
-  --ag-2: #9486d1;
-  --ag-3: #796bb5;
-  --ag-4: #5f5296;
-  --ag-5: #493f75;
+  --ag-1: #beb8da;
+  --ag-2: #a8a1c6;
+  --ag-3: #8f88ad;
+  --ag-4: #767093;
+  --ag-5: #5e5977;
   --cx-1: #74bda7;
   --cx-2: #59a38e;
   --cx-3: #438875;
