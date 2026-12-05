@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ChevronLeft, ChevronRight } from "lucide-react";
 import {
   AxisScaleMode,
@@ -39,6 +39,8 @@ interface StackedBarChartProps {
   emptyText?: string;
   showLegend?: boolean;
   seriesNoun?: string;
+  headerTitle?: ReactNode;
+  headerControls?: ReactNode;
   onSelectBin?: (bin: ChartBin, idx: number) => void;
 }
 
@@ -57,6 +59,8 @@ export function StackedBarChart({
   emptyText = "当前范围暂无记录",
   showLegend = false,
   seriesNoun = "系列",
+  headerTitle,
+  headerControls,
   onSelectBin,
 }: StackedBarChartProps) {
   const [hoverIdx, setHoverIdx] = useState(-1);
@@ -215,10 +219,13 @@ export function StackedBarChart({
       ? `${visibleBins[0].fullLabel} – ${visibleBins[visibleBins.length - 1].fullLabel}`
       : "";
 
-  const renderLegend = () => {
+  const renderLegend = (inline = false) => {
     if (visibleLegend.length === 0 && !isWindowed) return null;
     return (
-      <div className="chart-legend" aria-label={`图例（点击多选组合${seriesNoun}）`}>
+      <div
+        className={`chart-legend ${inline ? "chart-legend-inline" : ""}`}
+        aria-label={`图例（点击多选组合${seriesNoun}）`}
+      >
         <div className="chart-legend-items">
           {visibleLegend.map((s) => {
             const isSelected = activeSet !== null && activeSet.has(s.key);
@@ -306,12 +313,27 @@ export function StackedBarChart({
     );
   };
 
+  const renderHeaderOrLegend = () => {
+    if (headerTitle !== undefined) {
+      return (
+        <div className="band-head">
+          <div className="chart-head-left">
+            <h2 className="band-title">{headerTitle}</h2>
+            {renderLegend(true)}
+          </div>
+          {headerControls}
+        </div>
+      );
+    }
+    return renderLegend(false);
+  };
+
   const hasAnyData = useMemo(() => bins.some((b) => binTotalOf(b) > 0), [bins, binTotalOf]);
 
   if (!bins.length || !hasAnyData) {
     return (
       <div>
-        {renderLegend()}
+        {renderHeaderOrLegend()}
         <div
           style={{
             height,
@@ -424,7 +446,7 @@ export function StackedBarChart({
         setTip(null);
       }}
     >
-      {renderLegend()}
+      {renderHeaderOrLegend()}
 
       <svg
         viewBox={`0 0 ${viewW} ${viewH}`}
@@ -572,7 +594,7 @@ export function StackedBarChart({
                             <span className="num" style={{ display: "inline-flex", gap: 6 }}>
                               <strong>{formatValue(v)}</strong>
                               {share !== null && (
-                                <span style={{ color: "var(--muted-data)", fontSize: 11 }}>
+                                <span style={{ color: "var(--muted-data)", fontSize: 12 }}>
                                   {share.toFixed(0)}%
                                 </span>
                               )}

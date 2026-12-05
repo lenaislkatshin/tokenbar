@@ -524,7 +524,7 @@ export function TokenBreakdownPane({
   }));
 
   // 五列固定轨道（名称 | Token | 占比 | 费用 | 占比），保证大额费用与百分比纵向对齐
-  const gridCols = "minmax(80px, 1fr) 60px 44px 86px 44px";
+  const gridCols = "minmax(80px, 1fr) 60px 48px 86px 48px";
 
   return (
     <div className="pane pane-col">
@@ -582,7 +582,7 @@ export function TokenBreakdownPane({
           columnGap: 6,
           paddingBottom: 6,
           borderBottom: "1px solid var(--line)",
-          fontSize: 11,
+          fontSize: 12,
         }}
       >
         <span />
@@ -614,7 +614,7 @@ export function TokenBreakdownPane({
             </strong>
             <span
               className="num text-right text-data-muted"
-              style={{ fontSize: 11, whiteSpace: "nowrap" }}
+              style={{ fontSize: 12, whiteSpace: "nowrap" }}
             >
               {fmtPct(p.tokPct)}
             </span>
@@ -623,7 +623,7 @@ export function TokenBreakdownPane({
             </span>
             <span
               className="num text-right text-data-muted"
-              style={{ fontSize: 11, whiteSpace: "nowrap" }}
+              style={{ fontSize: 12, whiteSpace: "nowrap" }}
             >
               {hasCost ? fmtPct(p.costPct) : "—"}
             </span>

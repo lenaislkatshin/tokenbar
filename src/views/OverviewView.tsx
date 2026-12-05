@@ -41,7 +41,7 @@ interface OverviewViewProps {
 
 const CHART_SERIES = STACK_ORDER.map((p) => ({
   key: p,
-  label: PLATFORM_META[p].name,
+  label: PLATFORM_META[p].navName,
   color: PLATFORM_META[p].cssVar,
   glyph: p,
 }));
@@ -339,7 +339,7 @@ export function OverviewView({
                       <PlatformLogo platform={pid} size={14} />
                       {pm.navName}
                     </span>
-                    <span className="num text-data-muted" style={{ fontSize: 11, flexShrink: 0 }}>
+                    <span className="num text-data-muted" style={{ fontSize: 12, flexShrink: 0 }}>
                       {fmtPct(share)}
                     </span>
                   </div>
@@ -374,32 +374,31 @@ export function OverviewView({
       </section>
 
       <section className="band band-tight">
-        <div className="band-head">
-          <h2 className="band-title">{trendTitleOf(chartMode)}</h2>
-          <div className="toolbar-row">
-            <SegmentedControl<TrendGrain>
-              value={chartMode}
-              onChange={setChartMode}
-              options={[
-                { value: "daily", label: "按日" },
-                { value: "weekly", label: "按周" },
-                { value: "monthly", label: "按月" },
-              ]}
-            />
-            <span className="seg-sep" />
-            <SegmentedControl<TrendMetric>
-              value={metric}
-              onChange={setMetric}
-              options={[
-                { value: "tok", label: "Token" },
-                { value: "cost", label: "费用" },
-                { value: "n", label: "请求" },
-              ]}
-            />
-          </div>
-        </div>
-
         <StackedBarChart
+          headerTitle={trendTitleOf(chartMode)}
+          headerControls={
+            <div className="toolbar-row">
+              <SegmentedControl<TrendGrain>
+                value={chartMode}
+                onChange={setChartMode}
+                options={[
+                  { value: "daily", label: "按日" },
+                  { value: "weekly", label: "按周" },
+                  { value: "monthly", label: "按月" },
+                ]}
+              />
+              <span className="seg-sep" />
+              <SegmentedControl<TrendMetric>
+                value={metric}
+                onChange={setMetric}
+                options={[
+                  { value: "tok", label: "Token" },
+                  { value: "cost", label: "费用" },
+                  { value: "n", label: "请求" },
+                ]}
+              />
+            </div>
+          }
           bins={trendBins}
           series={CHART_SERIES}
           formatAxis={formatAxis}

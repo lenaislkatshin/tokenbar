@@ -25,7 +25,7 @@ type Metric = "tok" | "cost" | "n";
 
 const CHART_SERIES = STACK_ORDER.map((p) => ({
   key: p,
-  label: PLATFORM_META[p].name,
+  label: PLATFORM_META[p].navName,
   color: PLATFORM_META[p].cssVar,
   glyph: p,
 }));
@@ -279,19 +279,19 @@ export function LiveView({ data, onNavigate }: LiveViewProps) {
       </section>
 
       <section className="band band-tight">
-        <div className="band-head">
-          <h2 className="band-title">过去 24 小时</h2>
-          <SegmentedControl<Metric>
-            value={metric}
-            onChange={setMetric}
-            options={[
-              { value: "tok", label: "Token" },
-              { value: "cost", label: "费用" },
-              { value: "n", label: "请求" },
-            ]}
-          />
-        </div>
         <StackedBarChart
+          headerTitle="过去 24 小时"
+          headerControls={
+            <SegmentedControl<Metric>
+              value={metric}
+              onChange={setMetric}
+              options={[
+                { value: "tok", label: "Token" },
+                { value: "cost", label: "费用" },
+                { value: "n", label: "请求" },
+              ]}
+            />
+          }
           bins={rollingBins}
           series={CHART_SERIES}
           formatAxis={(v) =>

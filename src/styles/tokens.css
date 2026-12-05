@@ -329,7 +329,7 @@ select {
 /* 侧栏底部极简贴底实时摘要（无卡片框，与上方导航同距对齐） */
 .sidebar-foot {
   border-top: 1px solid var(--line);
-  padding: 14px 18px 24px;
+  padding: 14px 18px 17px;
   display: flex;
   flex-direction: column;
   gap: 6px;
@@ -371,7 +371,7 @@ select {
   display: flex;
   gap: 1px;
   overflow: hidden;
-  margin-top: 2px;
+  margin-top: 8px;
 }
 .sf-meter > span {
   height: 100%;
@@ -919,7 +919,7 @@ select {
   min-width: 0;
 }
 .live-plat-share {
-  font-size: 11px;
+  font-size: 12px;
   color: var(--muted-data);
   flex-shrink: 0;
 }
@@ -1186,8 +1186,8 @@ select {
 }
 .rank-share {
   color: var(--muted-data);
-  font-size: 11px;
-  width: 44px;
+  font-size: 12px;
+  width: 48px;
   text-align: right;
 }
 
@@ -1734,6 +1734,19 @@ tfoot td {
     padding-left: 0;
     padding-top: 10px;
   }
+}
+
+/* 全宽趋势图标题与内联图例同行排布 */
+.chart-head-left {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  min-width: 0;
+  flex-wrap: wrap;
+}
+.chart-legend-inline {
+  margin-bottom: 0;
+  min-height: 0;
 }
 
 /* 堆叠图交互图例（锁定单行，保持与右侧 Top 6 模型排名等高） */
