@@ -343,7 +343,7 @@ export function SettingsModal({
           {unpricedItems.length > 0 && (
             <section className="unpriced-box">
               <div style={{ fontWeight: 600, fontSize: 12, color: "var(--warn)", marginBottom: 8 }}>
-                {unpricedItems.length} 个未定价模型（Token 已计入，费用暂按 $0）
+                {unpricedItems.length} 个未定价模型
               </div>
               <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
                 {unpricedItems.map((item) => (

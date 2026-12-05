@@ -33,31 +33,13 @@ export function CalendarHeatmap({
     const lastDow = weekdayFromIso(lastIso);
     // 始终铺满至少 53 周（近 12 个月），起点对齐至周一，避免记录天数较少时日历左侧大片留白
     const gridStartOffset = Math.min(-weekdayFromIso(firstDay), lastIdx - lastDow - 52 * 7);
-    const gridStartIso = addDaysIso(firstDay, gridStartOffset);
     const totalGridDays = lastIdx - gridStartOffset + 1;
     const cols = Math.floor((totalGridDays - 1) / 7) + 1;
 
     const positiveVals: number[] = [];
-    let activeDays = 0;
-    let peakDay = "";
-    let peakVal = 0;
-    let curStreak = 0;
-    let bestStreak = 0;
-
     for (let i = 0; i < dayCount; i++) {
       const v = i >= minDayIdx ? dailyValues.get(i) || 0 : 0;
-      if (v > 0) {
-        positiveVals.push(v);
-        activeDays++;
-        curStreak++;
-        if (curStreak > bestStreak) bestStreak = curStreak;
-        if (v > peakVal) {
-          peakVal = v;
-          peakDay = addDaysIso(firstDay, i);
-        }
-      } else {
-        curStreak = 0;
-      }
+      if (v > 0) positiveVals.push(v);
     }
 
     positiveVals.sort((a, b) => a - b);
@@ -92,16 +74,10 @@ export function CalendarHeatmap({
 
     return {
       gridStartOffset,
-      gridStartIso,
-      lastIso,
       totalGridDays,
       cols,
       levelOf,
       monthLabels,
-      activeDays,
-      peakDay,
-      peakVal,
-      bestStreak,
     };
   }, [firstDay, dayCount, dailyValues, minDayIdx]);
 
@@ -127,11 +103,6 @@ export function CalendarHeatmap({
   const svgW = gridRight + padR;
   const svgH = padT + 7 * step - gap + 2;
   const fitFullWidth = computed.cols <= 54;
-  const totalRangeDays = Math.max(1, dayCount - minDayIdx);
-  const peakDateShort =
-    computed.peakDay && computed.peakDay.slice(0, 4) === computed.lastIso.slice(0, 4)
-      ? computed.peakDay.slice(5)
-      : computed.peakDay;
 
   const opacityByLevel = [0, 0.22, 0.45, 0.72, 1];
   const dayNames = ["一", "", "三", "", "五", "", "日"];
@@ -140,38 +111,30 @@ export function CalendarHeatmap({
     <div>
       <div className="band-head">
         <h2 className="band-title">{title}</h2>
-        <div
-          className="num"
+        <span
           style={{
-            display: "flex",
-            alignItems: "baseline",
-            flexWrap: "wrap",
-            gap: "4px 20px",
-            fontSize: 12,
+            display: "inline-flex",
+            alignItems: "center",
+            gap: 4,
+            fontSize: 11,
             color: "var(--muted)",
           }}
         >
-          <span>
-            活跃{" "}
-            <strong style={{ color: "var(--ink)", fontWeight: 600 }}>{computed.activeDays}</strong>{" "}
-            / {totalRangeDays} 天
-          </span>
-          <span>
-            最长连续{" "}
-            <strong style={{ color: "var(--ink)", fontWeight: 600 }}>
-              {computed.bestStreak} 天
-            </strong>
-          </span>
-          <span title={computed.peakDay || undefined}>
-            单日峰值{" "}
-            <strong style={{ color: "var(--ink)", fontWeight: 600 }}>
-              {computed.peakVal > 0 ? formatValue(computed.peakVal) : "—"}
-            </strong>
-            {computed.peakVal > 0 && peakDateShort && (
-              <span style={{ fontSize: 11, marginLeft: 5 }}>{peakDateShort}</span>
-            )}
-          </span>
-        </div>
+          <span>少</span>
+          {[0, 1, 2, 3, 4].map((lv) => (
+            <span
+              key={lv}
+              style={{
+                width: 9,
+                height: 9,
+                borderRadius: 2,
+                background: lv === 0 ? "var(--surface-2)" : accentVar,
+                opacity: lv === 0 ? 1 : opacityByLevel[lv],
+              }}
+            />
+          ))}
+          <span>多</span>
+        </span>
       </div>
 
       <div
@@ -278,38 +241,6 @@ export function CalendarHeatmap({
             );
           })}
         </svg>
-
-        <div
-          style={{
-            display: "flex",
-            alignItems: "center",
-            justifyContent: "space-between",
-            gap: 12,
-            marginTop: 9,
-            fontSize: 11,
-            color: "var(--muted)",
-          }}
-        >
-          <span style={{ display: "inline-flex", alignItems: "center", gap: 4 }}>
-            <span>少</span>
-            {[0, 1, 2, 3, 4].map((lv) => (
-              <span
-                key={lv}
-                style={{
-                  width: 10,
-                  height: 10,
-                  borderRadius: 2,
-                  background: lv === 0 ? "var(--surface-2)" : accentVar,
-                  opacity: lv === 0 ? 1 : opacityByLevel[lv],
-                }}
-              />
-            ))}
-            <span>多</span>
-          </span>
-          <span className="num">
-            {computed.gridStartIso} – {computed.lastIso}
-          </span>
-        </div>
       </div>
 
       <FloatingTooltip tip={tip} />

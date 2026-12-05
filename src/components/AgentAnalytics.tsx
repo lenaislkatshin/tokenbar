@@ -283,37 +283,43 @@ export function EfficiencyList({
   const e2eTps = calcTps(tpsOut, tpsMs);
   const decTps = calcTps(decOut, decMs);
   const avgTtft = ttftN > 0 ? ttftMs / ttftN : null;
-  const speedSub =
-    decTps !== null
-      ? `解码 ${fmtTps(decTps, "none")}${avgTtft !== null ? ` · TTFT ${fmtLatency(avgTtft)}` : ""}`
-      : "";
+  const speedTipParts: string[] = [];
+  if (decTps !== null) speedTipParts.push(`纯解码 ${fmtTps(decTps)}`);
+  if (avgTtft !== null) speedTipParts.push(`平均 TTFT ${fmtLatency(avgTtft)}`);
 
-  const rows = [
-    { label: "输出速度", val: fmtTps(e2eTps), sub: speedSub },
+  const rows: { label: string; val: string; tip?: string }[] = [
+    {
+      label: "输出速度",
+      val: fmtTps(e2eTps),
+      tip: speedTipParts.length > 0 ? speedTipParts.join(" · ") : undefined,
+    },
     {
       label: "均次上下文",
       val: fmtTok(avgTokPerReq),
-      sub: reqs > 0 ? fmtUSD(avgCostPerReq, 3) : "",
+      tip: reqs > 0 ? `均次费用 ${fmtUSD(avgCostPerReq, 3)}` : undefined,
     },
     {
       label: "输入 / 输出比",
       val: inToOut > 0 ? `${inToOut >= 10 ? Math.round(inToOut) : inToOut.toFixed(1)} : 1` : "—",
-      sub: totalTok > 0 ? `输出 ${outPct.toFixed(1)}%` : "",
+      tip: totalTok > 0 ? `输出占总 Token ${outPct.toFixed(1)}%` : undefined,
     },
     {
       label: "活跃吞吐",
       val: tokPerHour > 0 ? `${fmtTok(tokPerHour)}/h` : "—",
-      sub: costPerHour > 0 ? `${fmtUSD(costPerHour)}/h` : "",
+      tip: costPerHour > 0 ? `时均费用 ${fmtUSD(costPerHour)}/h` : undefined,
     },
     {
       label: "单会话深度",
       val: sessionsCount > 0 ? `${promptsPerSess.toFixed(1)} 轮` : "—",
-      sub: sessionsCount > 0 ? `${fmtTok(tokPerSess)} · ${fmtDurationShort(minPerSess)}` : "",
+      tip:
+        sessionsCount > 0
+          ? `均 ${fmtTok(tokPerSess)} · ${fmtDurationShort(minPerSess)}`
+          : undefined,
     },
     {
       label: "缓存净省费",
       val: netSaved > 0.01 ? fmtUSD(netSaved) : "—",
-      sub: netSaved > 0.01 ? `省 ${savePct.toFixed(0)}%` : "",
+      tip: netSaved > 0.01 ? `较未缓存节省 ${savePct.toFixed(0)}%` : undefined,
     },
   ];
 
@@ -324,12 +330,9 @@ export function EfficiencyList({
       </div>
       <div className="kv-list">
         {rows.map((r) => (
-          <div className="kv-row" key={r.label}>
+          <div className="kv-row" key={r.label} title={r.tip}>
             <span className="kv-label">{r.label}</span>
-            <span className="kv-right num">
-              <strong className="kv-val">{r.val}</strong>
-              {r.sub && <span className="kv-sub">{r.sub}</span>}
-            </span>
+            <strong className="kv-val num">{r.val}</strong>
           </div>
         ))}
       </div>
@@ -510,13 +513,11 @@ export function TokenBreakdownPane({
   parts,
   totalTok,
   totalCost,
-  metaNote,
 }: {
   platform: PlatformId | "neutral";
   parts: TokenBreakdownPart[];
   totalTok: number;
   totalCost: number;
-  metaNote?: string;
 }) {
   const tokSum = Math.max(1, totalTok);
   const costSum = Math.max(1e-9, totalCost);
@@ -635,12 +636,6 @@ export function TokenBreakdownPane({
           </div>
         ))}
       </div>
-
-      {metaNote && (
-        <div className="text-muted" style={{ marginTop: 8, fontSize: 11 }}>
-          {metaNote}
-        </div>
-      )}
     </div>
   );
 }
@@ -648,21 +643,12 @@ export function TokenBreakdownPane({
 /** 会话轮次分布柱形图 */
 export function SessionLengthChart({
   histo,
-  sessionsCount,
-  prompts,
   accentVar,
 }: {
   histo: { label: string; count: number }[];
-  sessionsCount: number;
-  prompts?: number;
   accentVar: string;
 }) {
   const maxHisto = Math.max(1, ...histo.map((h) => h.count));
-  const topBucket = histo.reduce(
-    (best, cur) => (cur.count > best.count ? cur : best),
-    histo[0] || { label: "—", count: 0 }
-  );
-  const avgPrompts = sessionsCount > 0 && prompts !== undefined ? prompts / sessionsCount : null;
 
   return (
     <div className="pane pane-col">
@@ -697,7 +683,7 @@ export function SessionLengthChart({
             <div
               style={{
                 width: "min(100%, 24px)",
-                height: `${Math.max(2, (b.count / maxHisto) * 114)}px`,
+                height: `${Math.max(2, (b.count / maxHisto) * 124)}px`,
                 background: accentVar,
                 borderRadius: "2px 2px 0 0",
                 opacity: b.count > 0 ? 0.88 : 0.14,
@@ -709,25 +695,6 @@ export function SessionLengthChart({
           </div>
         ))}
       </div>
-      {sessionsCount > 0 && (
-        <div
-          className="text-muted"
-          style={{
-            marginTop: 8,
-            fontSize: 11.5,
-            display: "flex",
-            justifyContent: "space-between",
-            gap: 10,
-          }}
-        >
-          <span className="num">
-            最常见：{topBucket.label} 轮（{fmtInt(topBucket.count)}）
-          </span>
-          {avgPrompts !== null && (
-            <span className="num text-ink2">均 {avgPrompts.toFixed(1)} 轮/会话</span>
-          )}
-        </div>
-      )}
     </div>
   );
 }

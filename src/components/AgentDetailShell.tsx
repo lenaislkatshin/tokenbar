@@ -190,14 +190,13 @@ export function RankBarList({
       ) : (
         <div className="rank-list">
           {items.map((item) => (
-            <div className="rank-item" key={item.key} title={item.title}>
+            <div
+              className="rank-item"
+              key={item.key}
+              title={item.title ?? (typeof item.label === "string" ? item.label : undefined)}
+            >
               <div className="rank-top">
-                <span
-                  className="rank-name"
-                  title={typeof item.label === "string" ? item.label : item.title}
-                >
-                  {item.label}
-                </span>
+                <span className="rank-name">{item.label}</span>
                 <span className="num">{item.right}</span>
               </div>
               <div className="hair-track">
@@ -393,12 +392,7 @@ export function AgentCoreSections({
             />
           </div>
 
-          <SessionLengthChart
-            histo={histo}
-            sessionsCount={sessionsCount}
-            prompts={prompts}
-            accentVar={accentVar}
-          />
+          <SessionLengthChart histo={histo} accentVar={accentVar} />
         </div>
       </section>
 
@@ -411,16 +405,9 @@ export function AgentCoreSections({
             items={projRows.slice(0, 10).map((r) => ({
               key: r.name,
               label: shortProject(r.name),
-              title: r.name,
+              title: `${r.name} · ${fmtTok(r.tok)} · ${fmtInt(r.reqs)} 次 · ${fmtUSD(r.cost)}`,
               value: r.tok,
-              right: (
-                <>
-                  <strong>{fmtTok(r.tok)}</strong>
-                  <span className="rank-sub">
-                    {fmtInt(r.reqs)} 次 · {fmtUSD(r.cost)}
-                  </span>
-                </>
-              ),
+              right: <strong>{fmtTok(r.tok)}</strong>,
             }))}
           />
 
@@ -431,15 +418,11 @@ export function AgentCoreSections({
             items={toolRows.slice(0, 10).map((r) => ({
               key: r.name,
               label: (
-                <>
-                  <span className="mono" style={{ fontSize: 11.5 }}>
-                    {r.name}
-                  </span>
-                  <span className="text-muted" style={{ fontSize: 11 }}>
-                    {r.cat}
-                  </span>
-                </>
+                <span className="mono" style={{ fontSize: 12 }}>
+                  {r.name}
+                </span>
               ),
+              title: `${r.name} · ${r.cat} · ${fmtInt(r.cnt)} 次`,
               value: r.cnt,
               right: fmtInt(r.cnt),
             }))}

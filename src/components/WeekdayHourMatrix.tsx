@@ -18,30 +18,21 @@ export function WeekdayHourMatrix({
   const [tip, setTip] = useState<TooltipState | null>(null);
 
   let maxV = 0;
-  let peakW = 0;
-  let peakH = 0;
   const rowTotals: number[] = Array(7).fill(0);
-  let grandTotal = 0;
   for (let w = 0; w < 7; w++) {
     let rowSum = 0;
     for (let h = 0; h < 24; h++) {
       const v = grid[w]?.[h] || 0;
       rowSum += v;
-      if (v > maxV) {
-        maxV = v;
-        peakW = w;
-        peakH = h;
-      }
+      if (v > maxV) maxV = v;
     }
     rowTotals[w] = rowSum;
-    grandTotal += rowSum;
   }
 
   let busiestW = 0;
   for (let w = 1; w < 7; w++) {
     if (rowTotals[w] > rowTotals[busiestW]) busiestW = w;
   }
-  const busiestShare = grandTotal > 0 ? (rowTotals[busiestW] / grandTotal) * 100 : 0;
 
   const fmtRow = formatRowTotal || formatValue;
   const cellW = 13.5;
@@ -164,25 +155,6 @@ export function WeekdayHourMatrix({
           })}
         </svg>
       </div>
-      {maxV > 0 && (
-        <div
-          style={{
-            marginTop: 8,
-            fontSize: 11.5,
-            color: "var(--muted)",
-            display: "flex",
-            justifyContent: "space-between",
-            gap: 10,
-          }}
-        >
-          <span className="num">
-            峰值：{WEEKDAY_LABELS[peakW]} {String(peakH).padStart(2, "0")}:00 · {formatValue(maxV)}
-          </span>
-          <span className="num" style={{ color: "var(--ink-2)" }}>
-            最忙 {WEEKDAY_LABELS[busiestW]} ({busiestShare.toFixed(0)}%)
-          </span>
-        </div>
-      )}
       <FloatingTooltip tip={tip} />
     </div>
   );

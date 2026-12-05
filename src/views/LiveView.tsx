@@ -425,11 +425,13 @@ export function LiveView({ data, onNavigate }: LiveViewProps) {
                     <PlatformLogo platform={ev.platform} size={12} />
                     {pm.short}
                   </span>
-                  <span className="truncate">
+                  <span
+                    className="truncate"
+                    title={
+                      ev.effort && ev.effort !== "未记录" ? `${ev.model} · ${ev.effort}` : ev.model
+                    }
+                  >
                     {ev.model}
-                    {ev.effort && ev.effort !== "未记录" && (
-                      <span className="rank-sub">{ev.effort}</span>
-                    )}
                   </span>
                   <span
                     className="truncate text-ink2"

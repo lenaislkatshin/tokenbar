@@ -350,9 +350,14 @@ export function ZcodeView({
             platform="zcode"
             totalTok={totalTok}
             totalCost={agg.cost}
-            metaNote={agg.reason > 0 ? `推理占输出 ${reasonShare.toFixed(1)}%` : undefined}
             parts={[
-              { label: "输出", tok: agg.out, cost: agg.co, role: "output" },
+              {
+                label: "输出",
+                tok: agg.out,
+                cost: agg.co,
+                role: "output",
+                detail: agg.reason > 0 ? `其中推理占输出 ${reasonShare.toFixed(1)}%` : undefined,
+              },
               {
                 label: "未缓存输入",
                 tok: agg.inp + agg.cw,
@@ -382,18 +387,13 @@ export function ZcodeView({
           />
           <RankBarList
             title="运行模式"
-            meta={`${agg.modeRows.length} 种`}
             accentVar="var(--zc)"
             items={agg.modeRows.map((r) => ({
               key: r.name,
               label: r.name,
+              title: `${r.name} · ${fmtTok(r.tok)} · ${fmtInt(r.n)} 次`,
               value: r.tok,
-              right: (
-                <>
-                  <strong>{fmtTok(r.tok)}</strong>
-                  <span className="rank-sub">{fmtInt(r.n)} 次</span>
-                </>
-              ),
+              right: <strong>{fmtTok(r.tok)}</strong>,
             }))}
           />
         </div>

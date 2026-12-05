@@ -397,15 +397,9 @@ export function AntigravityView({
             items={agg.thinkRows.map((r) => ({
               key: r.name,
               label: r.name,
+              title: `${r.name} · ${fmtTok(r.tok)} · ${fmtInt(r.n)} 次 · ${fmtUSD(r.cost)}`,
               value: r.tok,
-              right: (
-                <>
-                  <strong>{fmtTok(r.tok)}</strong>
-                  <span className="rank-sub">
-                    {fmtInt(r.n)} 次 · {fmtUSD(r.cost)}
-                  </span>
-                </>
-              ),
+              right: <strong>{fmtTok(r.tok)}</strong>,
             }))}
           />
           <KvMetricList
@@ -453,9 +447,11 @@ export function AntigravityView({
               <td className="cell-ellipsis" title={s.title}>
                 {s.title}
               </td>
-              <td className="text-left">
+              <td
+                className="text-left"
+                title={think && think !== "未记录" ? `${model} · ${think}` : model}
+              >
                 {model}
-                {think && think !== "未记录" && <span className="rank-sub">{think}</span>}
               </td>
               <td className="num">{fmtInt(s.prompts)}</td>
               <td className="num">{fmtInt(s.calls)}</td>

@@ -445,23 +445,16 @@ export function DshView({
               const pTps = calcTps(r.tpsOut, r.tpsMs);
               const pDec = calcTps(r.decOut, r.decMs);
               const pTtft = r.ttftN > 0 ? r.ttftMs / r.ttftN : null;
+              const tipParts = [`${r.name} · ${fmtTok(r.tok)} · ${fmtInt(r.n)} 次`];
+              if (pTps !== null) tipParts.push(`端到端 ${fmtTps(pTps)}`);
+              if (pDec !== null) tipParts.push(`纯解码 ${fmtTps(pDec)}`);
+              if (pTtft !== null) tipParts.push(`TTFT ${fmtLatency(pTtft)}`);
               return {
                 key: r.name,
                 label: r.name,
                 value: r.tok,
-                title:
-                  pDec !== null
-                    ? `端到端 ${fmtTps(pTps)} · 纯解码 ${fmtTps(pDec)}${pTtft !== null ? ` · 平均 TTFT ${fmtLatency(pTtft)}` : ""}`
-                    : undefined,
-                right: (
-                  <>
-                    <strong>{fmtTok(r.tok)}</strong>
-                    <span className="rank-sub">
-                      {fmtInt(r.n)} 次{pTps !== null ? ` · ${fmtTps(pTps, "short")}` : ""}
-                      {pTtft !== null ? ` · TTFT ${fmtLatency(pTtft)}` : ""}
-                    </span>
-                  </>
-                ),
+                title: tipParts.join(" · "),
+                right: <strong>{fmtTok(r.tok)}</strong>,
               };
             })}
           />

@@ -374,9 +374,8 @@ export function ClaudeView({
         { label: "含截图提问", val: fmtInt(agg.ev.images) },
         {
           label: "主要入口",
-          val: agg.entryRows[0]
-            ? `${agg.entryRows[0].name} (${fmtInt(agg.entryRows[0].cnt)})`
-            : "—",
+          val: agg.entryRows[0] ? agg.entryRows[0].name : "—",
+          title: agg.entryRows[0] ? `${fmtInt(agg.entryRows[0].cnt)} 次提问` : undefined,
         },
       ]}
     />
@@ -451,13 +450,9 @@ export function ClaudeView({
                 items={agg.effRows.map((e) => ({
                   key: e.name,
                   label: e.name,
+                  title: `${e.name} · ${fmtInt(e.cnt)} 次 (${((e.cnt / totalEff) * 100).toFixed(0)}%)`,
                   value: e.cnt,
-                  right: (
-                    <>
-                      <strong>{fmtInt(e.cnt)}</strong>
-                      <span className="rank-sub">{((e.cnt / totalEff) * 100).toFixed(0)}%</span>
-                    </>
-                  ),
+                  right: <strong>{fmtInt(e.cnt)}</strong>,
                 }))}
               />
               {eventsPane}
