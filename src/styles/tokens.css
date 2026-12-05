@@ -748,6 +748,7 @@ select {
 
 .band-head > .seg-soft:last-child,
 .band-head .toolbar-row:last-child > .seg-soft:last-child,
+.band-head .toolbar-row:last-child > .seg-toggle-btn:last-child,
 .band-head .inline-row:last-child > .seg-soft:last-child {
   margin-right: -8px;
 }

@@ -378,17 +378,6 @@ export function OverviewView({
         <div className="band-head">
           <h2 className="band-title">{trendTitleOf(chartMode)}</h2>
           <div className="toolbar-row">
-            <button
-              type="button"
-              aria-pressed={hideEmptyDays}
-              className={`seg-toggle-btn ${hideEmptyDays ? "active" : ""}`}
-              onClick={() => setHideEmptyDays((v) => !v)}
-            >
-              <span className="seg-label" data-label="隐藏空日期">
-                隐藏空日期
-              </span>
-            </button>
-            <span className="seg-sep" />
             <SegmentedControl<TrendGrain>
               value={chartMode}
               onChange={setChartMode}
@@ -408,6 +397,17 @@ export function OverviewView({
                 { value: "n", label: "请求" },
               ]}
             />
+            <span className="seg-sep" />
+            <button
+              type="button"
+              aria-pressed={hideEmptyDays}
+              className={`seg-toggle-btn ${hideEmptyDays ? "active" : ""}`}
+              onClick={() => setHideEmptyDays((v) => !v)}
+            >
+              <span className="seg-label" data-label="隐藏空日期">
+                隐藏空日期
+              </span>
+            </button>
           </div>
         </div>
 
