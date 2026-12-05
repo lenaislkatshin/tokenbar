@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import {
@@ -10,15 +10,17 @@ import { Moon, RefreshCw, Settings, Sun } from "lucide-react";
 import {
   AppPreferences,
   DashboardSnapshot,
+  PlatformFilter,
   PlatformId,
   PricingTable,
   RangeKey,
 } from "./types";
 import { ALL_PLATFORMS, fmtInt, fmtTok, fmtUSD, PLATFORM_META } from "./utils/format";
 import { AnimatedNumber } from "./components/AnimatedNumber";
+import { PlatformLogo } from "./components/PlatformLogo";
 import { OverviewView } from "./views/OverviewView";
 import { LiveView } from "./views/LiveView";
-import { ModelsView } from "./views/ModelsView";
+import { ModelsView, ModelsViewMode } from "./views/ModelsView";
 import { AntigravityView } from "./views/AntigravityView";
 import { CodexView } from "./views/CodexView";
 import { ClaudeView } from "./views/ClaudeView";
@@ -27,14 +29,7 @@ import { DshView } from "./views/DshView";
 import { SettingsModal, ThemeChoice } from "./views/SettingsModal";
 
 type NavView =
-  | "overview"
-  | "live"
-  | "models"
-  | "antigravity"
-  | "codex"
-  | "claude"
-  | "zcode"
-  | "dsh";
+  "overview" | "live" | "models" | "antigravity" | "codex" | "claude" | "zcode" | "dsh";
 
 const VIEW_SHORTCUTS: Record<string, NavView> = {
   "1": "overview",
@@ -58,31 +53,67 @@ const VIEW_TITLES: Record<NavView, string> = {
   dsh: "DeepSeek Harness",
 };
 
-function resolveTheme(choice: ThemeChoice): "light" | "dark" {
-  if (choice === "light" || choice === "dark") return choice;
-  return window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
-}
-
 export function App() {
   const [data, setData] = useState<DashboardSnapshot | null>(null);
   const [error, setError] = useState<string>("");
   const [view, setView] = useState<NavView>("overview");
   const [range, setRange] = useState<RangeKey>("all");
-  const [platform, setPlatform] = useState<"all" | PlatformId>("all");
+  const [platform, setPlatform] = useState<PlatformFilter>("all");
+  const [modelsViewMode, setModelsViewMode] = useState<ModelsViewMode>("rank");
   const [refreshing, setRefreshing] = useState(false);
   const [freshUpdate, setFreshUpdate] = useState(false);
   const [recentDelta, setRecentDelta] = useState<number>(0);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [autostart, setAutostart] = useState(false);
-  const [nowMs, setNowMs] = useState(() => Date.now());
   const [theme, setTheme] = useState<ThemeChoice>(() => {
-    const saved = localStorage.getItem("tokenbar-theme") as ThemeChoice | null;
-    return saved || "system";
+    const saved = localStorage.getItem("tokenbar-theme");
+    return saved === "light" || saved === "dark" || saved === "system" ? saved : "system";
   });
+  const [systemDark, setSystemDark] = useState(
+    () => window.matchMedia("(prefers-color-scheme: dark)").matches
+  );
 
   const flashTimer = useRef<number | null>(null);
   const deltaTimer = useRef<number | null>(null);
+  const themeTimerRef = useRef<number | null>(null);
+  const themeInitializedRef = useRef(false);
   const lastTodayTokRef = useRef<number | null>(null);
+  const mainCanvasRef = useRef<HTMLElement | null>(null);
+  const navBtnRefs = useRef<Record<string, HTMLButtonElement | null>>({});
+  const navMeasuredRef = useRef(false);
+  const [navPill, setNavPill] = useState<{
+    top: number;
+    height: number;
+    ready: boolean;
+    animate: boolean;
+  }>({
+    top: 0,
+    height: 0,
+    ready: false,
+    animate: false,
+  });
+
+  const isDark = theme === "dark" || (theme === "system" && systemDark);
+
+  useEffect(() => {
+    mainCanvasRef.current?.scrollTo({ top: 0 });
+  }, [view]);
+
+  useLayoutEffect(() => {
+    const btn = navBtnRefs.current[view];
+    if (!btn) return;
+    const animate = navMeasuredRef.current;
+    navMeasuredRef.current = true;
+    setNavPill({ top: btn.offsetTop, height: btn.offsetHeight, ready: true, animate });
+  }, [view]);
+
+  useEffect(() => {
+    return () => {
+      if (flashTimer.current) window.clearTimeout(flashTimer.current);
+      if (deltaTimer.current) window.clearTimeout(deltaTimer.current);
+      if (themeTimerRef.current) window.clearTimeout(themeTimerRef.current);
+    };
+  }, []);
 
   const noteUpdate = useCallback((newTodayTok?: number) => {
     setFreshUpdate(true);
@@ -103,20 +134,26 @@ export function App() {
   }, []);
 
   useEffect(() => {
-    const apply = () => {
-      document.documentElement.setAttribute("data-theme", resolveTheme(theme));
-    };
-    apply();
-    localStorage.setItem("tokenbar-theme", theme);
     const mq = window.matchMedia("(prefers-color-scheme: dark)");
-    mq.addEventListener("change", apply);
-    return () => mq.removeEventListener("change", apply);
-  }, [theme]);
+    const onSystemChange = (e: MediaQueryListEvent) => setSystemDark(e.matches);
+    mq.addEventListener("change", onSystemChange);
+    return () => mq.removeEventListener("change", onSystemChange);
+  }, []);
 
   useEffect(() => {
-    const id = window.setInterval(() => setNowMs(Date.now()), 5000);
-    return () => window.clearInterval(id);
-  }, []);
+    const root = document.documentElement;
+    if (themeInitializedRef.current) {
+      root.classList.add("theme-transition");
+      if (themeTimerRef.current) window.clearTimeout(themeTimerRef.current);
+      themeTimerRef.current = window.setTimeout(
+        () => root.classList.remove("theme-transition"),
+        260
+      );
+    }
+    themeInitializedRef.current = true;
+    root.setAttribute("data-theme", isDark ? "dark" : "light");
+    localStorage.setItem("tokenbar-theme", theme);
+  }, [theme, isDark]);
 
   useEffect(() => {
     let active = true;
@@ -140,7 +177,6 @@ export function App() {
     const unlistenPromise = listen<DashboardSnapshot>("usage-updated", (event) => {
       if (!active) return;
       setData(event.payload);
-      setNowMs(Date.now());
       noteUpdate(event.payload.live.today_tokens);
     });
 
@@ -156,7 +192,6 @@ export function App() {
     try {
       const snap = await invoke<DashboardSnapshot>("refresh_now");
       setData(snap);
-      setNowMs(Date.now());
       noteUpdate(snap.live.today_tokens);
     } catch (e) {
       setError(String(e));
@@ -179,24 +214,27 @@ export function App() {
         setSettingsOpen((v) => !v);
       } else if (e.key === "d" || e.key === "D") {
         e.preventDefault();
-        setTheme((prev) => (resolveTheme(prev) === "dark" ? "light" : "dark"));
+        setTheme(isDark ? "light" : "dark");
       }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [handleManualRefresh]);
+  }, [handleManualRefresh, isDark]);
+
+  const openModelsFor = useCallback((pid: PlatformId, targetRange?: RangeKey) => {
+    setPlatform(pid);
+    if (targetRange) setRange(targetRange);
+    setModelsViewMode("rank");
+    setView("models");
+  }, []);
 
   const handleToggleAutostart = async () => {
-    try {
-      if (autostart) {
-        await disableAutostart();
-        setAutostart(false);
-      } else {
-        await enableAutostart();
-        setAutostart(true);
-      }
-    } catch (e) {
-      console.error("autostart error", e);
+    if (autostart) {
+      await disableAutostart();
+      setAutostart(false);
+    } else {
+      await enableAutostart();
+      setAutostart(true);
     }
   };
 
@@ -209,28 +247,34 @@ export function App() {
     const snap = await invoke<DashboardSnapshot>("save_pricing", { pricing });
     setData(snap);
     noteUpdate(snap.live.today_tokens);
+    return snap.pricing;
   };
 
   const handleResetPricing = async () => {
     const snap = await invoke<DashboardSnapshot>("reset_pricing");
     setData(snap);
     noteUpdate(snap.live.today_tokens);
+    return snap.pricing;
   };
 
   const unpricedCount = data
-    ? Object.keys(data.summary.meta.ag_unpriced || {}).length +
-      Object.keys(data.summary.meta.cx_unpriced || {}).length +
-      Object.keys(data.summary.meta.cl_unpriced || {}).length +
-      Object.keys(data.summary.meta.zc_unpriced || {}).length +
-      Object.keys(data.summary.meta.dsh_unpriced || {}).length
+    ? ALL_PLATFORMS.reduce(
+        (sum, pid) => sum + Object.keys(data.summary.unpriced[pid] || {}).length,
+        0
+      )
     : 0;
 
-  const isDark = resolveTheme(theme) === "dark";
   const live = data?.live;
   const todayTokTot = Math.max(1, live?.today_tokens || 0);
   const topbarRange = (() => {
     if (!data) return "";
-    if (view === "antigravity" || view === "codex" || view === "claude" || view === "zcode" || view === "dsh") {
+    if (
+      view === "antigravity" ||
+      view === "codex" ||
+      view === "claude" ||
+      view === "zcode" ||
+      view === "dsh"
+    ) {
       const detail = data[view];
       return detail.first_day ? `${detail.first_day} – ${detail.today}` : "";
     }
@@ -243,6 +287,17 @@ export function App() {
         <div className="sidebar-drag" data-tauri-drag-region />
 
         <nav className="sidebar-nav-wrap" aria-label="视图切换">
+          {navPill.ready && (
+            <span
+              className="nav-active-pill"
+              style={{
+                transform: `translate3d(0, ${navPill.top}px, 0)`,
+                height: navPill.height,
+                transition: navPill.animate ? undefined : "none",
+              }}
+              aria-hidden="true"
+            />
+          )}
           <div className="nav-section">账本</div>
           {(
             [
@@ -253,6 +308,9 @@ export function App() {
           ).map(([id, label]) => (
             <button
               key={id}
+              ref={(el) => {
+                navBtnRefs.current[id] = el;
+              }}
               type="button"
               className={`nav-item ${view === id ? "active" : ""}`}
               onClick={() => setView(id)}
@@ -271,17 +329,18 @@ export function App() {
             return (
               <button
                 key={pid}
+                ref={(el) => {
+                  navBtnRefs.current[pid] = el;
+                }}
                 type="button"
                 className={`nav-item ${view === pid ? "active" : ""}`}
                 onClick={() => setView(pid)}
               >
                 <span className="nav-item-left">
-                  <span className="swatch-bar" style={{ background: pm.cssVar }} />
-                  {pm.navName}
+                  <PlatformLogo platform={pid} size={14} />
+                  <span className="truncate">{pm.navName}</span>
                 </span>
-                <span className="nav-item-val num">
-                  {todayTok > 0 ? fmtTok(todayTok) : ""}
-                </span>
+                <span className="nav-item-val num">{todayTok > 0 ? fmtTok(todayTok) : ""}</span>
               </button>
             );
           })}
@@ -329,11 +388,11 @@ export function App() {
 
             <div className="topbar-actions">
               {data && (
-                <span className={`sync-status ${recentDelta > 0 ? "num" : "mono"} ${freshUpdate || recentDelta > 0 ? "fresh" : ""}`}>
+                <span
+                  className={`sync-status ${recentDelta > 0 ? "num" : "mono"} ${freshUpdate || recentDelta > 0 ? "fresh" : ""}`}
+                >
                   <span className="status-dot" />
-                  {recentDelta > 0
-                    ? `+${fmtTok(recentDelta)}`
-                    : data.generated_at.slice(11)}
+                  {recentDelta > 0 ? `+${fmtTok(recentDelta)}` : data.generated_at.slice(11)}
                 </span>
               )}
               <button
@@ -368,17 +427,20 @@ export function App() {
           </div>
         </header>
 
-        <main className="main-canvas">
+        <main className="main-canvas" ref={mainCanvasRef}>
           {error && !data ? (
             <div style={{ maxWidth: 420, margin: "120px auto", textAlign: "center" }}>
               <div style={{ fontWeight: 600, marginBottom: 8 }}>无法读取本地会话记录</div>
-              <div style={{ color: "var(--muted)", fontSize: 12.5, marginBottom: 16 }}>{error}</div>
+              <div className="text-muted" style={{ fontSize: 12.5, marginBottom: 16 }}>
+                {error}
+              </div>
               <button type="button" className="btn btn-primary" onClick={handleManualRefresh}>
                 重新扫描
               </button>
             </div>
           ) : !data ? (
             <div
+              className="text-muted"
               style={{
                 height: "100%",
                 display: "flex",
@@ -386,14 +448,15 @@ export function App() {
                 alignItems: "center",
                 justifyContent: "center",
                 gap: 10,
-                color: "var(--muted)",
               }}
             >
               <RefreshCw size={18} className="spin" />
-              <div style={{ fontSize: 13, color: "var(--ink-2)" }}>正在读取本地记录…</div>
+              <div className="text-ink2" style={{ fontSize: 13 }}>
+                正在读取本地记录…
+              </div>
             </div>
           ) : (
-            <>
+            <div key={view} className="view-enter">
               {view === "overview" && (
                 <OverviewView
                   data={data}
@@ -405,11 +468,7 @@ export function App() {
                 />
               )}
               {view === "live" && (
-                <LiveView
-                  data={data}
-                  nowMs={nowMs}
-                  onNavigate={(v) => setView(v as NavView)}
-                />
+                <LiveView data={data} onNavigate={(v) => setView(v as NavView)} />
               )}
               {view === "models" && (
                 <ModelsView
@@ -418,14 +477,29 @@ export function App() {
                   onRangeChange={setRange}
                   platform={platform}
                   onPlatformChange={setPlatform}
+                  viewMode={modelsViewMode}
+                  onViewModeChange={setModelsViewMode}
                 />
               )}
-              {view === "antigravity" && <AntigravityView data={data} />}
-              {view === "codex" && <CodexView data={data} />}
-              {view === "claude" && <ClaudeView data={data} />}
-              {view === "zcode" && <ZcodeView data={data} />}
-              {view === "dsh" && <DshView data={data} />}
-            </>
+              {view === "antigravity" && (
+                <AntigravityView
+                  data={data}
+                  onOpenModels={(r) => openModelsFor("antigravity", r)}
+                />
+              )}
+              {view === "codex" && (
+                <CodexView data={data} onOpenModels={(r) => openModelsFor("codex", r)} />
+              )}
+              {view === "claude" && (
+                <ClaudeView data={data} onOpenModels={(r) => openModelsFor("claude", r)} />
+              )}
+              {view === "zcode" && (
+                <ZcodeView data={data} onOpenModels={(r) => openModelsFor("zcode", r)} />
+              )}
+              {view === "dsh" && (
+                <DshView data={data} onOpenModels={(r) => openModelsFor("dsh", r)} />
+              )}
+            </div>
           )}
         </main>
       </div>

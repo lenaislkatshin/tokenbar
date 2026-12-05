@@ -57,7 +57,10 @@ export function WeekdayHourMatrix({
   return (
     <div onMouseLeave={() => setTip(null)}>
       <div style={{ overflowX: "auto" }}>
-        <svg viewBox={`0 0 ${svgW} ${svgH}`} style={{ width: "100%", height: "auto", display: "block" }}>
+        <svg
+          viewBox={`0 0 ${svgW} ${svgH}`}
+          style={{ width: "100%", height: "auto", display: "block" }}
+        >
           {[0, 3, 6, 9, 12, 15, 18, 21].map((hr) => (
             <text
               key={hr}
@@ -65,7 +68,11 @@ export function WeekdayHourMatrix({
               y={10}
               textAnchor="middle"
               fill="var(--muted)"
-              style={{ fontSize: 10, fontFamily: "var(--sans)", fontVariantNumeric: "tabular-nums" }}
+              style={{
+                fontSize: 10,
+                fontFamily: "var(--sans)",
+                fontVariantNumeric: "tabular-nums",
+              }}
             >
               {String(hr).padStart(2, "0")}
             </text>
@@ -101,6 +108,7 @@ export function WeekdayHourMatrix({
                   return (
                     <rect
                       key={h}
+                      className="hm-cell"
                       x={padL + h * (cellW + gap)}
                       y={padT + w * (cellH + gap)}
                       width={cellW}
@@ -117,7 +125,8 @@ export function WeekdayHourMatrix({
                             <div>
                               <div className="tip-head">
                                 <span>
-                                  {dayLbl} {String(h).padStart(2, "0")}:00–{String(h).padStart(2, "0")}:59
+                                  {dayLbl} {String(h).padStart(2, "0")}:00–
+                                  {String(h).padStart(2, "0")}:59
                                 </span>
                               </div>
                               <div className="tip-row">
@@ -156,7 +165,16 @@ export function WeekdayHourMatrix({
         </svg>
       </div>
       {maxV > 0 && (
-        <div style={{ marginTop: 8, fontSize: 11.5, color: "var(--muted)", display: "flex", justifyContent: "space-between", gap: 10 }}>
+        <div
+          style={{
+            marginTop: 8,
+            fontSize: 11.5,
+            color: "var(--muted)",
+            display: "flex",
+            justifyContent: "space-between",
+            gap: 10,
+          }}
+        >
           <span className="num">
             峰值：{WEEKDAY_LABELS[peakW]} {String(peakH).padStart(2, "0")}:00 · {formatValue(maxV)}
           </span>

@@ -1,7 +1,7 @@
 [package]
 name = "tokenbar"
 version = "1.0.0"
-description = "本机 AI 实时用量与算力账本"
+description = "本机 AI 工具的实时用量监测桌面应用（macOS）"
 authors = ["TokenBar"]
 edition = "2021"
 

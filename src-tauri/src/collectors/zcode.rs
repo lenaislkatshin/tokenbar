@@ -1,11 +1,14 @@
+use super::common::{
+    build_ranked_index, compute_active_minutes, day_offset, fallback_session_title, file_meta_sig,
+    find_first_day, home_dir, open_sqlite_readonly, resolve_project_root, round1, round2, round4,
+    top_key_stable, valid_agg_duration_ms,
+};
+use super::UnifiedEvent;
 use crate::models::{ZcodeDetail, ZcodeSessionRow, ZcodeUsageRow};
 use crate::pricing::{CostBreakdown, PricingTable};
 use chrono::{Local, NaiveDate, TimeZone, Timelike};
-use rusqlite::{Connection, OpenFlags};
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::fs;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, UNIX_EPOCH};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ZcodeDbSig {
@@ -35,6 +38,7 @@ pub struct RawZcodeAsst {
     pub cache_write: u64,
     pub output: u64,
     pub reasoning: u64,
+    pub e2e_ms: Option<u64>,
 }
 
 #[derive(Debug, Clone)]
@@ -61,28 +65,8 @@ pub struct ParsedZcodeDb {
     pub activities: Vec<(i64, String, String)>,
 }
 
-#[derive(Debug, Clone)]
-pub struct UnifiedZcodeEvent {
-    pub session: String,
-    pub project: String,
-    pub session_title: String,
-    pub ts_ms: i64,
-    pub date: String,
-    pub model: String,
-    pub mode: String,
-    pub input: u64,
-    pub cache_read: u64,
-    pub cache_write: u64,
-    pub output: u64,
-    pub cost: f64,
-    pub ci: f64,
-    pub ccr: f64,
-    pub ccw: f64,
-    pub co: f64,
-}
-
 pub struct ZcodeAggregateResult {
-    pub events: Vec<UnifiedZcodeEvent>,
+    pub events: Vec<UnifiedEvent>,
     pub detail: ZcodeDetail,
     pub unpriced: BTreeMap<String, u64>,
 }
@@ -113,79 +97,8 @@ fn tool_category(name: &str) -> &'static str {
     }
 }
 
-fn file_meta_sig(path: &Path) -> (u128, u64) {
-    match fs::metadata(path) {
-        Ok(m) => {
-            let mtime = m
-                .modified()
-                .ok()
-                .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-                .map(|d| d.as_millis())
-                .unwrap_or(0);
-            (mtime, m.len())
-        }
-        Err(_) => (0, 0),
-    }
-}
-
-fn project_of(
-    cwd: &str,
-    home: &Path,
-    home_str: &str,
-    cache: &mut HashMap<String, String>,
-) -> String {
-    if cwd.is_empty() {
-        return "未记录项目".into();
-    }
-    if let Some(hit) = cache.get(cwd) {
-        return hit.clone();
-    }
-    let path = Path::new(cwd);
-    let mut resolved = cwd.to_string();
-    for candidate in path.ancestors() {
-        if candidate == home || !candidate.starts_with(home) {
-            break;
-        }
-        if candidate.join(".git").exists() {
-            resolved = candidate.to_string_lossy().into_owned();
-            break;
-        }
-    }
-    let display = if !home_str.is_empty() && resolved.starts_with(home_str) {
-        format!("~{}", &resolved[home_str.len()..])
-    } else {
-        resolved
-    };
-    cache.insert(cwd.to_string(), display.clone());
-    display
-}
-
-fn parse_db(db_path: &Path, sig: ZcodeDbSig, home: &Path, home_str: &str) -> Option<ParsedZcodeDb> {
-    let conn = Connection::open_with_flags(
-        db_path,
-        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
-    )
-    .ok()
-    .and_then(|c| {
-        let _ = c.busy_timeout(Duration::from_millis(500));
-        if c.query_row("SELECT count(*) FROM session", [], |r| r.get::<_, i64>(0))
-            .is_ok()
-        {
-            Some(c)
-        } else {
-            None
-        }
-    })
-    .or_else(|| {
-        let uri = format!("file:{}?mode=ro&immutable=1", db_path.display());
-        Connection::open_with_flags(
-            uri,
-            OpenFlags::SQLITE_OPEN_READ_ONLY
-                | OpenFlags::SQLITE_OPEN_URI
-                | OpenFlags::SQLITE_OPEN_NO_MUTEX,
-        )
-        .ok()
-    })?;
+fn parse_db(db_path: &Path, sig: ZcodeDbSig, home: &Path) -> Option<ParsedZcodeDb> {
+    let conn = open_sqlite_readonly(db_path, "SELECT count(*) FROM session")?;
 
     let mut proj_cache: HashMap<String, String> = HashMap::new();
     let mut sessions: HashMap<String, RawZcodeSession> = HashMap::new();
@@ -200,12 +113,8 @@ fn parse_db(db_path: &Path, sig: ZcodeDbSig, home: &Path, home_str: &str) -> Opt
             ))
         }) {
             for (id, dir, title, tc) in rows.flatten() {
-                let project = project_of(
-                    dir.as_deref().unwrap_or(""),
-                    home,
-                    home_str,
-                    &mut proj_cache,
-                );
+                let project =
+                    resolve_project_root(dir.as_deref().unwrap_or(""), home, &mut proj_cache);
                 sessions.insert(
                     id.clone(),
                     RawZcodeSession {
@@ -219,21 +128,85 @@ fn parse_db(db_path: &Path, sig: ZcodeDbSig, home: &Path, home_str: &str) -> Opt
         }
     }
 
+    // 先扫 part 表：收集工具调用并定位每条 assistant 消息剥离工具执行后的模型生成结束时刻
+    let mut tools = Vec::new();
+    let mut msg_gen_end: HashMap<String, i64> = HashMap::new();
+    if let Ok(mut stmt) =
+        conn.prepare("SELECT message_id, session_id, time_created, time_updated, data FROM part")
+    {
+        if let Ok(rows) = stmt.query_map([], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, i64>(2)?,
+                row.get::<_, i64>(3)?,
+                row.get::<_, String>(4)?,
+            ))
+        }) {
+            for (mid, sid, ptc, ptu, data_s) in rows.flatten() {
+                let Ok(d) = serde_json::from_str::<serde_json::Value>(&data_s) else {
+                    continue;
+                };
+                match d.get("type").and_then(|v| v.as_str()).unwrap_or("") {
+                    "reasoning" | "text" => {
+                        let end_ts = d
+                            .get("time")
+                            .and_then(|t| t.get("end"))
+                            .and_then(|v| v.as_i64())
+                            .unwrap_or(ptu);
+                        msg_gen_end
+                            .entry(mid)
+                            .and_modify(|cur| {
+                                if end_ts > *cur {
+                                    *cur = end_ts;
+                                }
+                            })
+                            .or_insert(end_ts);
+                    }
+                    "tool" => {
+                        // tool part 的 time_created 为模型生成工具调用完成的时刻，早于本地工具执行
+                        msg_gen_end
+                            .entry(mid)
+                            .and_modify(|cur| {
+                                if ptc > *cur {
+                                    *cur = ptc;
+                                }
+                            })
+                            .or_insert(ptc);
+                        let name = d
+                            .get("tool")
+                            .or_else(|| d.get("name"))
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("unknown")
+                            .to_string();
+                        tools.push(RawZcodeTool {
+                            session_id: sid,
+                            ts_ms: ptc,
+                            name,
+                        });
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+
     let mut assistants = Vec::new();
     let mut prompts = Vec::new();
     let mut activities = Vec::new();
 
     if let Ok(mut stmt) =
-        conn.prepare("SELECT session_id, time_created, data FROM message ORDER BY time_created")
+        conn.prepare("SELECT id, session_id, time_created, data FROM message ORDER BY time_created")
     {
         if let Ok(rows) = stmt.query_map([], |row| {
             Ok((
                 row.get::<_, String>(0)?,
-                row.get::<_, i64>(1)?,
-                row.get::<_, String>(2)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, i64>(2)?,
+                row.get::<_, String>(3)?,
             ))
         }) {
-            for (sid, tc, data_s) in rows.flatten() {
+            for (mid, sid, tc, data_s) in rows.flatten() {
                 let Ok(d) = serde_json::from_str::<serde_json::Value>(&data_s) else {
                     continue;
                 };
@@ -244,18 +217,23 @@ fn parse_db(db_path: &Path, sig: ZcodeDbSig, home: &Path, home_str: &str) -> Opt
                     .and_then(|v| v.as_str())
                     .unwrap_or("");
                 let project = if !cwd.is_empty() {
-                    project_of(cwd, home, home_str, &mut proj_cache)
+                    resolve_project_root(cwd, home, &mut proj_cache)
                 } else {
                     sessions
                         .get(&sid)
                         .map(|s| s.project.clone())
                         .unwrap_or_else(|| "未记录项目".into())
                 };
-                let ts_ms = d
+                let t_created = d
                     .get("time")
-                    .and_then(|t| t.get("completed").or_else(|| t.get("created")))
+                    .and_then(|t| t.get("created"))
                     .and_then(|v| v.as_i64())
                     .unwrap_or(tc);
+                let t_completed = d
+                    .get("time")
+                    .and_then(|t| t.get("completed"))
+                    .and_then(|v| v.as_i64());
+                let ts_ms = t_completed.unwrap_or(t_created);
 
                 if role == "user" {
                     let origin = d
@@ -315,6 +293,15 @@ fn parse_db(db_path: &Path, sig: ZcodeDbSig, home: &Path, home_str: &str) -> Opt
                         .unwrap_or("default")
                         .to_string();
 
+                    let llm_end = msg_gen_end
+                        .get(&mid)
+                        .copied()
+                        .map(|ge| t_completed.map_or(ge, |tc_end| ge.min(tc_end)))
+                        .or(t_completed);
+                    let e2e_ms = llm_end
+                        .filter(|&end| end > t_created)
+                        .map(|end| (end - t_created) as u64);
+
                     assistants.push(RawZcodeAsst {
                         session_id: sid,
                         ts_ms,
@@ -326,39 +313,7 @@ fn parse_db(db_path: &Path, sig: ZcodeDbSig, home: &Path, home_str: &str) -> Opt
                         cache_write,
                         output,
                         reasoning,
-                    });
-                }
-            }
-        }
-    }
-
-    let mut tools = Vec::new();
-    if let Ok(mut stmt) = conn.prepare("SELECT session_id, time_created, data FROM part") {
-        if let Ok(rows) = stmt.query_map([], |row| {
-            Ok((
-                row.get::<_, String>(0)?,
-                row.get::<_, i64>(1)?,
-                row.get::<_, String>(2)?,
-            ))
-        }) {
-            for (sid, tc, data_s) in rows.flatten() {
-                if !data_s.contains("\"tool\"") {
-                    continue;
-                }
-                let Ok(d) = serde_json::from_str::<serde_json::Value>(&data_s) else {
-                    continue;
-                };
-                if d.get("type").and_then(|v| v.as_str()) == Some("tool") {
-                    let name = d
-                        .get("tool")
-                        .or_else(|| d.get("name"))
-                        .and_then(|v| v.as_str())
-                        .unwrap_or("unknown")
-                        .to_string();
-                    tools.push(RawZcodeTool {
-                        session_id: sid,
-                        ts_ms: tc,
-                        name,
+                        e2e_ms,
                     });
                 }
             }
@@ -381,11 +336,10 @@ pub fn sync_and_aggregate(
     today: NaiveDate,
     force_reaggregate: bool,
 ) -> Option<ZcodeAggregateResult> {
-    let home = PathBuf::from(std::env::var("HOME").unwrap_or_default());
-    let home_str = home.to_string_lossy().to_string();
+    let home = home_dir().unwrap_or_default();
     let db_path = home.join(".zcode/cli/db/db.sqlite");
 
-    if !db_path.exists() {
+    if home.as_os_str().is_empty() || !db_path.exists() {
         let was_some = cache.is_some();
         *cache = None;
         if !force_reaggregate && !was_some {
@@ -409,7 +363,12 @@ pub fn sync_and_aggregate(
         return None;
     }
     if changed {
-        *cache = parse_db(&db_path, sig, &home, &home_str);
+        // 瞬态读取失败（如 SQLite checkpoint 写锁）时保留旧缓存，避免界面数据闪空
+        if let Some(parsed) = parse_db(&db_path, sig, &home) {
+            *cache = Some(parsed);
+        } else if !force_reaggregate {
+            return None;
+        }
     }
 
     let Some(db) = cache.as_ref() else {
@@ -417,13 +376,26 @@ pub fn sync_and_aggregate(
     };
 
     let mut unpriced: BTreeMap<String, u64> = BTreeMap::new();
-    let mut unified_events: Vec<UnifiedZcodeEvent> = Vec::new();
-    // usage[(day, hr, proj, model, mode)] = (n, in, cr, cw, out, reason, cost, ci, ccr, ccw, co, cache_saved)
-    #[allow(clippy::type_complexity)]
-    let mut usage_map: HashMap<
-        (String, u32, String, String, String),
-        (u64, u64, u64, u64, u64, u64, f64, f64, f64, f64, f64, f64),
-    > = HashMap::new();
+    let mut unified_events: Vec<UnifiedEvent> = Vec::new();
+    #[derive(Default)]
+    struct ZcodeUsageBucket {
+        n: u64,
+        inp: u64,
+        cr: u64,
+        cw: u64,
+        out: u64,
+        reason: u64,
+        cost: f64,
+        ci: f64,
+        ccr: f64,
+        ccw: f64,
+        co: f64,
+        cache_saved: f64,
+        tps_out: u64,
+        tps_ms: u64,
+    }
+    let mut usage_map: HashMap<(String, u32, String, String, String), ZcodeUsageBucket> =
+        HashMap::new();
     let mut prompts_map: HashMap<(String, u32, String), u64> = HashMap::new();
     let mut tools_map: HashMap<(String, String, String), u64> = HashMap::new();
     let mut session_days: HashSet<(String, String)> = HashSet::new();
@@ -440,7 +412,6 @@ pub fn sync_and_aggregate(
         cr: u64,
         cw: u64,
         out: u64,
-        reason: u64,
         cost: f64,
         models: HashMap<String, u64>,
     }
@@ -463,7 +434,6 @@ pub fn sync_and_aggregate(
                     cr: 0,
                     cw: 0,
                     out: 0,
-                    reason: 0,
                     cost: 0.0,
                     models: HashMap::new(),
                 },
@@ -537,19 +507,23 @@ pub fn sync_and_aggregate(
                 a.model.clone(),
                 a.mode.clone(),
             ))
-            .or_insert((0, 0, 0, 0, 0, 0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0));
-        b.0 += 1;
-        b.1 += inp;
-        b.2 += a.cache_read;
-        b.3 += a.cache_write;
-        b.4 += a.output;
-        b.5 += a.reasoning;
-        b.6 += cost;
-        b.7 += cb.c_in;
-        b.8 += cb.c_cr;
-        b.9 += cb.c_cw;
-        b.10 += cb.c_out;
-        b.11 += cb.cache_saved;
+            .or_default();
+        b.n += 1;
+        b.inp += inp;
+        b.cr += a.cache_read;
+        b.cw += a.cache_write;
+        b.out += a.output;
+        b.reason += a.reasoning;
+        b.cost += cost;
+        b.ci += cb.c_in;
+        b.ccr += cb.c_cr;
+        b.ccw += cb.c_cw;
+        b.co += cb.c_out;
+        b.cache_saved += cb.cache_saved;
+        if let Some(ms) = valid_agg_duration_ms(a.output, a.e2e_ms) {
+            b.tps_out += a.output;
+            b.tps_ms += ms;
+        }
 
         let title = if let Some(s) = sessions.get_mut(&a.session_id) {
             s.reqs += 1;
@@ -557,26 +531,22 @@ pub fn sync_and_aggregate(
             s.cr += a.cache_read;
             s.cw += a.cache_write;
             s.out += a.output;
-            s.reason += a.reasoning;
             s.cost += cost;
             *s.models.entry(a.model.clone()).or_insert(0) += 1;
-            if s.title.is_empty() {
-                s.id.chars().take(12).collect()
-            } else {
-                s.title.clone()
-            }
+            fallback_session_title(&s.title, &s.id)
         } else {
-            a.session_id.chars().take(12).collect()
+            fallback_session_title("", &a.session_id)
         };
 
-        unified_events.push(UnifiedZcodeEvent {
+        unified_events.push(UnifiedEvent {
+            platform: "zcode",
             session: a.session_id.clone(),
             project: a.project.clone(),
             session_title: title,
             ts_ms: a.ts_ms,
             date: day_str,
             model: a.model.clone(),
-            mode: a.mode.clone(),
+            effort: a.mode.clone(),
             input: inp,
             cache_read: a.cache_read,
             cache_write: a.cache_write,
@@ -586,37 +556,14 @@ pub fn sync_and_aggregate(
             ccr: cb.c_cr,
             ccw: cb.c_cw,
             co: cb.c_out,
+            e2e_ms: a.e2e_ms,
+            decode_ms: None,
+            ttft_ms: None,
         });
     }
 
     let mut activity = db.activities.clone();
-    activity.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
-    let mut active_slot: HashMap<(String, u32, String), f64> = HashMap::new();
-    let mut active_sess: HashMap<String, f64> = HashMap::new();
-    let mut last_in_sess: HashMap<String, i64> = HashMap::new();
-
-    for w in activity.windows(2) {
-        let gap = w[1].0 - w[0].0;
-        if (0..=600).contains(&gap) {
-            if let Some(dt0) = Local.timestamp_opt(w[0].0, 0).single() {
-                let key = (
-                    dt0.format("%Y-%m-%d").to_string(),
-                    dt0.hour(),
-                    w[1].1.clone(),
-                );
-                *active_slot.entry(key).or_insert(0.0) += gap as f64 / 60.0;
-            }
-        }
-    }
-    for (ts, _, sid) in &activity {
-        if let Some(prev) = last_in_sess.get(sid) {
-            let gap = ts - prev;
-            if (0..=600).contains(&gap) {
-                *active_sess.entry(sid.clone()).or_insert(0.0) += gap as f64 / 60.0;
-            }
-        }
-        last_in_sess.insert(sid.clone(), *ts);
-    }
+    let active_stats = compute_active_minutes(&mut activity);
 
     let mut valid_sessions: Vec<SessAcc> = sessions
         .into_values()
@@ -624,79 +571,47 @@ pub fn sync_and_aggregate(
         .collect();
     valid_sessions.sort_by_key(|s| s.start_ts);
 
-    let mut first_day = today;
-    for d in usage_map
-        .keys()
-        .map(|k| &k.0)
-        .chain(prompts_map.keys().map(|k| &k.0))
-    {
-        if let Ok(nd) = NaiveDate::parse_from_str(d, "%Y-%m-%d") {
-            if nd < first_day {
-                first_day = nd;
-            }
-        }
-    }
-    let day_idx = |d: &str| -> i64 {
-        NaiveDate::parse_from_str(d, "%Y-%m-%d")
-            .map(|nd| (nd - first_day).num_days())
-            .unwrap_or(0)
-    };
+    let first_day = find_first_day(
+        today,
+        usage_map
+            .keys()
+            .map(|k| k.0.as_str())
+            .chain(prompts_map.keys().map(|k| k.0.as_str()))
+            .chain(tools_map.keys().map(|k| k.0.as_str())),
+    );
 
-    let mut proj_score: HashMap<String, f64> = HashMap::new();
+    let mut proj_score: HashMap<String, u64> = HashMap::new();
     for ((_, _, proj, _, _), b) in &usage_map {
-        *proj_score.entry(proj.clone()).or_insert(0.0) += (b.1 + b.2 + b.3 + b.4) as f64;
+        *proj_score.entry(proj.clone()).or_insert(0) += b.inp + b.cr + b.cw + b.out;
     }
     for s in &valid_sessions {
-        *proj_score.entry(s.project.clone()).or_insert(0.0) += 0.0001;
+        proj_score.entry(s.project.clone()).or_insert(0);
     }
-    let mut projects: Vec<String> = proj_score.keys().cloned().collect();
-    projects.sort_by(|a, b| {
-        proj_score[b]
-            .partial_cmp(&proj_score[a])
-            .unwrap_or(std::cmp::Ordering::Equal)
-            .then_with(|| a.cmp(b))
-    });
-    let proj_i: HashMap<String, usize> = projects
-        .iter()
-        .enumerate()
-        .map(|(i, p)| (p.clone(), i))
-        .collect();
+    for (_, _, proj) in prompts_map.keys().chain(active_stats.by_slot.keys()) {
+        proj_score.entry(proj.clone()).or_insert(0);
+    }
+    for (_, proj, _) in tools_map.keys() {
+        proj_score.entry(proj.clone()).or_insert(0);
+    }
+    let (projects, proj_i) = build_ranked_index(proj_score);
 
     let mut model_score: HashMap<String, u64> = HashMap::new();
     for ((_, _, _, m, _), b) in &usage_map {
-        *model_score.entry(m.clone()).or_insert(0) += b.1 + b.2 + b.3 + b.4;
+        *model_score.entry(m.clone()).or_insert(0) += b.inp + b.cr + b.cw + b.out;
     }
-    let mut models: Vec<String> = model_score.keys().cloned().collect();
-    models.sort_by(|a, b| model_score[b].cmp(&model_score[a]).then_with(|| a.cmp(b)));
-    let model_i: HashMap<String, usize> = models
-        .iter()
-        .enumerate()
-        .map(|(i, m)| (m.clone(), i))
-        .collect();
+    let (models, model_i) = build_ranked_index(model_score);
 
     let mut mode_score: HashMap<String, u64> = HashMap::new();
     for ((_, _, _, _, mode), b) in &usage_map {
-        *mode_score.entry(mode.clone()).or_insert(0) += b.0;
+        *mode_score.entry(mode.clone()).or_insert(0) += b.n;
     }
-    let mut modes: Vec<String> = mode_score.keys().cloned().collect();
-    modes.sort_by(|a, b| mode_score[b].cmp(&mode_score[a]).then_with(|| a.cmp(b)));
-    let mode_i: HashMap<String, usize> = modes
-        .iter()
-        .enumerate()
-        .map(|(i, m)| (m.clone(), i))
-        .collect();
+    let (modes, mode_i) = build_ranked_index(mode_score);
 
     let mut tool_score: HashMap<String, u64> = HashMap::new();
     for ((_, _, t), cnt) in &tools_map {
         *tool_score.entry(t.clone()).or_insert(0) += *cnt;
     }
-    let mut tools: Vec<String> = tool_score.keys().cloned().collect();
-    tools.sort_by(|a, b| tool_score[b].cmp(&tool_score[a]).then_with(|| a.cmp(b)));
-    let tool_i: HashMap<String, usize> = tools
-        .iter()
-        .enumerate()
-        .map(|(i, t)| (t.clone(), i))
-        .collect();
+    let (tools, tool_i) = build_ranked_index(tool_score);
 
     let sess_i: HashMap<String, usize> = valid_sessions
         .iter()
@@ -708,49 +623,64 @@ pub fn sync_and_aggregate(
         .into_iter()
         .map(|((d, hr, proj, m, mode), b)| {
             ZcodeUsageRow(
-                day_idx(&d),
+                day_offset(first_day, &d),
                 hr,
                 proj_i[&proj],
                 model_i[&m],
                 mode_i[&mode],
-                b.0,
-                b.1,
-                b.2,
-                b.3,
-                b.4,
-                b.5,
-                round4(b.6),
-                round4(b.7),
-                round4(b.8),
-                round4(b.9),
-                round4(b.10),
-                round4(b.11),
+                b.n,
+                b.inp,
+                b.cr,
+                b.cw,
+                b.out,
+                b.reason,
+                round4(b.cost),
+                round4(b.ci),
+                round4(b.ccr),
+                round4(b.ccw),
+                round4(b.co),
+                round4(b.cache_saved),
+                b.tps_out,
+                b.tps_ms,
             )
         })
         .collect();
 
     let prompt_rows = prompts_map
         .into_iter()
-        .filter_map(|((d, hr, proj), cnt)| Some((day_idx(&d), hr, *proj_i.get(&proj)?, cnt)))
+        .filter_map(|((d, hr, proj), cnt)| {
+            Some((day_offset(first_day, &d), hr, *proj_i.get(&proj)?, cnt))
+        })
         .collect();
 
-    let active_rows = active_slot
+    let active_rows = active_stats
+        .by_slot
         .into_iter()
         .filter_map(|((d, hr, proj), mins)| {
-            Some((day_idx(&d), hr, *proj_i.get(&proj)?, round2(mins)))
+            Some((
+                day_offset(first_day, &d),
+                hr,
+                *proj_i.get(&proj)?,
+                round2(mins),
+            ))
         })
         .collect();
 
     let tool_rows = tools_map
         .into_iter()
         .filter_map(|((d, proj, t), cnt)| {
-            Some((day_idx(&d), *proj_i.get(&proj)?, *tool_i.get(&t)?, cnt))
+            Some((
+                day_offset(first_day, &d),
+                *proj_i.get(&proj)?,
+                *tool_i.get(&t)?,
+                cnt,
+            ))
         })
         .collect();
 
     let session_day_rows = session_days
         .into_iter()
-        .filter_map(|(d, sid)| Some((day_idx(&d), *sess_i.get(&sid)?)))
+        .filter_map(|(d, sid)| Some((day_offset(first_day, &d), *sess_i.get(&sid)?)))
         .collect();
 
     let session_rows = valid_sessions
@@ -760,33 +690,28 @@ pub fn sync_and_aggregate(
                 .timestamp_opt(s.start_ts, 0)
                 .single()
                 .unwrap_or_else(Local::now);
-            let top_model = s
-                .models
-                .iter()
-                .max_by_key(|(_, c)| *c)
-                .and_then(|(m, _)| model_i.get(m).copied())
+            let top_model = top_key_stable(&s.models)
+                .and_then(|m| model_i.get(m).copied())
                 .map(|i| i as i64)
                 .unwrap_or(-1);
+            let title = fallback_session_title(&s.title, &s.id);
             ZcodeSessionRow {
-                proj_idx: *proj_i.get(&s.project).unwrap_or(&0),
-                day_idx: day_idx(&dt.format("%Y-%m-%d").to_string()),
+                proj_idx: proj_i[&s.project],
+                day_idx: day_offset(first_day, &dt.format("%Y-%m-%d").to_string()),
                 hour: dt.hour(),
+                minute: dt.minute(),
                 prompts: s.prompts,
-                active_min: round1(*active_sess.get(&s.id).unwrap_or(&0.0)),
+                active_min: round1(*active_stats.by_session.get(&s.id).unwrap_or(&0.0)),
                 reqs: s.reqs,
                 tools: s.tools,
                 r#in: s.inp,
                 cr: s.cr,
                 cw: s.cw,
                 out: s.out,
-                reason: s.reason,
                 cost: round4(s.cost),
                 top_model_idx: top_model,
-                title: if s.title.is_empty() {
-                    s.id.chars().take(12).collect()
-                } else {
-                    s.title
-                },
+                id: s.id,
+                title,
             }
         })
         .collect();
@@ -797,8 +722,6 @@ pub fn sync_and_aggregate(
             first_day: first_day.format("%Y-%m-%d").to_string(),
             today: today.format("%Y-%m-%d").to_string(),
             day_count: (today - first_day).num_days() + 1,
-            idle_gap_minutes: 10,
-            unpriced: unpriced.clone(),
             projects,
             models,
             modes,
@@ -828,8 +751,6 @@ fn empty_result(today: NaiveDate) -> ZcodeAggregateResult {
             first_day: ts.clone(),
             today: ts,
             day_count: 1,
-            idle_gap_minutes: 10,
-            unpriced: BTreeMap::new(),
             projects: Vec::new(),
             models: Vec::new(),
             modes: Vec::new(),
@@ -845,12 +766,26 @@ fn empty_result(today: NaiveDate) -> ZcodeAggregateResult {
     }
 }
 
-fn round1(v: f64) -> f64 {
-    (v * 10.0).round() / 10.0
-}
-fn round2(v: f64) -> f64 {
-    (v * 100.0).round() / 100.0
-}
-fn round4(v: f64) -> f64 {
-    (v * 10000.0).round() / 10000.0
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    #[test]
+    fn verify_zcode_parse_db_returns_none_on_invalid_file() {
+        let dir = std::env::temp_dir().join(format!("tokenbar_zcode_test_{}", std::process::id()));
+        let _ = fs::create_dir_all(&dir);
+        let bad_db = dir.join("corrupt.sqlite");
+        fs::write(&bad_db, b"not a sqlite file").unwrap();
+
+        let sig = ZcodeDbSig {
+            db_mtime_ms: 1,
+            db_size: 17,
+            wal_mtime_ms: 0,
+            wal_size: 0,
+        };
+        assert!(parse_db(&bad_db, sig, Path::new("/Users/alice")).is_none());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
 }

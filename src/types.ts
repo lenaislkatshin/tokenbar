@@ -1,4 +1,4 @@
-export interface GeminiRate {
+export interface StandardRate {
   input: number;
   cache_read: number;
   output: number;
@@ -22,55 +22,30 @@ export interface ClaudeRate {
 
 export interface PricingTable {
   checked_on: string;
-  gemini: Record<string, GeminiRate>;
+  gemini: Record<string, StandardRate>;
   openai: Record<string, OpenAiRate>;
   claude: Record<string, ClaudeRate>;
-  zcode: Record<string, GeminiRate>;
-  deepseek: Record<string, GeminiRate>;
+  zcode: Record<string, StandardRate>;
+  deepseek: Record<string, StandardRate>;
 }
 
+export type TrayMode = "today" | "icon_only";
+
 export interface AppPreferences {
-  tray_mode: "today" | "cur_week" | "icon_only" | string;
-  cycle_start_weekday: number;
+  tray_mode: TrayMode;
 }
 
 export type PlatformId = "antigravity" | "codex" | "claude" | "zcode" | "dsh";
-export type RangeKey = "all" | "d90" | "d30" | "week" | "cur_week" | "today";
-
-export interface PlatformCostMap {
-  antigravity: number;
-  codex: number;
-  claude: number;
-  zcode: number;
-  dsh: number;
-}
-
-export interface PlatformTokenMap {
-  antigravity: number;
-  codex: number;
-  claude: number;
-  zcode: number;
-  dsh: number;
-}
+export type PlatformFilter = "all" | PlatformId;
+export type RangeKey = "all" | "d90" | "d30" | "week" | "today";
+export type PlatformMap<T> = Record<PlatformId, T>;
 
 export interface RollingSlot {
   label: string;
   full_label: string;
-  ag_cost: number;
-  cx_cost: number;
-  cl_cost: number;
-  zc_cost: number;
-  dsh_cost: number;
-  ag_n: number;
-  cx_n: number;
-  cl_n: number;
-  zc_n: number;
-  dsh_n: number;
-  ag_tok: number;
-  cx_tok: number;
-  cl_tok: number;
-  zc_tok: number;
-  dsh_tok: number;
+  cost: PlatformMap<number>;
+  n: PlatformMap<number>;
+  tok: PlatformMap<number>;
 }
 
 export interface LiveEventItem {
@@ -86,6 +61,10 @@ export interface LiveEventItem {
   cache_write: number;
   output: number;
   cost: number;
+  e2e_ms: number | null;
+  tps: number | null;
+  decode_tps: number | null;
+  ttft_ms: number | null;
 }
 
 export interface LiveSessionItem {
@@ -105,15 +84,10 @@ export interface LiveTelemetry {
   today_cost: number;
   today_requests: number;
   today_tokens: number;
-  today_by_platform: PlatformCostMap;
-  today_tokens_by_platform: PlatformTokenMap;
-  today_requests_by_platform: PlatformTokenMap;
-  cur_week_cost: number;
-  cur_week_tokens: number;
-  cur_week_by_platform: PlatformCostMap;
-  cur_week_tokens_by_platform: PlatformTokenMap;
+  today_by_platform: PlatformMap<number>;
+  today_tokens_by_platform: PlatformMap<number>;
+  today_requests_by_platform: PlatformMap<number>;
   last_event_ts_ms: number | null;
-  last_event_platform: string | null;
   rolling_24h: RollingSlot[];
   recent_events: LiveEventItem[];
   active_sessions: LiveSessionItem[];
@@ -151,31 +125,20 @@ export interface SummaryModelRow {
   cw: number;
   out: number;
   cost: number;
-  ci: number;
-  ccr: number;
-  ccw: number;
-  co: number;
+  tps_out: number;
+  tps_ms: number;
+  dec_out: number;
+  dec_ms: number;
+  ttft_ms: number;
+  ttft_n: number;
 }
 
 export interface RangeCountMap {
   today: number;
-  cur_week: number;
   week: number;
   d30: number;
   d90: number;
   all: number;
-}
-
-export interface SummaryMeta {
-  ag_skipped_zero: number;
-  ag_unpriced: Record<string, number>;
-  cx_auto_review: number;
-  cx_zst_files: number;
-  cx_unpriced: Record<string, number>;
-  cl_unpriced: Record<string, number>;
-  zc_unpriced: Record<string, number>;
-  dsh_unpriced: Record<string, number>;
-  dsh_zst_files: number;
 }
 
 export interface SummaryData {
@@ -185,220 +148,292 @@ export interface SummaryData {
   d90_start: string;
   d30_start: string;
   week_start: string;
-  cur_week_start: string;
   today_date: string;
-  meta: SummaryMeta;
+  unpriced: PlatformMap<Record<string, number>>;
   sessions: Record<PlatformId, RangeCountMap>;
   daily: SummaryDailyRow[];
   models: Record<RangeKey, SummaryModelRow[]>;
 }
 
-export interface AgSessionRow {
+export interface BaseSessionRow {
+  id: string;
   proj_idx: number;
   day_idx: number;
   hour: number;
   minute: number;
   prompts: number;
   active_min: number;
+  cost: number;
+  title: string;
+}
+
+export interface AgSessionRow extends BaseSessionRow {
   calls: number;
   tools: number;
-  errors: number;
   in: number;
   cr: number;
   out: number;
-  cost: number;
   top_model_idx: number;
   top_think_idx: number;
-  title: string;
 }
+
+export type AgUsageRow = readonly [
+  dayIdx: number,
+  hour: number,
+  projIdx: number,
+  modelIdx: number,
+  thinkIdx: number,
+  n: number,
+  inp: number,
+  cr: number,
+  out: number,
+  cost: number,
+  ci: number,
+  ccr: number,
+  co: number,
+  cacheSaved: number,
+  tpsOut: number,
+  tpsMs: number,
+  decOut: number,
+  decMs: number,
+  ttftMs: number,
+  ttftN: number,
+];
 
 export interface AntigravityDetail {
   first_day: string;
   today: string;
   day_count: number;
-  idle_gap_minutes: number;
-  db_files: number;
-  skipped_zero: number;
-  unpriced: Record<string, number>;
   projects: string[];
   models: string[];
   thinkings: string[];
   tools: [string, string][];
-  // [dayIdx, hour, projIdx, modelIdx, thinkIdx, n, in, cr, out, cost, ci, ccr, co, cacheSaved]
-  usage: [number, number, number, number, number, number, number, number, number, number, number, number, number, number][];
-  prompts: [number, number, number, number][];
-  active: [number, number, number, number][];
-  tool_calls: [number, number, number, number][];
-  events: [number, number, number][];
-  session_days: [number, number][];
+  usage: AgUsageRow[];
+  prompts: [dayIdx: number, hour: number, projIdx: number, cnt: number][];
+  active: [dayIdx: number, hour: number, projIdx: number, mins: number][];
+  tool_calls: [dayIdx: number, projIdx: number, toolIdx: number, cnt: number][];
+  events: [dayIdx: number, errors: number, checkpoints: number][];
+  session_days: [dayIdx: number, sessIdx: number][];
   sessions: AgSessionRow[];
 }
 
-export interface CodexSessionRow {
-  proj_idx: number;
-  day_idx: number;
-  hour: number;
+export interface CodexSessionRow extends BaseSessionRow {
   entry_idx: number;
-  prompts: number;
-  active_min: number;
   reqs: number;
   tools: number;
   in: number;
   cr: number;
   cw: number;
   out: number;
-  reason: number;
-  cost: number;
-  long_ctx: number;
   top_model_idx: number;
-  title: string;
 }
+
+export type CodexUsageRow = readonly [
+  dayIdx: number,
+  hour: number,
+  projIdx: number,
+  modelIdx: number,
+  effIdx: number,
+  n: number,
+  inp: number,
+  cr: number,
+  cw: number,
+  out: number,
+  reason: number,
+  cost: number,
+  ci: number,
+  ccr: number,
+  ccw: number,
+  co: number,
+  cacheSaved: number,
+  tpsOut: number,
+  tpsMs: number,
+];
 
 export interface CodexDetail {
   first_day: string;
   today: string;
   day_count: number;
-  idle_gap_minutes: number;
-  files_scanned: number;
-  zst_files: number;
-  unpriced: Record<string, number>;
   projects: string[];
   models: string[];
   efforts: string[];
   tools: [string, string][];
   entries: string[];
-  // [dayIdx, hour, projIdx, modelIdx, effIdx, n, in, cr, cw, out, reason, cost, ci, ccr, ccw, co, longCnt, cacheSaved]
-  usage: [number, number, number, number, number, number, number, number, number, number, number, number, number, number, number, number, number, number][];
-  prompts: [number, number, number, number, number][];
-  active: [number, number, number, number][];
-  tool_calls: [number, number, number, number][];
-  events: [number, number, number, number, number][];
-  session_days: [number, number][];
+  usage: CodexUsageRow[];
+  prompts: [dayIdx: number, hour: number, projIdx: number, entryIdx: number, cnt: number][];
+  active: [dayIdx: number, hour: number, projIdx: number, mins: number][];
+  tool_calls: [dayIdx: number, projIdx: number, toolIdx: number, cnt: number][];
+  events: [
+    dayIdx: number,
+    autoReview: number,
+    compactions: number,
+    aborts: number,
+    longCtx: number,
+  ][];
+  session_days: [dayIdx: number, sessIdx: number][];
   sessions: CodexSessionRow[];
 }
 
-export interface ClaudeSessionRow {
-  proj_idx: number;
-  day_idx: number;
-  hour: number;
-  prompts: number;
-  active_min: number;
+export interface ClaudeSessionRow extends BaseSessionRow {
   reqs: number;
   in: number;
   cw_5m: number;
   cw_1h: number;
   cr: number;
   out: number;
-  cost: number;
-  title: string;
 }
+
+export type ClaudeUsageRow = readonly [
+  dayIdx: number,
+  hour: number,
+  projIdx: number,
+  modelIdx: number,
+  n: number,
+  inp: number,
+  cw5m: number,
+  cw1h: number,
+  cr: number,
+  out: number,
+  cost: number,
+  ci: number,
+  ccr: number,
+  ccw: number,
+  co: number,
+  cacheSaved: number,
+  tpsOut: number,
+  tpsMs: number,
+];
 
 export interface ClaudeDetail {
   first_day: string;
   today: string;
   day_count: number;
-  idle_gap_minutes: number;
-  unpriced: Record<string, number>;
   projects: string[];
   models: string[];
-  model_ids: string[];
   tools: [string, string][];
   entries: string[];
   efforts: string[];
-  prompts: [number, number, number, number, number][];
-  active: [number, number, number, number][];
-  // [dayIdx, hour, projIdx, modelIdx, n, in, cw5m, cw1h, cr, out, cost, ci, ccr, ccw, co, cacheSaved]
-  usage: [number, number, number, number, number, number, number, number, number, number, number, number, number, number, number, number][];
-  lines: [number, number, number, number, number][];
-  tool_calls: [number, number, number, number][];
-  effort_calls: [number, number, number, number][];
-  session_days: [number, number][];
-  events: [number, number, number, number, number, number][];
+  prompts: [dayIdx: number, hour: number, projIdx: number, entryIdx: number, cnt: number][];
+  active: [dayIdx: number, hour: number, projIdx: number, mins: number][];
+  usage: ClaudeUsageRow[];
+  lines: [dayIdx: number, hour: number, projIdx: number, added: number, removed: number][];
+  tool_calls: [dayIdx: number, projIdx: number, toolIdx: number, cnt: number][];
+  effort_calls: [dayIdx: number, modelIdx: number, effIdx: number, cnt: number][];
+  session_days: [dayIdx: number, sessIdx: number][];
+  events: [
+    dayIdx: number,
+    interrupts: number,
+    apiErrors: number,
+    compactions: number,
+    refusals: number,
+    images: number,
+  ][];
   sessions: ClaudeSessionRow[];
 }
 
-export interface ZcodeSessionRow {
-  proj_idx: number;
-  day_idx: number;
-  hour: number;
-  prompts: number;
-  active_min: number;
+export interface ZcodeSessionRow extends BaseSessionRow {
   reqs: number;
   tools: number;
   in: number;
   cr: number;
   cw: number;
   out: number;
-  reason: number;
-  cost: number;
   top_model_idx: number;
-  title: string;
 }
+
+export type ZcodeUsageRow = readonly [
+  dayIdx: number,
+  hour: number,
+  projIdx: number,
+  modelIdx: number,
+  modeIdx: number,
+  n: number,
+  inp: number,
+  cr: number,
+  cw: number,
+  out: number,
+  reason: number,
+  cost: number,
+  ci: number,
+  ccr: number,
+  ccw: number,
+  co: number,
+  cacheSaved: number,
+  tpsOut: number,
+  tpsMs: number,
+];
 
 export interface ZcodeDetail {
   first_day: string;
   today: string;
   day_count: number;
-  idle_gap_minutes: number;
-  unpriced: Record<string, number>;
   projects: string[];
   models: string[];
   modes: string[];
   tools: [string, string][];
-  // [dayIdx, hour, projIdx, modelIdx, modeIdx, n, in, cr, cw, out, reason, cost, ci, ccr, ccw, co, cacheSaved]
-  usage: [number, number, number, number, number, number, number, number, number, number, number, number, number, number, number, number, number][];
-  prompts: [number, number, number, number][];
-  active: [number, number, number, number][];
-  tool_calls: [number, number, number, number][];
-  session_days: [number, number][];
+  usage: ZcodeUsageRow[];
+  prompts: [dayIdx: number, hour: number, projIdx: number, cnt: number][];
+  active: [dayIdx: number, hour: number, projIdx: number, mins: number][];
+  tool_calls: [dayIdx: number, projIdx: number, toolIdx: number, cnt: number][];
+  session_days: [dayIdx: number, sessIdx: number][];
   sessions: ZcodeSessionRow[];
 }
 
-export interface DshSessionRow {
-  proj_idx: number;
-  day_idx: number;
-  hour: number;
-  prompts: number;
-  active_min: number;
+export interface DshSessionRow extends BaseSessionRow {
   reqs: number;
   tools: number;
   in: number;
   cr: number;
   cw: number;
   out: number;
-  cost: number;
   top_model_idx: number;
   top_prov_idx: number;
-  title: string;
 }
+
+export type DshUsageRow = readonly [
+  dayIdx: number,
+  hour: number,
+  projIdx: number,
+  modelIdx: number,
+  provIdx: number,
+  n: number,
+  inp: number,
+  cr: number,
+  cw: number,
+  out: number,
+  cost: number,
+  ci: number,
+  ccr: number,
+  ccw: number,
+  co: number,
+  cacheSaved: number,
+  tpsOut: number,
+  tpsMs: number,
+  decOut: number,
+  decMs: number,
+  ttftMs: number,
+  ttftN: number,
+];
 
 export interface DshDetail {
   first_day: string;
   today: string;
   day_count: number;
-  idle_gap_minutes: number;
-  files_scanned: number;
-  unpriced: Record<string, number>;
   projects: string[];
   models: string[];
   providers: string[];
   tools: [string, string][];
-  // [dayIdx, hour, projIdx, modelIdx, provIdx, n, in, cr, cw, out, cost, ci, ccr, ccw, co, cacheSaved]
-  usage: [number, number, number, number, number, number, number, number, number, number, number, number, number, number, number, number][];
-  prompts: [number, number, number, number][];
-  active: [number, number, number, number][];
-  tool_calls: [number, number, number, number][];
-  events: [number, number, number, number, number][];
-  session_days: [number, number][];
+  usage: DshUsageRow[];
+  prompts: [dayIdx: number, hour: number, projIdx: number, cnt: number][];
+  active: [dayIdx: number, hour: number, projIdx: number, mins: number][];
+  tool_calls: [dayIdx: number, projIdx: number, toolIdx: number, cnt: number][];
+  events: [dayIdx: number, retries: number, compactions: number, aborts: number, errors: number][];
+  session_days: [dayIdx: number, sessIdx: number][];
   sessions: DshSessionRow[];
 }
 
 export interface DashboardSnapshot {
   generated_at: string;
-  generated_ts_ms: number;
-  scan_duration_ms: number;
-  utc_offset: string;
-  changed_platforms: string[];
   pricing: PricingTable;
   preferences: AppPreferences;
   live: LiveTelemetry;

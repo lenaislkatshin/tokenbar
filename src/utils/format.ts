@@ -1,4 +1,4 @@
-import { PlatformId } from "../types";
+import type { PlatformId } from "../types";
 
 const intFmt = new Intl.NumberFormat("en-US");
 
@@ -18,7 +18,7 @@ export function fmtUSD(v: number, digits = 2): string {
 }
 
 export function fmtUSDCompact(v: number): string {
-  if (v >= 1000) return "$" + (v / 1000).toFixed(v >= 10000 ? 1 : 2) + "k";
+  if (v >= 1000) return "$" + (v / 1000).toFixed(v >= 10000 ? 1 : 2) + "K";
   if (v >= 100) return "$" + Math.round(v);
   if (v >= 1) return "$" + v.toFixed(1);
   if (v > 0) return "$" + v.toFixed(2);
@@ -32,13 +32,41 @@ export function fmtTok(v: number): string {
   return fmtInt(v);
 }
 
+export function fmtPct(v: number): string {
+  if (v <= 0) return "0%";
+  if (v < 0.1) return "<0.1%";
+  return `${v.toFixed(1)}%`;
+}
+
+export function calcTps(out: number, ms: number): number | null {
+  if (!ms || ms <= 0 || !out || out <= 0) return null;
+  return (out * 1000) / ms;
+}
+
+export function fmtTps(tps: number | null, unit: "full" | "short" | "none" = "full"): string {
+  if (tps === null || !Number.isFinite(tps) || tps <= 0) return "—";
+  const num = tps.toFixed(1);
+  if (unit === "none") return num;
+  if (unit === "short") return `${num} t/s`;
+  return `${num} tok/s`;
+}
+
+export function fmtLatency(ms: number | null): string {
+  if (ms === null || !Number.isFinite(ms) || ms <= 0) return "—";
+  if (ms < 1000) return `${Math.round(ms)}ms`;
+  if (ms < 60_000) return `${(ms / 1000).toFixed(ms >= 10_000 ? 1 : 2)}s`;
+  const m = Math.floor(ms / 60_000);
+  const s = Math.round((ms % 60_000) / 1000);
+  return `${m}m${s}s`;
+}
+
 export function fmtDuration(minutes: number): string {
   const m = Math.round(minutes || 0);
   if (m < 60) return `${m} 分钟`;
   const h = Math.floor(m / 60);
   const rem = m % 60;
   if (h >= 100) return `${h.toLocaleString("en-US")} 小时`;
-  return rem > 0 ? `${h}h ${rem}m` : `${h} 小时`;
+  return rem > 0 ? `${h} 小时 ${rem} 分` : `${h} 小时`;
 }
 
 export function fmtDurationShort(minutes: number): string {
@@ -72,64 +100,186 @@ export function weekdayFromIso(iso: string): number {
   return dow === 0 ? 6 : dow - 1; // 0=周一 .. 6=周日
 }
 
+export function fmtSessionTime(
+  firstDay: string,
+  dayIdx: number,
+  hour: number,
+  minute: number
+): string {
+  const iso = addDaysIso(firstDay, dayIdx);
+  return `${iso.slice(5)} ${String(hour).padStart(2, "0")}:${String(minute).padStart(2, "0")}`;
+}
+
 export function shortProject(proj: string): string {
-  if (!proj) return "未记录";
+  if (!proj) return "未记录项目";
   const parts = proj.split("/").filter(Boolean);
   if (parts.length <= 2) return proj;
   return parts.slice(-2).join("/");
 }
 
-export const ALL_PLATFORMS: PlatformId[] = [
-  "antigravity",
-  "codex",
-  "claude",
-  "zcode",
-  "dsh",
-];
+/** 可空数值排序比较：null 无论升降序均固定置底 */
+export function compareNullableNum(a: number | null, b: number | null, dir: 1 | -1): number {
+  if (a === null && b === null) return 0;
+  if (a === null) return 1;
+  if (b === null) return -1;
+  return (a - b) * dir;
+}
+
+export interface DailySeriesPoint {
+  iso: string;
+  values: Record<string, number>;
+  total: number;
+}
+
+export interface AggregatedPeriodBin {
+  label: string;
+  fullLabel: string;
+  values: Record<string, number>;
+  total: number;
+}
+
+/** 按自然周（周一至周日）聚合每日分系列数据 */
+export function aggregateDailyToWeekly(
+  days: DailySeriesPoint[],
+  skipZero = false
+): AggregatedPeriodBin[] {
+  const wkMap = new Map<string, { full: string; values: Record<string, number>; total: number }>();
+  for (const day of days) {
+    const monIso = addDaysIso(day.iso, -weekdayFromIso(day.iso));
+    const sunIso = addDaysIso(monIso, 6);
+    let entry = wkMap.get(monIso);
+    if (!entry) {
+      entry = {
+        full: `周 ${monIso.slice(5)}–${sunIso.slice(5)}`,
+        values: {},
+        total: 0,
+      };
+      wkMap.set(monIso, entry);
+    }
+    for (const [k, v] of Object.entries(day.values)) {
+      if (v <= 0) continue;
+      entry.values[k] = (entry.values[k] || 0) + v;
+    }
+    entry.total += day.total;
+  }
+  return Array.from(wkMap.entries())
+    .sort((a, b) => a[0].localeCompare(b[0]))
+    .filter(([, item]) => !skipZero || item.total > 0)
+    .map(([monIso, item]) => ({
+      label: monIso.slice(5),
+      fullLabel: item.full,
+      values: item.values,
+      total: item.total,
+    }));
+}
+
+/** 按自然月聚合每日分系列数据，跨年时在首月和一月附加年份 */
+export function aggregateDailyToMonthly(
+  days: DailySeriesPoint[],
+  skipZero = false
+): AggregatedPeriodBin[] {
+  const moMap = new Map<string, { values: Record<string, number>; total: number }>();
+  for (const day of days) {
+    const ym = day.iso.slice(0, 7);
+    let entry = moMap.get(ym);
+    if (!entry) {
+      entry = { values: {}, total: 0 };
+      moMap.set(ym, entry);
+    }
+    for (const [k, v] of Object.entries(day.values)) {
+      if (v <= 0) continue;
+      entry.values[k] = (entry.values[k] || 0) + v;
+    }
+    entry.total += day.total;
+  }
+  const entries = Array.from(moMap.entries())
+    .filter(([, item]) => !skipZero || item.total > 0)
+    .sort((a, b) => a[0].localeCompare(b[0]));
+  const spansMultiYear =
+    entries.length > 1 && entries[0][0].slice(0, 4) !== entries[entries.length - 1][0].slice(0, 4);
+  return entries.map(([ym, item]) => {
+    const m = Number(ym.slice(5, 7));
+    const label =
+      spansMultiYear && (m === 1 || ym === entries[0][0])
+        ? `${ym.slice(2, 4)}/${ym.slice(5, 7)}`
+        : `${m}月`;
+    return { label, fullLabel: ym, values: item.values, total: item.total };
+  });
+}
+
+/** 计算堆叠图当前生效的系列筛选集合；null 表示显示全部系列 */
+export function resolveActiveSeriesKeys(
+  selected: string[],
+  availableKeys: string[]
+): Set<string> | null {
+  if (availableKeys.length <= 1 || selected.length === 0) return null;
+  const availableSet = new Set(availableKeys);
+  const kept = selected.filter((k) => availableSet.has(k));
+  if (kept.length === 0 || kept.length >= availableKeys.length) return null;
+  return new Set(kept);
+}
+
+/** 切换堆叠图图例多选状态：普通点击加入或移出组合，excludeMode 在全显态下反向排除该项 */
+export function toggleSeriesSelection(
+  selected: string[],
+  availableKeys: string[],
+  key: string,
+  excludeMode = false
+): string[] {
+  if (availableKeys.length <= 1 || !availableKeys.includes(key)) return [];
+  const active = resolveActiveSeriesKeys(selected, availableKeys);
+  if (!active) {
+    return excludeMode ? availableKeys.filter((k) => k !== key) : [key];
+  }
+  const next = active.has(key)
+    ? availableKeys.filter((k) => active.has(k) && k !== key)
+    : availableKeys.filter((k) => active.has(k) || k === key);
+  if (next.length === 0 || next.length >= availableKeys.length) return [];
+  return next;
+}
+
+export const ALL_PLATFORMS: PlatformId[] = ["antigravity", "codex", "claude", "zcode", "dsh"];
+
+export const STACK_ORDER: PlatformId[] = ["claude", "codex", "antigravity", "zcode", "dsh"];
 
 export const PLATFORM_META: Record<
   PlatformId,
-  { name: string; navName: string; short: string; cssVar: string; colorLight: string; colorDark: string }
+  { name: string; navName: string; tabName: string; short: string; cssVar: string }
 > = {
   antigravity: {
     name: "Antigravity",
     navName: "Antigravity",
-    short: "AG",
+    tabName: "AGY",
+    short: "AGY",
     cssVar: "var(--ag)",
-    colorLight: "#6D62B3",
-    colorDark: "#9F8ED6",
   },
   codex: {
     name: "Codex",
     navName: "Codex",
+    tabName: "Codex",
     short: "CX",
     cssVar: "var(--cx)",
-    colorLight: "#3A7E6C",
-    colorDark: "#68B39D",
   },
   claude: {
     name: "Claude Code",
     navName: "Claude Code",
+    tabName: "Claude",
     short: "CL",
     cssVar: "var(--cl)",
-    colorLight: "#B56542",
-    colorDark: "#CC8563",
   },
   zcode: {
     name: "Zcode",
     navName: "Zcode",
+    tabName: "Zcode",
     short: "ZC",
     cssVar: "var(--zc)",
-    colorLight: "#4E5563",
-    colorDark: "#A2ACB9",
   },
   dsh: {
     name: "DeepSeek Harness",
     navName: "DeepSeek",
+    tabName: "DeepSeek",
     short: "DSH",
     cssVar: "var(--dsh)",
-    colorLight: "#3D699E",
-    colorDark: "#6894C9",
   },
 };
 
@@ -170,7 +320,11 @@ export function detectModelFamily(modelName: string, fallback: PlatformId): Plat
 }
 
 /** 按同家族内的模型数量自适应抽取阶度（模型少时拉开阶差，模型多时平滑过渡） */
-export function pickFamilyShade(family: PlatformId, indexInFamily: number, familyTotal: number): string {
+export function pickFamilyShade(
+  family: PlatformId,
+  indexInFamily: number,
+  familyTotal: number
+): string {
   const shades = FAMILY_SHADE_VARS[family];
   const slots =
     familyTotal <= 1

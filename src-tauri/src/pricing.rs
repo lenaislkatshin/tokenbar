@@ -1,5 +1,6 @@
+use crate::collectors::common::home_dir;
 use chrono::{DateTime, Datelike, Timelike, Weekday};
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::PathBuf;
@@ -10,13 +11,13 @@ pub const CLAUDE_HAIKU_LONG_CTX: u64 = 100_000;
 
 /// 通用三项单价（美元 / 百万 token）：输入、缓存读、输出
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct GeminiRate {
+pub struct StandardRate {
     pub input: f64,
     pub cache_read: f64,
     pub output: f64,
 }
 
-impl GeminiRate {
+impl StandardRate {
     fn approx_eq(&self, other: &Self) -> bool {
         approx(self.input, other.input)
             && approx(self.cache_read, other.cache_read)
@@ -74,7 +75,6 @@ pub struct CostBreakdown {
     /// 相对无缓存全按输入价计费的净节省额（已扣除缓存写入溢价，单次可为负）
     pub cache_saved: f64,
     pub long_ctx: bool,
-    pub off_peak: bool,
 }
 
 impl CostBreakdown {
@@ -88,56 +88,103 @@ pub struct PricingTable {
     #[serde(default)]
     pub checked_on: String,
     #[serde(default)]
-    pub gemini: BTreeMap<String, GeminiRate>,
+    pub gemini: BTreeMap<String, StandardRate>,
     #[serde(default)]
     pub openai: BTreeMap<String, OpenAiRate>,
     #[serde(default)]
     pub claude: BTreeMap<String, ClaudeRate>,
     #[serde(default)]
-    pub zcode: BTreeMap<String, GeminiRate>,
+    pub zcode: BTreeMap<String, StandardRate>,
     #[serde(default)]
-    pub deepseek: BTreeMap<String, GeminiRate>,
+    pub deepseek: BTreeMap<String, StandardRate>,
 }
 
-fn default_zcode_pricing() -> BTreeMap<String, GeminiRate> {
+/// 顶栏显示模式
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TrayMode {
+    #[default]
+    Today,
+    IconOnly,
+}
+
+impl<'de> Deserialize<'de> for TrayMode {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        let raw = String::deserialize(deserializer)?;
+        Ok(if raw == "icon_only" {
+            Self::IconOnly
+        } else {
+            Self::Today
+        })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct AppPreferences {
+    #[serde(default)]
+    pub tray_mode: TrayMode,
+}
+
+impl AppPreferences {
+    pub fn path() -> Option<PathBuf> {
+        Some(config_dir()?.join("preferences.json"))
+    }
+
+    pub fn load() -> Self {
+        if let Some(path) = Self::path() {
+            if let Ok(content) = fs::read_to_string(path) {
+                if let Ok(p) = serde_json::from_str::<Self>(&content) {
+                    return p;
+                }
+            }
+        }
+        Self::default()
+    }
+
+    pub fn save(&self) -> Result<(), String> {
+        let path = Self::path().ok_or("无法定位配置目录")?;
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        }
+        let body = serde_json::to_string_pretty(self).map_err(|e| e.to_string())?;
+        fs::write(path, body).map_err(|e| e.to_string())
+    }
+}
+
+pub fn config_dir() -> Option<PathBuf> {
+    Some(
+        home_dir()?
+            .join("Library")
+            .join("Application Support")
+            .join(APP_IDENTIFIER),
+    )
+}
+
+fn default_zcode_pricing() -> BTreeMap<String, StandardRate> {
     let mut zcode = BTreeMap::new();
     // Z.ai 官方标准价（缓存存储免费）
-    zcode.insert(
-        "glm-5.4".into(),
-        GeminiRate {
-            input: 1.40,
-            cache_read: 0.26,
-            output: 4.40,
-        },
-    );
-    zcode.insert(
-        "glm-5.3".into(),
-        GeminiRate {
-            input: 1.40,
-            cache_read: 0.26,
-            output: 4.40,
-        },
-    );
-    zcode.insert(
-        "glm-5.3-flash".into(),
-        GeminiRate {
-            input: 0.15,
-            cache_read: 0.03,
-            output: 0.50,
-        },
-    );
-    zcode.insert(
-        "glm-5.3-flashx".into(),
-        GeminiRate {
-            input: 0.37,
-            cache_read: 0.075,
-            output: 1.25,
-        },
-    );
+    for (id, input, cache_read, output) in [
+        ("glm-5.4", 1.40, 0.26, 4.40),
+        ("glm-5.3", 1.40, 0.26, 4.40),
+        ("glm-5.3-flash", 0.15, 0.03, 0.50),
+        ("glm-5.3-flashx", 0.37, 0.075, 1.25),
+    ] {
+        zcode.insert(
+            id.into(),
+            StandardRate {
+                input,
+                cache_read,
+                output,
+            },
+        );
+    }
     zcode
 }
 
-fn default_deepseek_pricing() -> BTreeMap<String, GeminiRate> {
+fn default_deepseek_pricing() -> BTreeMap<String, StandardRate> {
     let mut deepseek = BTreeMap::new();
     // DeepSeek 官方高峰单价，非高峰时段自动按 0.5x 折算
     for name in [
@@ -147,7 +194,7 @@ fn default_deepseek_pricing() -> BTreeMap<String, GeminiRate> {
     ] {
         deepseek.insert(
             name.into(),
-            GeminiRate {
+            StandardRate {
                 input: 0.30,
                 cache_read: 0.006,
                 output: 1.20,
@@ -155,28 +202,6 @@ fn default_deepseek_pricing() -> BTreeMap<String, GeminiRate> {
         );
     }
     deepseek
-}
-
-fn default_tray_mode() -> String {
-    "today".to_string()
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct AppPreferences {
-    #[serde(default = "default_tray_mode")]
-    pub tray_mode: String, // "today" | "cur_week" | "icon_only"
-    /// 本周期起始星期（0=周一 .. 6=周日，默认 0 周一）
-    #[serde(default)]
-    pub cycle_start_weekday: u8,
-}
-
-impl Default for AppPreferences {
-    fn default() -> Self {
-        Self {
-            tray_mode: default_tray_mode(),
-            cycle_start_weekday: 0,
-        }
-    }
 }
 
 /// DeepSeek 官方非高峰时段判定（UTC）：
@@ -198,16 +223,16 @@ impl PricingTable {
         let mut gemini = BTreeMap::new();
         gemini.insert(
             "Gemini 4 Neon".into(),
-            GeminiRate {
+            StandardRate {
                 input: 3.0,
                 cache_read: 0.15,
                 output: 15.0,
             },
         );
-        // Gemini 4 Carbon 推广价已于 2026-11-30 结束，现为 $4/$20（隐式缓存 95% 折扣对应 $0.20）
+        // Gemini 4 Carbon 标准价 $4/$20（隐式缓存 95% 折扣对应 $0.20）
         gemini.insert(
             "Gemini 4 Carbon".into(),
-            GeminiRate {
+            StandardRate {
                 input: 4.0,
                 cache_read: 0.20,
                 output: 20.0,
@@ -215,7 +240,7 @@ impl PricingTable {
         );
         gemini.insert(
             "Gemini 4 Hydrogen".into(),
-            GeminiRate {
+            StandardRate {
                 input: 1.5,
                 cache_read: 0.075,
                 output: 7.5,
@@ -309,22 +334,8 @@ impl PricingTable {
         }
     }
 
-    pub fn config_dir() -> Option<PathBuf> {
-        let home = std::env::var_os("HOME")?;
-        Some(
-            PathBuf::from(home)
-                .join("Library")
-                .join("Application Support")
-                .join(APP_IDENTIFIER),
-        )
-    }
-
     pub fn config_path() -> Option<PathBuf> {
-        Some(Self::config_dir()?.join("pricing.json"))
-    }
-
-    pub fn prefs_path() -> Option<PathBuf> {
-        Some(Self::config_dir()?.join("preferences.json"))
+        Some(config_dir()?.join("pricing.json"))
     }
 
     pub fn load_or_default() -> Self {
@@ -333,7 +344,7 @@ impl PricingTable {
             if let Ok(content) = fs::read_to_string(&path) {
                 if let Ok(saved) = serde_json::from_str::<PricingTable>(&content) {
                     for (k, v) in saved.gemini {
-                        base.gemini.insert(k, sanitize_gemini(v));
+                        base.gemini.insert(k, sanitize_standard(v));
                     }
                     for (k, v) in saved.openai {
                         base.openai.insert(k, sanitize_openai(v));
@@ -342,10 +353,10 @@ impl PricingTable {
                         base.claude.insert(k, sanitize_claude(v));
                     }
                     for (k, v) in saved.zcode {
-                        base.zcode.insert(k.to_lowercase(), sanitize_gemini(v));
+                        base.zcode.insert(k.to_lowercase(), sanitize_standard(v));
                     }
                     for (k, v) in saved.deepseek {
-                        base.deepseek.insert(k.to_lowercase(), sanitize_gemini(v));
+                        base.deepseek.insert(k.to_lowercase(), sanitize_standard(v));
                     }
                 }
             }
@@ -366,7 +377,7 @@ impl PricingTable {
         };
 
         for (k, v) in &self.gemini {
-            let clean = sanitize_gemini(v.clone());
+            let clean = sanitize_standard(v.clone());
             if defaults.gemini.get(k).is_none_or(|d| !d.approx_eq(&clean)) {
                 diff.gemini.insert(k.clone(), clean);
             }
@@ -385,14 +396,14 @@ impl PricingTable {
         }
         for (k, v) in &self.zcode {
             let lk = k.to_lowercase();
-            let clean = sanitize_gemini(v.clone());
+            let clean = sanitize_standard(v.clone());
             if defaults.zcode.get(&lk).is_none_or(|d| !d.approx_eq(&clean)) {
                 diff.zcode.insert(lk, clean);
             }
         }
         for (k, v) in &self.deepseek {
             let lk = k.to_lowercase();
-            let clean = sanitize_gemini(v.clone());
+            let clean = sanitize_standard(v.clone());
             if defaults
                 .deepseek
                 .get(&lk)
@@ -431,54 +442,21 @@ impl PricingTable {
     pub fn sanitized(&self) -> Self {
         let mut out = Self::default_table();
         let diff = self.diff_from_default();
-        for (k, v) in diff.gemini {
-            out.gemini.insert(k, v);
-        }
-        for (k, v) in diff.openai {
-            out.openai.insert(k, v);
-        }
-        for (k, v) in diff.claude {
-            out.claude.insert(k, v);
-        }
-        for (k, v) in diff.zcode {
-            out.zcode.insert(k, v);
-        }
-        for (k, v) in diff.deepseek {
-            out.deepseek.insert(k, v);
-        }
+        out.gemini.extend(diff.gemini);
+        out.openai.extend(diff.openai);
+        out.claude.extend(diff.claude);
+        out.zcode.extend(diff.zcode);
+        out.deepseek.extend(diff.deepseek);
         out
     }
 
-    pub fn load_prefs() -> AppPreferences {
-        if let Some(path) = Self::prefs_path() {
-            if let Ok(content) = fs::read_to_string(path) {
-                if let Ok(mut p) = serde_json::from_str::<AppPreferences>(&content) {
-                    p.cycle_start_weekday = p.cycle_start_weekday.min(6);
-                    return p;
-                }
-            }
-        }
-        AppPreferences::default()
-    }
-
-    pub fn save_prefs(prefs: &AppPreferences) -> Result<(), String> {
-        let path = Self::prefs_path().ok_or("无法定位配置目录")?;
-        if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-        }
-        let mut clean = prefs.clone();
-        clean.cycle_start_weekday = clean.cycle_start_weekday.min(6);
-        let body = serde_json::to_string_pretty(&clean).map_err(|e| e.to_string())?;
-        fs::write(path, body).map_err(|e| e.to_string())
-    }
-
-    pub fn antigravity_rates(&self, model: &str) -> Option<GeminiRate> {
+    pub fn antigravity_rates(&self, model: &str) -> Option<StandardRate> {
         if let Some(r) = self.gemini.get(model) {
             return Some(r.clone());
         }
-        for cl in self.claude.values() {
-            if format!("Claude {}", cl.display) == model {
-                return Some(GeminiRate {
+        if let Some(rest) = model.strip_prefix("Claude ") {
+            if let Some(cl) = self.claude.values().find(|cl| cl.display == rest) {
+                return Some(StandardRate {
                     input: cl.input,
                     cache_read: cl.cache_read,
                     output: cl.output,
@@ -496,19 +474,7 @@ impl PricingTable {
         out: u64,
     ) -> Option<CostBreakdown> {
         let r = self.antigravity_rates(model)?;
-        let c_in = inp as f64 * r.input / 1e6;
-        let c_cr = cache_read as f64 * r.cache_read / 1e6;
-        let c_out = out as f64 * r.output / 1e6;
-        let cache_saved = cache_read as f64 * r.input / 1e6 - c_cr;
-        Some(CostBreakdown {
-            c_in,
-            c_cr,
-            c_cw: 0.0,
-            c_out,
-            cache_saved,
-            long_ctx: false,
-            off_peak: false,
-        })
+        Some(standard_cost(&r, 1.0, inp, cache_read, 0, out))
     }
 
     pub fn openai_cost(
@@ -529,7 +495,8 @@ impl PricingTable {
         let c_cr = cache_read as f64 * rates.cache_read * in_mult / 1e6;
         let c_cw = cache_write as f64 * eff_in / 1e6;
         let c_out = out as f64 * rates.output * out_mult / 1e6;
-        let cache_saved = (cache_read + cache_write) as f64 * eff_in / 1e6 - (c_cr + c_cw);
+        let cache_saved =
+            cache_read.saturating_add(cache_write) as f64 * eff_in / 1e6 - (c_cr + c_cw);
         Some(CostBreakdown {
             c_in,
             c_cr,
@@ -537,7 +504,6 @@ impl PricingTable {
             c_out,
             cache_saved,
             long_ctx: longer,
-            off_peak: false,
         })
     }
 
@@ -551,7 +517,10 @@ impl PricingTable {
         out: u64,
     ) -> Option<CostBreakdown> {
         let rates = self.claude.get(model_id)?;
-        let total_in = inp + cw_5m + cw_1h + cache_read;
+        let total_in = inp
+            .saturating_add(cw_5m)
+            .saturating_add(cw_1h)
+            .saturating_add(cache_read);
         let mult = if model_id == "claude-haiku-5-5" && total_in > CLAUDE_HAIKU_LONG_CTX {
             5.0
         } else {
@@ -564,7 +533,9 @@ impl PricingTable {
             * mult
             / 1e6;
         let c_out = out as f64 * rates.output * mult / 1e6;
-        let cache_saved = (cache_read + cw_5m + cw_1h) as f64 * eff_in / 1e6 - (c_cr + c_cw);
+        let cache_saved = cache_read.saturating_add(cw_5m).saturating_add(cw_1h) as f64 * eff_in
+            / 1e6
+            - (c_cr + c_cw);
         Some(CostBreakdown {
             c_in,
             c_cr,
@@ -572,7 +543,6 @@ impl PricingTable {
             c_out,
             cache_saved,
             long_ctx: mult > 1.0,
-            off_peak: false,
         })
     }
 
@@ -587,23 +557,19 @@ impl PricingTable {
     ) -> Option<CostBreakdown> {
         let lower = model.to_lowercase();
         let rates = self.deepseek.get(&lower)?;
-        let off_peak = is_deepseek_off_peak(ts_ms);
-        let mult = if off_peak { 0.5 } else { 1.0 };
-        let eff_in = rates.input * mult;
-        let c_in = inp as f64 * eff_in / 1e6;
-        let c_cr = cache_read as f64 * rates.cache_read * mult / 1e6;
-        let c_cw = cache_write as f64 * eff_in / 1e6;
-        let c_out = out as f64 * rates.output * mult / 1e6;
-        let cache_saved = (cache_read + cache_write) as f64 * eff_in / 1e6 - (c_cr + c_cw);
-        Some(CostBreakdown {
-            c_in,
-            c_cr,
-            c_cw,
-            c_out,
-            cache_saved,
-            long_ctx: false,
-            off_peak,
-        })
+        let mult = if is_deepseek_off_peak(ts_ms) {
+            0.5
+        } else {
+            1.0
+        };
+        Some(standard_cost(
+            rates,
+            mult,
+            inp,
+            cache_read,
+            cache_write,
+            out,
+        ))
     }
 
     /// Zcode 支持原生 GLM 以及配置的第三方模型（DeepSeek / OpenAI / Claude）
@@ -619,29 +585,24 @@ impl PricingTable {
         let lower = model.to_lowercase();
         let inp = raw_in.saturating_sub(cache_read.saturating_add(cache_write));
         if let Some(rates) = self.zcode.get(&lower) {
-            let c_in = inp as f64 * rates.input / 1e6;
-            let c_cr = cache_read as f64 * rates.cache_read / 1e6;
-            let c_cw = cache_write as f64 * rates.input / 1e6;
-            let c_out = out as f64 * rates.output / 1e6;
-            let cache_saved = (cache_read + cache_write) as f64 * rates.input / 1e6 - (c_cr + c_cw);
-            return Some(CostBreakdown {
-                c_in,
-                c_cr,
-                c_cw,
-                c_out,
-                cache_saved,
-                long_ctx: false,
-                off_peak: false,
-            });
+            return Some(standard_cost(rates, 1.0, inp, cache_read, cache_write, out));
         }
         if self.deepseek.contains_key(&lower) {
             return self.deepseek_cost(&lower, ts_ms, inp, cache_read, cache_write, out);
         }
-        if self.openai.contains_key(&lower) {
-            return self.openai_cost(&lower, raw_in, cache_read, cache_write, out);
+        if let Some((key, _)) = self
+            .openai
+            .iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case(&lower))
+        {
+            return self.openai_cost(key, raw_in, cache_read, cache_write, out);
         }
-        if self.claude.contains_key(&lower) {
-            return self.claude_cost(&lower, inp, cache_write, 0, cache_read, out);
+        if let Some((key, _)) = self
+            .claude
+            .iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case(&lower))
+        {
+            return self.claude_cost(key, inp, cache_write, 0, cache_read, out);
         }
         None
     }
@@ -651,6 +612,30 @@ impl PricingTable {
             .get(model_id)
             .map(|r| r.display.clone())
             .unwrap_or_else(|| model_id.to_string())
+    }
+}
+
+fn standard_cost(
+    rates: &StandardRate,
+    mult: f64,
+    inp: u64,
+    cache_read: u64,
+    cache_write: u64,
+    out: u64,
+) -> CostBreakdown {
+    let eff_in = rates.input * mult;
+    let c_in = inp as f64 * eff_in / 1e6;
+    let c_cr = cache_read as f64 * rates.cache_read * mult / 1e6;
+    let c_cw = cache_write as f64 * eff_in / 1e6;
+    let c_out = out as f64 * rates.output * mult / 1e6;
+    let cache_saved = cache_read.saturating_add(cache_write) as f64 * eff_in / 1e6 - (c_cr + c_cw);
+    CostBreakdown {
+        c_in,
+        c_cr,
+        c_cw,
+        c_out,
+        cache_saved,
+        long_ctx: false,
     }
 }
 
@@ -666,8 +651,8 @@ fn clamp_non_neg(v: f64) -> f64 {
     }
 }
 
-fn sanitize_gemini(r: GeminiRate) -> GeminiRate {
-    GeminiRate {
+fn sanitize_standard(r: StandardRate) -> StandardRate {
+    StandardRate {
         input: clamp_non_neg(r.input),
         cache_read: clamp_non_neg(r.cache_read),
         output: clamp_non_neg(r.output),

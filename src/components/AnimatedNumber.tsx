@@ -10,7 +10,7 @@ interface AnimatedNumberProps {
 export function AnimatedNumber({
   value,
   formatter,
-  durationMs = 380,
+  durationMs = 440,
   className = "",
 }: AnimatedNumberProps) {
   const [display, setDisplay] = useState(value);
@@ -20,14 +20,19 @@ export function AnimatedNumber({
   useEffect(() => {
     const startVal = fromRef.current;
     const delta = value - startVal;
-    if (Math.abs(delta) < 1e-6) {
+    const reduced =
+      typeof window !== "undefined" &&
+      window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    if (Math.abs(delta) < 1e-6 || durationMs <= 0 || reduced) {
+      fromRef.current = value;
       setDisplay(value);
       return;
     }
     const startTime = performance.now();
     const tick = (now: number) => {
       const t = Math.min(1, (now - startTime) / durationMs);
-      const eased = 1 - Math.pow(1 - t, 3);
+      // 四次缓出：起势轻快、收尾柔和贴合最终数字
+      const eased = 1 - Math.pow(1 - t, 4);
       const cur = startVal + delta * eased;
       setDisplay(cur);
       fromRef.current = cur;

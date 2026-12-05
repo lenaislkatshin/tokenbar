@@ -1,3 +1,9 @@
+use super::common::{
+    build_ranked_index, compute_active_minutes, day_offset, fallback_session_title, file_sig,
+    find_first_day, find_git_root_path, home_dir, round1, round2, round4, shorten_home,
+    valid_agg_duration_ms, FileSig,
+};
+use super::UnifiedEvent;
 use crate::models::{ClaudeDetail, ClaudeSessionRow, ClaudeUsageRow};
 use crate::pricing::{CostBreakdown, PricingTable};
 use chrono::{DateTime, Local, NaiveDate, TimeZone, Timelike};
@@ -5,7 +11,6 @@ use rayon::prelude::*;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::time::UNIX_EPOCH;
 use walkdir::WalkDir;
 
 pub const CLAUDE_EFFORTS: [&str; 6] = ["low", "medium", "high", "xhigh", "max", "未记录"];
@@ -19,12 +24,6 @@ const SYSTEM_TEXT_PREFIXES: [&str; 6] = [
     "<bash-stderr>",
 ];
 const INTERRUPT_PREFIX: &str = "[Request interrupted";
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct FileSig {
-    pub mtime_ms: u128,
-    pub size: u64,
-}
 
 #[derive(Debug, Clone)]
 pub struct RawClaudeIter {
@@ -65,6 +64,8 @@ pub enum RawClaudeRecord {
         session_id: String,
         cwd: Option<String>,
         ts_ms: i64,
+        /// 请求发起时刻（优先匹配 api-request.id，旧日志回退到紧邻前序 user 时间戳）
+        req_start_ts_ms: Option<i64>,
         dedup_key: String,
         effort: String,
         /// 经过解析的迭代用量列表（常规为 1 项；发生拒绝回退等多轮服务端迭代时为多项）
@@ -84,28 +85,8 @@ pub struct ParsedClaudeFile {
     pub records: Vec<RawClaudeRecord>,
 }
 
-#[derive(Debug, Clone)]
-pub struct UnifiedClaudeEvent {
-    pub session: String,
-    pub project: String,
-    pub session_title: String,
-    pub ts_ms: i64,
-    pub date: String,
-    pub model: String,
-    pub effort: String,
-    pub input: u64,
-    pub cache_read: u64,
-    pub cache_write: u64,
-    pub output: u64,
-    pub cost: f64,
-    pub ci: f64,
-    pub ccr: f64,
-    pub ccw: f64,
-    pub co: f64,
-}
-
 pub struct ClaudeAggregateResult {
-    pub events: Vec<UnifiedClaudeEvent>,
+    pub events: Vec<UnifiedEvent>,
     pub detail: ClaudeDetail,
     pub unpriced: BTreeMap<String, u64>,
 }
@@ -165,26 +146,15 @@ fn project_of(cwd: &str, home: &Path, cache: &mut HashMap<String, String>) -> St
         return hit.clone();
     }
     let base_cwd = cwd.split("/.claude/worktrees/").next().unwrap_or(cwd);
-    let path = Path::new(base_cwd);
-    let mut resolved = base_cwd.to_string();
-    for candidate in path.ancestors() {
-        if candidate == home || !candidate.starts_with(home) {
-            break;
-        }
-        if candidate.join(".git").exists() {
-            resolved = candidate.to_string_lossy().into_owned();
-            break;
-        }
-    }
+    let resolved = find_git_root_path(Path::new(base_cwd), home)
+        .to_string_lossy()
+        .into_owned();
     cache.insert(cwd.to_string(), resolved.clone());
     resolved
 }
 
 fn changed_lines(result: &serde_json::Map<String, serde_json::Value>) -> (u64, u64) {
-    let Some(patch_val) = result.get("structuredPatch") else {
-        return (0, 0);
-    };
-    let Some(patch_arr) = patch_val.as_array() else {
+    let Some(patch_arr) = result.get("structuredPatch").and_then(|v| v.as_array()) else {
         return (0, 0);
     };
     if result.get("type").and_then(|v| v.as_str()) == Some("create") && patch_arr.is_empty() {
@@ -300,6 +270,9 @@ fn parse_single_file(path: &Path, sig: FileSig) -> Option<ParsedClaudeFile> {
         .unwrap_or_default();
 
     let mut records = Vec::new();
+    let mut api_req_ts: HashMap<String, i64> = HashMap::new();
+    let mut last_input_ts: Option<i64> = None;
+
     for line in text.lines() {
         if line.is_empty() {
             continue;
@@ -349,25 +322,41 @@ fn parse_single_file(path: &Path, sig: FileSig) -> Option<ParsedClaudeFile> {
         };
         let ts_ms = dt.timestamp_millis();
 
+        if kind == "api-request" {
+            if let Some(id) = d
+                .get("id")
+                .and_then(|v| v.as_str())
+                .filter(|s| !s.is_empty())
+            {
+                api_req_ts.insert(id.to_string(), ts_ms);
+            }
+            continue;
+        }
+
         if kind == "system" {
-            if d.get("cwd").is_some() {
-                if let Some(sub) = d.get("subtype").and_then(|v| v.as_str()) {
-                    if matches!(
+            if let Some(sub) = d.get("subtype").and_then(|v| v.as_str()) {
+                if sub == "api_error" {
+                    // API 报错重试后，下一轮请求起点从报错时刻之后起算，避免混入前次失败耗时
+                    last_input_ts = Some(ts_ms);
+                }
+                if d.get("cwd").is_some()
+                    && matches!(
                         sub,
                         "api_error" | "compact_boundary" | "model_refusal_fallback"
-                    ) {
-                        records.push(RawClaudeRecord::System {
-                            uuid,
-                            ts_ms,
-                            subtype: sub.to_string(),
-                        });
-                    }
+                    )
+                {
+                    records.push(RawClaudeRecord::System {
+                        uuid,
+                        ts_ms,
+                        subtype: sub.to_string(),
+                    });
                 }
             }
             continue;
         }
 
         if kind == "user" {
+            last_input_ts = Some(ts_ms);
             let Some(cwd) = d.get("cwd").and_then(|v| v.as_str()) else {
                 continue;
             };
@@ -495,11 +484,18 @@ fn parse_single_file(path: &Path, sig: FileSig) -> Option<ParsedClaudeFile> {
             .unwrap_or(&file_stem)
             .to_string();
 
+        let req_start_ts_ms = d
+            .get("requestRef")
+            .and_then(|v| v.as_str())
+            .and_then(|rref| api_req_ts.get(rref).copied())
+            .or(last_input_ts);
+
         records.push(RawClaudeRecord::Assistant {
             uuid,
             session_id,
             cwd: d.get("cwd").and_then(|v| v.as_str()).map(|s| s.to_string()),
             ts_ms,
+            req_start_ts_ms,
             dedup_key,
             effort,
             iterations,
@@ -516,11 +512,10 @@ pub fn sync_and_aggregate(
     today: NaiveDate,
     force_reaggregate: bool,
 ) -> Option<ClaudeAggregateResult> {
-    let home = PathBuf::from(std::env::var("HOME").unwrap_or_default());
-    let home_str = home.to_string_lossy().to_string();
+    let home = home_dir().unwrap_or_default();
     let base = home.join(".claude/projects");
 
-    let mut files: Vec<PathBuf> = if base.exists() {
+    let mut files: Vec<PathBuf> = if !home.as_os_str().is_empty() && base.exists() {
         WalkDir::new(&base)
             .into_iter()
             .flatten()
@@ -540,17 +535,7 @@ pub fn sync_and_aggregate(
 
     let mut to_parse: Vec<(PathBuf, FileSig)> = Vec::new();
     for p in &files {
-        let Ok(meta) = fs::metadata(p) else { continue };
-        let mtime_ms = meta
-            .modified()
-            .ok()
-            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-            .map(|d| d.as_millis())
-            .unwrap_or(0);
-        let sig = FileSig {
-            mtime_ms,
-            size: meta.len(),
-        };
+        let Some(sig) = file_sig(p) else { continue };
         if cache.get(p).is_none_or(|e| e.sig != sig) {
             to_parse.push((p.clone(), sig));
         }
@@ -588,9 +573,11 @@ pub fn sync_and_aggregate(
             .entry(session.to_string())
             .or_insert_with(|| project_of(cwd, &home, proj_cache))
             .clone();
-        if cwd == root
-            || cwd.starts_with(&format!("{}/", root))
-            || (!home_str.is_empty() && !cwd.starts_with(&format!("{}/", home_str)))
+        let cwd_path = Path::new(cwd);
+        let root_path = Path::new(&root);
+        if cwd_path == root_path
+            || cwd_path.starts_with(root_path)
+            || (!home.as_os_str().is_empty() && !cwd_path.starts_with(&home))
         {
             root
         } else {
@@ -619,8 +606,8 @@ pub fn sync_and_aggregate(
         session_id: String,
         project: Option<String>,
         ts_ms: i64,
-        date: String,
-        hour: u32,
+        end_ts_ms: i64,
+        req_start_ts_ms: Option<i64>,
         effort: String,
         iterations: Vec<RawClaudeIter>,
     }
@@ -751,6 +738,7 @@ pub fn sync_and_aggregate(
                     session_id,
                     cwd,
                     ts_ms,
+                    req_start_ts_ms,
                     dedup_key,
                     effort,
                     iterations,
@@ -764,30 +752,37 @@ pub fn sync_and_aggregate(
                         .as_deref()
                         .map(|c| project_for(c, session_id, &mut session_roots, &mut proj_cache));
 
-                    // 流式写入同一 requestId|msg_id 时按 (output, total_in, iter_count) 取最完整终帧
+                    // 流式写入同一 requestId|msg_id 时按 (output, total_in, iter_count) 取最完整终帧，
+                    // 先于 uuid 去重执行，避免不同 chunk 的 uuid 影响终帧合并；工具与活跃度仍在下方按 uuid 去重。
                     if !iterations.is_empty() {
                         let cand = DedupUsage {
                             session_id: session_id.clone(),
                             project: proj_opt.clone(),
                             ts_ms: *ts_ms,
-                            date: day_str.clone(),
-                            hour: dt.hour(),
+                            end_ts_ms: *ts_ms,
+                            req_start_ts_ms: *req_start_ts_ms,
                             effort: effort.clone(),
                             iterations: iterations.clone(),
                         };
-                        let replace = match usage_dedup.get(dedup_key) {
-                            None => true,
+                        match usage_dedup.get_mut(dedup_key) {
+                            None => {
+                                usage_dedup.insert(dedup_key.clone(), cand);
+                            }
                             Some(prev) => {
+                                let merged_end = prev.end_ts_ms.max(*ts_ms);
+                                let merged_start = prev.req_start_ts_ms.or(*req_start_ts_ms);
                                 let cr = cand.rank();
                                 let pr = prev.rank();
-                                cr > pr
+                                let replace = cr > pr
                                     || (cr == pr
                                         && prev.project.is_none()
-                                        && cand.project.is_some())
+                                        && cand.project.is_some());
+                                if replace {
+                                    *prev = cand;
+                                }
+                                prev.end_ts_ms = merged_end;
+                                prev.req_start_ts_ms = merged_start;
                             }
-                        };
-                        if replace {
-                            usage_dedup.insert(dedup_key.clone(), cand);
                         }
                     }
 
@@ -814,32 +809,52 @@ pub fn sync_and_aggregate(
     }
 
     let mut unpriced: BTreeMap<String, u64> = BTreeMap::new();
-    let mut unified_events: Vec<UnifiedClaudeEvent> = Vec::new();
-    // usage_map[(day, hr, proj, model)] = [reqs, in, cw5m, cw1h, cr, out, cost, ci, ccr, ccw, co, cache_saved]
-    #[allow(clippy::type_complexity)]
-    let mut usage_map: HashMap<
-        (String, u32, String, String),
-        (u64, u64, u64, u64, u64, u64, f64, f64, f64, f64, f64, f64),
-    > = HashMap::new();
+    let mut unified_events: Vec<UnifiedEvent> = Vec::new();
+    #[derive(Default)]
+    struct ClaudeUsageBucket {
+        n: u64,
+        inp: u64,
+        cw5: u64,
+        cw1: u64,
+        cr: u64,
+        out: u64,
+        cost: f64,
+        ci: f64,
+        ccr: f64,
+        ccw: f64,
+        co: f64,
+        cache_saved: f64,
+        tps_out: u64,
+        tps_ms: u64,
+    }
+    let mut usage_map: HashMap<(String, u32, String, String), ClaudeUsageBucket> = HashMap::new();
     let mut effort_map: HashMap<(String, String, String), u64> = HashMap::new();
-    // session_usage[sid] = (reqs, in, cw5m, cw1h, cr, out, cost)
-    #[allow(clippy::type_complexity)]
-    let mut session_usage: HashMap<String, (u64, u64, u64, u64, u64, u64, f64)> = HashMap::new();
 
-    let shorten = |p: &str| -> String {
-        if !home_str.is_empty() && p.starts_with(&home_str) {
-            format!("~{}", &p[home_str.len()..])
-        } else {
-            p.to_string()
-        }
-    };
+    #[derive(Default)]
+    struct SessUsageAcc {
+        reqs: u64,
+        inp: u64,
+        cw5: u64,
+        cw1: u64,
+        cr: u64,
+        out: u64,
+        cost: f64,
+    }
+    let mut session_usage: HashMap<String, SessUsageAcc> = HashMap::new();
 
     for rec in usage_dedup.into_values() {
-        let title = custom_titles
+        let Some(end_dt) = Local.timestamp_millis_opt(rec.end_ts_ms).single() else {
+            continue;
+        };
+        let end_date = end_dt.format("%Y-%m-%d").to_string();
+        let end_hour = end_dt.hour();
+
+        let raw_title = custom_titles
             .get(&rec.session_id)
             .or_else(|| titles.get(&rec.session_id))
-            .cloned()
-            .unwrap_or_else(|| rec.session_id.chars().take(12).collect());
+            .map(String::as_str)
+            .unwrap_or("");
+        let title = fallback_session_title(raw_title, &rec.session_id);
         let proj_raw = rec
             .project
             .clone()
@@ -848,7 +863,7 @@ pub fn sync_and_aggregate(
 
         // 确保纯自动/无显式提问会话也纳入 sessions 列表与 session_days
         let ts_sec = rec.ts_ms.div_euclid(1000);
-        session_days.insert((rec.date.clone(), rec.session_id.clone()));
+        session_days.insert((end_date.clone(), rec.session_id.clone()));
         let info = sessions
             .entry(rec.session_id.clone())
             .or_insert_with(|| SessMeta {
@@ -859,6 +874,17 @@ pub fn sync_and_aggregate(
         if ts_sec < info.start_ts {
             info.start_ts = ts_sec;
         }
+
+        // 多轮服务端内部迭代（拒绝回退）无法按单次耗时拆分到各子迭代，仅对常规单迭代记录耗时
+        let single_iter_e2e = if rec.iterations.len() == 1 {
+            rec.req_start_ts_ms
+                .filter(|&st| rec.end_ts_ms > st)
+                .map(|st| (rec.end_ts_ms - st) as u64)
+        } else {
+            None
+        };
+
+        let proj_short = shorten_home(Path::new(&proj_raw), &home);
 
         for iter in rec.iterations {
             let cb = match pricing.claude_cost(
@@ -878,12 +904,13 @@ pub fn sync_and_aggregate(
             let cost = cb.total();
             let cache_write = iter.cw_5m + iter.cw_1h;
 
-            unified_events.push(UnifiedClaudeEvent {
+            unified_events.push(UnifiedEvent {
+                platform: "claude",
                 session: rec.session_id.clone(),
-                project: shorten(&proj_raw),
+                project: proj_short.clone(),
                 session_title: title.clone(),
-                ts_ms: rec.ts_ms,
-                date: rec.date.clone(),
+                ts_ms: rec.end_ts_ms,
+                date: end_date.clone(),
                 model: iter.model.clone(),
                 effort: rec.effort.clone(),
                 input: iter.input,
@@ -895,128 +922,89 @@ pub fn sync_and_aggregate(
                 ccr: cb.c_cr,
                 ccw: cb.c_cw,
                 co: cb.c_out,
+                e2e_ms: single_iter_e2e,
+                decode_ms: None,
+                ttft_ms: None,
             });
 
             let row = usage_map
                 .entry((
-                    rec.date.clone(),
-                    rec.hour,
+                    end_date.clone(),
+                    end_hour,
                     proj_raw.clone(),
                     iter.model.clone(),
                 ))
-                .or_insert((0, 0, 0, 0, 0, 0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0));
-            row.0 += 1;
-            row.1 += iter.input;
-            row.2 += iter.cw_5m;
-            row.3 += iter.cw_1h;
-            row.4 += iter.cache_read;
-            row.5 += iter.output;
-            row.6 += cost;
-            row.7 += cb.c_in;
-            row.8 += cb.c_cr;
-            row.9 += cb.c_cw;
-            row.10 += cb.c_out;
-            row.11 += cb.cache_saved;
+                .or_default();
+            row.n += 1;
+            row.inp += iter.input;
+            row.cw5 += iter.cw_5m;
+            row.cw1 += iter.cw_1h;
+            row.cr += iter.cache_read;
+            row.out += iter.output;
+            row.cost += cost;
+            row.ci += cb.c_in;
+            row.ccr += cb.c_cr;
+            row.ccw += cb.c_cw;
+            row.co += cb.c_out;
+            row.cache_saved += cb.cache_saved;
+            if let Some(ms) = valid_agg_duration_ms(iter.output, single_iter_e2e) {
+                row.tps_out += iter.output;
+                row.tps_ms += ms;
+            }
 
             *effort_map
-                .entry((rec.date.clone(), iter.model, rec.effort.clone()))
+                .entry((end_date.clone(), iter.model, rec.effort.clone()))
                 .or_insert(0) += 1;
 
-            let su = session_usage
-                .entry(rec.session_id.clone())
-                .or_insert((0, 0, 0, 0, 0, 0, 0.0));
-            su.0 += 1;
-            su.1 += iter.input;
-            su.2 += iter.cw_5m;
-            su.3 += iter.cw_1h;
-            su.4 += iter.cache_read;
-            su.5 += iter.output;
-            su.6 += cost;
+            let su = session_usage.entry(rec.session_id.clone()).or_default();
+            su.reqs += 1;
+            su.inp += iter.input;
+            su.cw5 += iter.cw_5m;
+            su.cw1 += iter.cw_1h;
+            su.cr += iter.cache_read;
+            su.out += iter.output;
+            su.cost += cost;
         }
     }
 
-    activity.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
-    let mut active_slot: HashMap<(String, u32, String), f64> = HashMap::new();
-    let mut active_sess: HashMap<String, f64> = HashMap::new();
-    let mut last_in_sess: HashMap<String, i64> = HashMap::new();
+    let active_stats = compute_active_minutes(&mut activity);
+    let first_day = find_first_day(
+        today,
+        prompts_map
+            .keys()
+            .map(|k| k.0.as_str())
+            .chain(usage_map.keys().map(|k| k.0.as_str()))
+            .chain(tools_map.keys().map(|k| k.0.as_str())),
+    );
 
-    for w in activity.windows(2) {
-        let (t0, _, _) = &w[0];
-        let (t1, proj, _) = &w[1];
-        let gap = t1 - t0;
-        if (0..=600).contains(&gap) {
-            if let Some(dt0) = Local.timestamp_opt(*t0, 0).single() {
-                let key = (dt0.format("%Y-%m-%d").to_string(), dt0.hour(), proj.clone());
-                *active_slot.entry(key).or_insert(0.0) += gap as f64 / 60.0;
-            }
-        }
+    let mut proj_score: HashMap<String, u64> = HashMap::new();
+    for ((_, _, proj, _), r) in &usage_map {
+        *proj_score.entry(proj.clone()).or_insert(0) += r.inp + r.cw5 + r.cw1 + r.cr + r.out;
     }
-    for (ts, _, sid) in &activity {
-        if let Some(prev) = last_in_sess.get(sid) {
-            let gap = ts - prev;
-            if (0..=600).contains(&gap) {
-                *active_sess.entry(sid.clone()).or_insert(0.0) += gap as f64 / 60.0;
-            }
-        }
-        last_in_sess.insert(sid.clone(), *ts);
+    for s in sessions.values() {
+        proj_score.entry(s.project.clone()).or_insert(0);
     }
-
-    let mut first_day = today;
-    for d in prompts_map
-        .keys()
-        .map(|k| &k.0)
-        .chain(usage_map.keys().map(|k| &k.0))
-    {
-        if let Ok(nd) = NaiveDate::parse_from_str(d, "%Y-%m-%d") {
-            if nd < first_day {
-                first_day = nd;
-            }
-        }
+    for (_, _, proj, _) in prompts_map.keys() {
+        proj_score.entry(proj.clone()).or_insert(0);
     }
-    let day_idx = |d: &str| -> i64 {
-        NaiveDate::parse_from_str(d, "%Y-%m-%d")
-            .map(|nd| (nd - first_day).num_days())
-            .unwrap_or(0)
-    };
-
-    let mut proj_score: HashMap<String, f64> = HashMap::new();
-    for ((_, _, proj, _), cnt) in &prompts_map {
-        *proj_score.entry(proj.clone()).or_insert(0.0) += *cnt as f64;
+    for (_, _, proj) in active_stats.by_slot.keys().chain(lines_map.keys()) {
+        proj_score.entry(proj.clone()).or_insert(0);
     }
-    for (_, _, proj, _) in usage_map.keys() {
-        proj_score.entry(proj.clone()).or_insert(0.0);
+    for (_, proj, _) in tools_map.keys() {
+        proj_score.entry(proj.clone()).or_insert(0);
     }
-    for (_, _, proj) in active_slot.keys() {
-        proj_score.entry(proj.clone()).or_insert(0.0);
-    }
-    for (_, _, proj) in lines_map.keys() {
-        proj_score.entry(proj.clone()).or_insert(0.0);
-    }
-    let mut projects_raw: Vec<String> = proj_score.keys().cloned().collect();
-    projects_raw.sort_by(|a, b| {
-        proj_score[b]
-            .partial_cmp(&proj_score[a])
-            .unwrap_or(std::cmp::Ordering::Equal)
-            .then_with(|| a.cmp(b))
-    });
-    let proj_i: HashMap<String, usize> = projects_raw
+    let (projects_raw, proj_i) = build_ranked_index(proj_score);
+    let projects_disp: Vec<String> = projects_raw
         .iter()
-        .enumerate()
-        .map(|(i, p)| (p.clone(), i))
+        .map(|p| shorten_home(Path::new(p), &home))
         .collect();
-    let projects_disp: Vec<String> = projects_raw.iter().map(|p| shorten(p)).collect();
 
     let mut model_tokens: HashMap<String, u64> = HashMap::new();
     for ((_, _, _, m), row) in &usage_map {
-        *model_tokens.entry(m.clone()).or_insert(0) += row.1 + row.2 + row.3 + row.4 + row.5;
+        *model_tokens.entry(m.clone()).or_insert(0) +=
+            row.inp + row.cw5 + row.cw1 + row.cr + row.out;
     }
-    let mut model_ids: Vec<String> = model_tokens.keys().cloned().collect();
-    model_ids.sort_by(|a, b| model_tokens[b].cmp(&model_tokens[a]).then_with(|| a.cmp(b)));
-    let model_i: HashMap<String, usize> = model_ids
-        .iter()
-        .enumerate()
-        .map(|(i, m)| (m.clone(), i))
-        .collect();
+    let (model_ids, model_i) = build_ranked_index(model_tokens);
     let models_disp: Vec<String> = model_ids
         .iter()
         .map(|m| pricing.claude_display(m))
@@ -1026,13 +1014,7 @@ pub fn sync_and_aggregate(
     for ((_, _, t), cnt) in &tools_map {
         *tool_counts.entry(t.clone()).or_insert(0) += *cnt;
     }
-    let mut tools: Vec<String> = tool_counts.keys().cloned().collect();
-    tools.sort_by(|a, b| tool_counts[b].cmp(&tool_counts[a]).then_with(|| a.cmp(b)));
-    let tool_i: HashMap<String, usize> = tools
-        .iter()
-        .enumerate()
-        .map(|(i, t)| (t.clone(), i))
-        .collect();
+    let (tools, tool_i) = build_ranked_index(tool_counts);
 
     let entry_order = ["桌面版", "终端版", "VS Code", "SDK", "其他"];
     let mut entries: Vec<String> = prompts_map
@@ -1054,7 +1036,12 @@ pub fn sync_and_aggregate(
         .collect();
 
     let mut session_ids: Vec<String> = sessions.keys().cloned().collect();
-    session_ids.sort_by_key(|sid| sessions[sid].start_ts);
+    session_ids.sort_by(|a, b| {
+        sessions[a]
+            .start_ts
+            .cmp(&sessions[b].start_ts)
+            .then_with(|| a.cmp(b))
+    });
     let sess_i: HashMap<String, usize> = session_ids
         .iter()
         .enumerate()
@@ -1072,7 +1059,7 @@ pub fn sync_and_aggregate(
         .into_iter()
         .filter_map(|((d, hr, proj, ent), cnt)| {
             Some((
-                day_idx(&d),
+                day_offset(first_day, &d),
                 hr,
                 *proj_i.get(&proj)?,
                 *entry_i.get(&ent)?,
@@ -1081,10 +1068,16 @@ pub fn sync_and_aggregate(
         })
         .collect();
 
-    let active_rows = active_slot
+    let active_rows = active_stats
+        .by_slot
         .into_iter()
         .filter_map(|((d, hr, proj), mins)| {
-            Some((day_idx(&d), hr, *proj_i.get(&proj)?, round2(mins)))
+            Some((
+                day_offset(first_day, &d),
+                hr,
+                *proj_i.get(&proj)?,
+                round2(mins),
+            ))
         })
         .collect();
 
@@ -1092,51 +1085,76 @@ pub fn sync_and_aggregate(
         .into_iter()
         .filter_map(|((d, hr, proj, m), r)| {
             Some(ClaudeUsageRow(
-                day_idx(&d),
+                day_offset(first_day, &d),
                 hr,
                 *proj_i.get(&proj)?,
                 *model_i.get(&m)?,
-                r.0,
-                r.1,
-                r.2,
-                r.3,
-                r.4,
-                r.5,
-                round4(r.6),
-                round4(r.7),
-                round4(r.8),
-                round4(r.9),
-                round4(r.10),
-                round4(r.11),
+                r.n,
+                r.inp,
+                r.cw5,
+                r.cw1,
+                r.cr,
+                r.out,
+                round4(r.cost),
+                round4(r.ci),
+                round4(r.ccr),
+                round4(r.ccw),
+                round4(r.co),
+                round4(r.cache_saved),
+                r.tps_out,
+                r.tps_ms,
             ))
         })
         .collect();
 
     let line_rows = lines_map
         .into_iter()
-        .filter_map(|((d, hr, proj), (a, r))| Some((day_idx(&d), hr, *proj_i.get(&proj)?, a, r)))
+        .filter_map(|((d, hr, proj), (a, r))| {
+            Some((day_offset(first_day, &d), hr, *proj_i.get(&proj)?, a, r))
+        })
         .collect();
 
     let tool_rows = tools_map
         .into_iter()
         .filter_map(|((d, proj, t), cnt)| {
-            Some((day_idx(&d), *proj_i.get(&proj)?, *tool_i.get(&t)?, cnt))
+            Some((
+                day_offset(first_day, &d),
+                *proj_i.get(&proj)?,
+                *tool_i.get(&t)?,
+                cnt,
+            ))
         })
         .collect();
 
     let effort_rows = effort_map
         .into_iter()
-        .filter_map(|((d, m, eff), cnt)| Some((day_idx(&d), *model_i.get(&m)?, eff_idx(&eff), cnt)))
+        .filter_map(|((d, m, eff), cnt)| {
+            Some((
+                day_offset(first_day, &d),
+                *model_i.get(&m)?,
+                eff_idx(&eff),
+                cnt,
+            ))
+        })
         .collect();
 
     let session_day_rows = session_days
         .into_iter()
-        .filter_map(|(d, sid)| Some((day_idx(&d), *sess_i.get(&sid)?)))
+        .filter_map(|(d, sid)| Some((day_offset(first_day, &d), *sess_i.get(&sid)?)))
         .collect();
 
     let event_rows = events_map
         .into_iter()
-        .map(|(d, arr)| (day_idx(&d), arr[0], arr[1], arr[2], arr[3], arr[4]))
+        .map(|(d, arr)| {
+            (
+                day_offset(first_day, &d),
+                arr[0],
+                arr[1],
+                arr[2],
+                arr[3],
+                arr[4],
+            )
+        })
         .collect();
 
     let session_rows = session_ids
@@ -1147,28 +1165,28 @@ pub fn sync_and_aggregate(
                 .timestamp_opt(info.start_ts, 0)
                 .single()
                 .unwrap_or_else(Local::now);
-            let su = session_usage
-                .get(&sid)
-                .copied()
-                .unwrap_or((0, 0, 0, 0, 0, 0, 0.0));
-            let title = custom_titles
+            let su = session_usage.get(&sid);
+            let raw_title = custom_titles
                 .get(&sid)
                 .or_else(|| titles.get(&sid))
-                .cloned()
-                .unwrap_or_default();
+                .map(String::as_str)
+                .unwrap_or("");
+            let title = fallback_session_title(raw_title, &sid);
             ClaudeSessionRow {
-                proj_idx: *proj_i.get(&info.project).unwrap_or(&0),
-                day_idx: day_idx(&dt.format("%Y-%m-%d").to_string()),
+                proj_idx: proj_i[&info.project],
+                day_idx: day_offset(first_day, &dt.format("%Y-%m-%d").to_string()),
                 hour: dt.hour(),
+                minute: dt.minute(),
                 prompts: info.prompts,
-                active_min: round1(*active_sess.get(&sid).unwrap_or(&0.0)),
-                reqs: su.0,
-                r#in: su.1,
-                cw_5m: su.2,
-                cw_1h: su.3,
-                cr: su.4,
-                out: su.5,
-                cost: round4(su.6),
+                active_min: round1(*active_stats.by_session.get(&sid).unwrap_or(&0.0)),
+                reqs: su.map_or(0, |u| u.reqs),
+                r#in: su.map_or(0, |u| u.inp),
+                cw_5m: su.map_or(0, |u| u.cw5),
+                cw_1h: su.map_or(0, |u| u.cw1),
+                cr: su.map_or(0, |u| u.cr),
+                out: su.map_or(0, |u| u.out),
+                cost: round4(su.map_or(0.0, |u| u.cost)),
+                id: sid,
                 title,
             }
         })
@@ -1178,11 +1196,8 @@ pub fn sync_and_aggregate(
         first_day: first_day.format("%Y-%m-%d").to_string(),
         today: today.format("%Y-%m-%d").to_string(),
         day_count: (today - first_day).num_days() + 1,
-        idle_gap_minutes: 10,
-        unpriced: unpriced.clone(),
         projects: projects_disp,
         models: models_disp,
-        model_ids,
         tools: tools.into_iter().map(|t| tool_display(&t)).collect(),
         entries,
         efforts: CLAUDE_EFFORTS.iter().map(|s| s.to_string()).collect(),
@@ -1202,14 +1217,4 @@ pub fn sync_and_aggregate(
         detail,
         unpriced,
     })
-}
-
-fn round1(v: f64) -> f64 {
-    (v * 10.0).round() / 10.0
-}
-fn round2(v: f64) -> f64 {
-    (v * 100.0).round() / 100.0
-}
-fn round4(v: f64) -> f64 {
-    (v * 10000.0).round() / 10000.0
 }

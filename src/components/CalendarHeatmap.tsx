@@ -3,22 +3,22 @@ import { addDaysIso, weekdayFromIso } from "../utils/format";
 import { FloatingTooltip, TooltipState } from "./Tooltip";
 
 interface CalendarHeatmapProps {
+  title?: string;
   firstDay: string;
   dayCount: number;
   dailyValues: Map<number, number>;
   accentVar: string;
   formatValue: (v: number) => string;
-  unitLabel: string;
   minDayIdx?: number;
 }
 
 export function CalendarHeatmap({
+  title = "活动日历",
   firstDay,
   dayCount,
   dailyValues,
   accentVar,
   formatValue,
-  unitLabel,
   minDayIdx = 0,
 }: CalendarHeatmapProps) {
   const [tip, setTip] = useState<TooltipState | null>(null);
@@ -106,25 +106,78 @@ export function CalendarHeatmap({
   }, [firstDay, dayCount, dailyValues, minDayIdx]);
 
   if (!computed) {
-    return <div style={{ color: "var(--muted)", fontSize: 12.5 }}>暂无记录</div>;
+    return (
+      <div>
+        <div className="band-head">
+          <h2 className="band-title">{title}</h2>
+        </div>
+        <div style={{ color: "var(--muted)", fontSize: 12.5 }}>暂无记录</div>
+      </div>
+    );
   }
 
-  const cell = 12;
-  const gap = 3;
+  // 全宽布局下按 ~1030px 基准校准 viewBox，保证 1000–1120px 窗口内字号与方块比例接近 1:1
+  const cell = 15;
+  const gap = 4;
   const step = cell + gap;
-  const padL = 24;
-  const padT = 18;
-  const padR = 10;
-  const svgW = padL + computed.cols * step + padR;
-  const svgH = padT + 7 * step + 2;
+  const padL = 22;
+  const padT = 19;
+  const padR = 2;
+  const gridRight = padL + computed.cols * step - gap;
+  const svgW = gridRight + padR;
+  const svgH = padT + 7 * step - gap + 2;
   const fitFullWidth = computed.cols <= 54;
+  const totalRangeDays = Math.max(1, dayCount - minDayIdx);
+  const peakDateShort =
+    computed.peakDay && computed.peakDay.slice(0, 4) === computed.lastIso.slice(0, 4)
+      ? computed.peakDay.slice(5)
+      : computed.peakDay;
 
   const opacityByLevel = [0, 0.22, 0.45, 0.72, 1];
   const dayNames = ["一", "", "三", "", "五", "", "日"];
 
   return (
-    <div style={{ display: "grid", gridTemplateColumns: "minmax(0, 1fr) 176px", gap: 22, alignItems: "start" }}>
-      <div style={{ overflowX: fitFullWidth ? "visible" : "auto", paddingBottom: 2, minWidth: 0 }} onMouseLeave={() => setTip(null)}>
+    <div>
+      <div className="band-head">
+        <h2 className="band-title">{title}</h2>
+        <div
+          className="num"
+          style={{
+            display: "flex",
+            alignItems: "baseline",
+            flexWrap: "wrap",
+            gap: "4px 20px",
+            fontSize: 12,
+            color: "var(--muted)",
+          }}
+        >
+          <span>
+            活跃{" "}
+            <strong style={{ color: "var(--ink)", fontWeight: 600 }}>{computed.activeDays}</strong>{" "}
+            / {totalRangeDays} 天
+          </span>
+          <span>
+            最长连续{" "}
+            <strong style={{ color: "var(--ink)", fontWeight: 600 }}>
+              {computed.bestStreak} 天
+            </strong>
+          </span>
+          <span title={computed.peakDay || undefined}>
+            单日峰值{" "}
+            <strong style={{ color: "var(--ink)", fontWeight: 600 }}>
+              {computed.peakVal > 0 ? formatValue(computed.peakVal) : "—"}
+            </strong>
+            {computed.peakVal > 0 && peakDateShort && (
+              <span style={{ fontSize: 11, marginLeft: 5 }}>{peakDateShort}</span>
+            )}
+          </span>
+        </div>
+      </div>
+
+      <div
+        style={{ overflowX: fitFullWidth ? "visible" : "auto", paddingBottom: 2, minWidth: 0 }}
+        onMouseLeave={() => setTip(null)}
+      >
         <svg
           viewBox={`0 0 ${svgW} ${svgH}`}
           width={fitFullWidth ? undefined : svgW}
@@ -135,27 +188,32 @@ export function CalendarHeatmap({
             height: "auto",
           }}
         >
-          {computed.monthLabels.map((m) => (
-            <text
-              key={`${m.col}-${m.label}`}
-              x={padL + m.col * step}
-              y={11}
-              fill="var(--muted)"
-              style={{ fontSize: 10, fontFamily: "var(--sans)" }}
-            >
-              {m.label}
-            </text>
-          ))}
+          {computed.monthLabels.map((m) => {
+            const rawX = padL + m.col * step;
+            const nearRight = rawX + 26 > gridRight;
+            return (
+              <text
+                key={`${m.col}-${m.label}`}
+                x={nearRight ? gridRight : rawX}
+                y={11}
+                textAnchor={nearRight ? "end" : "start"}
+                fill="var(--muted)"
+                style={{ fontSize: 10.5, fontFamily: "var(--sans)" }}
+              >
+                {m.label}
+              </text>
+            );
+          })}
           {dayNames.map((lbl, r) =>
             lbl ? (
               <text
                 key={r}
-                x={padL - 7}
+                x={padL - 8}
                 y={padT + r * step + cell / 2}
                 textAnchor="end"
                 dominantBaseline="middle"
                 fill="var(--muted)"
-                style={{ fontSize: 10 }}
+                style={{ fontSize: 10.5 }}
               >
                 {lbl}
               </text>
@@ -188,11 +246,12 @@ export function CalendarHeatmap({
             return (
               <rect
                 key={offset}
+                className="hm-cell"
                 x={padL + col * step}
                 y={padT + row * step}
                 width={cell}
                 height={cell}
-                rx={2}
+                rx={2.5}
                 fill={fill}
                 opacity={opacity}
                 style={{ cursor: "pointer" }}
@@ -206,13 +265,11 @@ export function CalendarHeatmap({
                           <span>{iso}</span>
                           <span className="num">{formatValue(rawVal)}</span>
                         </div>
-                        <div style={{ color: "var(--muted)", fontSize: 11 }}>
-                          {!hasRecord
-                            ? "此时段无记录"
-                            : !inRange
-                              ? `${unitLabel}（当前范围外）`
-                              : unitLabel}
-                        </div>
+                        {(!hasRecord || !inRange) && (
+                          <div style={{ color: "var(--muted)", fontSize: 11 }}>
+                            {!hasRecord ? "无记录" : "当前范围外"}
+                          </div>
+                        )}
                       </div>
                     ),
                   })
@@ -228,8 +285,8 @@ export function CalendarHeatmap({
             alignItems: "center",
             justifyContent: "space-between",
             gap: 12,
-            marginTop: 8,
-            fontSize: 10.5,
+            marginTop: 9,
+            fontSize: 11,
             color: "var(--muted)",
           }}
         >
@@ -239,9 +296,9 @@ export function CalendarHeatmap({
               <span
                 key={lv}
                 style={{
-                  width: 9,
-                  height: 9,
-                  borderRadius: 1.5,
+                  width: 10,
+                  height: 10,
+                  borderRadius: 2,
                   background: lv === 0 ? "var(--surface-2)" : accentVar,
                   opacity: lv === 0 ? 1 : opacityByLevel[lv],
                 }}
@@ -252,43 +309,6 @@ export function CalendarHeatmap({
           <span className="num">
             {computed.gridStartIso} – {computed.lastIso}
           </span>
-        </div>
-      </div>
-
-      <div
-        style={{
-          borderLeft: "1px solid var(--line)",
-          paddingLeft: 18,
-          display: "flex",
-          flexDirection: "column",
-          gap: 10,
-        }}
-      >
-        <div>
-          <div style={{ fontSize: 11.5, color: "var(--muted)" }}>活跃天数</div>
-          <div className="num" style={{ fontFamily: "var(--display)", fontSize: 16.5, fontWeight: 600, letterSpacing: "-0.02em", marginTop: 1 }}>
-            {computed.activeDays}
-            <span style={{ fontSize: 11.5, fontWeight: 400, color: "var(--muted)", marginLeft: 4 }}>
-              / {Math.max(1, dayCount - minDayIdx)}
-            </span>
-          </div>
-        </div>
-        <div>
-          <div style={{ fontSize: 11.5, color: "var(--muted)" }}>最长连续</div>
-          <div className="num" style={{ fontFamily: "var(--display)", fontSize: 16.5, fontWeight: 600, letterSpacing: "-0.02em", marginTop: 1 }}>
-            {computed.bestStreak} 天
-          </div>
-        </div>
-        <div>
-          <div style={{ fontSize: 11.5, color: "var(--muted)" }}>单日峰值</div>
-          <div className="num" style={{ fontFamily: "var(--display)", fontSize: 16, fontWeight: 600, letterSpacing: "-0.02em", marginTop: 1 }}>
-            {computed.peakVal > 0 ? formatValue(computed.peakVal) : "—"}
-          </div>
-          {computed.peakDay && (
-            <div className="num" style={{ fontSize: 11, color: "var(--muted)", marginTop: 1 }}>
-              {computed.peakDay}
-            </div>
-          )}
         </div>
       </div>
 

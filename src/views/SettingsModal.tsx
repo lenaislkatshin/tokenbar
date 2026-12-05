@@ -1,8 +1,9 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Plus, RotateCcw, Save, Trash2, X } from "lucide-react";
-import { AppPreferences, DashboardSnapshot, PricingTable } from "../types";
-import { WEEKDAY_LABELS } from "../utils/format";
+import { AppPreferences, DashboardSnapshot, PlatformId, PricingTable, TrayMode } from "../types";
+import { ALL_PLATFORMS, PLATFORM_META } from "../utils/format";
 import { SegmentedControl } from "../components/SegmentedControl";
+import { PlatformLogo } from "../components/PlatformLogo";
 
 export type ThemeChoice = "system" | "light" | "dark";
 
@@ -15,11 +16,19 @@ interface SettingsModalProps {
   autostartEnabled: boolean;
   onToggleAutostart: () => Promise<void>;
   onSavePreferences: (prefs: AppPreferences) => Promise<void>;
-  onSavePricing: (pricing: PricingTable) => Promise<void>;
-  onResetPricing: () => Promise<void>;
+  onSavePricing: (pricing: PricingTable) => Promise<PricingTable>;
+  onResetPricing: () => Promise<PricingTable>;
 }
 
 type PriceTab = "gemini" | "openai" | "claude" | "zcode" | "deepseek";
+
+const PLATFORM_TO_PRICE_TAB: Record<PlatformId, PriceTab> = {
+  antigravity: "gemini",
+  codex: "openai",
+  claude: "claude",
+  zcode: "zcode",
+  dsh: "deepseek",
+};
 
 function safeNonNeg(raw: string): number {
   const v = Number(raw);
@@ -42,51 +51,95 @@ export function SettingsModal({
   const [draft, setDraft] = useState<PricingTable>(() => structuredClone(data.pricing));
   const [saving, setSaving] = useState(false);
   const [newModelId, setNewModelId] = useState("");
-  const [savedToast, setSavedToast] = useState("");
+  const [toast, setToast] = useState<{ text: string; isError?: boolean } | null>(null);
+  const [rendered, setRendered] = useState(open);
+  const [visible, setVisible] = useState(false);
+  const [prevOpen, setPrevOpen] = useState(open);
+
+  const toastTimerRef = useRef<number | null>(null);
+
+  // 仅在抽屉由关到开时同步单价草稿，避免后台实时刷新冲掉正在编辑中的未保存内容
+  if (open !== prevOpen) {
+    setPrevOpen(open);
+    if (open) {
+      setDraft(structuredClone(data.pricing));
+      setToast(null);
+      setRendered(true);
+    } else {
+      setVisible(false);
+    }
+  }
+
+  const showToast = (text: string, isError = false) => {
+    setToast({ text, isError });
+    if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
+    toastTimerRef.current = window.setTimeout(() => setToast(null), 2600);
+  };
+
+  useEffect(() => {
+    return () => {
+      if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
+    };
+  }, []);
 
   useEffect(() => {
     if (open) {
-      setDraft(structuredClone(data.pricing));
-      setSavedToast("");
+      let raf2 = 0;
+      const raf1 = requestAnimationFrame(() => {
+        raf2 = requestAnimationFrame(() => setVisible(true));
+      });
+      return () => {
+        cancelAnimationFrame(raf1);
+        cancelAnimationFrame(raf2);
+      };
     }
-  }, [open, data.pricing]);
+    const timer = window.setTimeout(() => setRendered(false), 240);
+    return () => window.clearTimeout(timer);
+  }, [open]);
 
-  if (!open) return null;
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") onClose();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [open, onClose]);
 
-  const unpricedItems: { tab: PriceTab; name: string; count: number }[] = [
-    ...Object.entries(data.summary.meta.ag_unpriced || {}).map(([name, count]) => ({
-      tab: "gemini" as PriceTab,
+  if (!rendered) return null;
+
+  const unpricedItems = ALL_PLATFORMS.flatMap((pid) =>
+    Object.entries(data.summary.unpriced[pid] || {}).map(([name, count]) => ({
+      tab: PLATFORM_TO_PRICE_TAB[pid],
       name,
       count,
-    })),
-    ...Object.entries(data.summary.meta.cx_unpriced || {}).map(([name, count]) => ({
-      tab: "openai" as PriceTab,
-      name,
-      count,
-    })),
-    ...Object.entries(data.summary.meta.cl_unpriced || {}).map(([name, count]) => ({
-      tab: "claude" as PriceTab,
-      name,
-      count,
-    })),
-    ...Object.entries(data.summary.meta.zc_unpriced || {}).map(([name, count]) => ({
-      tab: "zcode" as PriceTab,
-      name,
-      count,
-    })),
-    ...Object.entries(data.summary.meta.dsh_unpriced || {}).map(([name, count]) => ({
-      tab: "deepseek" as PriceTab,
-      name,
-      count,
-    })),
-  ];
+    }))
+  );
+
+  const handleToggleAutostartClick = async () => {
+    try {
+      await onToggleAutostart();
+    } catch (e) {
+      showToast(`自启设置失败：${String(e)}`, true);
+    }
+  };
+
+  const handleTrayModeChange = async (mode: TrayMode) => {
+    try {
+      await onSavePreferences({ tray_mode: mode });
+    } catch (e) {
+      showToast(`顶栏设置失败：${String(e)}`, true);
+    }
+  };
 
   const handleSavePricing = async () => {
     setSaving(true);
     try {
-      await onSavePricing(draft);
-      setSavedToast("已保存并重算");
-      setTimeout(() => setSavedToast(""), 2400);
+      const updated = await onSavePricing(draft);
+      setDraft(structuredClone(updated));
+      showToast("已保存并重算");
+    } catch (e) {
+      showToast(`保存失败：${String(e)}`, true);
     } finally {
       setSaving(false);
     }
@@ -95,9 +148,11 @@ export function SettingsModal({
   const handleReset = async () => {
     setSaving(true);
     try {
-      await onResetPricing();
-      setSavedToast("已恢复默认单价");
-      setTimeout(() => setSavedToast(""), 2400);
+      const updated = await onResetPricing();
+      setDraft(structuredClone(updated));
+      showToast("已恢复默认单价");
+    } catch (e) {
+      showToast(`恢复失败：${String(e)}`, true);
     } finally {
       setSaving(false);
     }
@@ -126,7 +181,8 @@ export function SettingsModal({
         if (!next.zcode[key]) next.zcode[key] = { input: 1.0, cache_read: 0.2, output: 3.0 };
       } else if (tab === "deepseek") {
         const key = name.toLowerCase();
-        if (!next.deepseek[key]) next.deepseek[key] = { input: 0.3, cache_read: 0.006, output: 1.2 };
+        if (!next.deepseek[key])
+          next.deepseek[key] = { input: 0.3, cache_read: 0.006, output: 1.2 };
       }
       return next;
     });
@@ -140,17 +196,6 @@ export function SettingsModal({
       delete next[tab][name];
       return next;
     });
-  };
-
-  const numInputStyle: React.CSSProperties = {
-    width: 56,
-    padding: "3px 5px",
-    borderRadius: 5,
-    border: "1px solid var(--line-strong)",
-    background: "var(--surface-elev)",
-    textAlign: "right",
-    fontSize: 11.5,
-    outline: "none",
   };
 
   const renderSimpleTable = (group: "gemini" | "zcode" | "deepseek") => (
@@ -168,14 +213,18 @@ export function SettingsModal({
         <tbody>
           {Object.entries(draft[group]).map(([name, r]) => (
             <tr key={name}>
-              <td className={group === "gemini" ? undefined : "mono"} style={group === "gemini" ? undefined : { fontSize: 11.5 }}>{name}</td>
+              <td
+                className={group === "gemini" ? undefined : "mono"}
+                style={group === "gemini" ? undefined : { fontSize: 11.5 }}
+              >
+                {name}
+              </td>
               <td>
                 <input
                   type="number"
                   min="0"
                   step="0.05"
-                  className="num"
-                  style={numInputStyle}
+                  className="num price-input"
                   value={r.input}
                   onChange={(e) => {
                     const v = safeNonNeg(e.target.value);
@@ -192,8 +241,7 @@ export function SettingsModal({
                   type="number"
                   min="0"
                   step="0.001"
-                  className="num"
-                  style={numInputStyle}
+                  className="num price-input"
                   value={r.cache_read}
                   onChange={(e) => {
                     const v = safeNonNeg(e.target.value);
@@ -210,8 +258,7 @@ export function SettingsModal({
                   type="number"
                   min="0"
                   step="0.1"
-                  className="num"
-                  style={numInputStyle}
+                  className="num price-input"
                   value={r.output}
                   onChange={(e) => {
                     const v = safeNonNeg(e.target.value);
@@ -226,8 +273,7 @@ export function SettingsModal({
               <td>
                 <button
                   type="button"
-                  className="icon-btn"
-                  style={{ width: 22, height: 22 }}
+                  className="icon-btn icon-btn-xs"
                   onClick={() => removeModel(group, name)}
                   title="移除此项（内置模型保存后将恢复默认值）"
                   aria-label={`移除 ${name}`}
@@ -243,8 +289,8 @@ export function SettingsModal({
   );
 
   return (
-    <div className="modal-backdrop" onClick={onClose}>
-      <div className="drawer" onClick={(e) => e.stopPropagation()}>
+    <div className={`modal-backdrop ${visible ? "open" : ""}`} onClick={onClose}>
+      <div className={`drawer ${visible ? "open" : ""}`} onClick={(e) => e.stopPropagation()}>
         <div className="drawer-head">
           <h2 style={{ margin: 0, fontSize: 14.5, fontWeight: 600 }}>设置与单价表</h2>
           <button type="button" className="icon-btn" onClick={onClose} aria-label="关闭">
@@ -254,63 +300,32 @@ export function SettingsModal({
 
         <div className="drawer-body">
           <section style={{ display: "flex", flexDirection: "column", gap: 14 }}>
-            <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12 }}>
-              <div>
-                <div style={{ fontWeight: 500 }}>登录时自动启动</div>
-                <div style={{ fontSize: 11.5, color: "var(--muted)" }}>常驻顶部菜单栏</div>
-              </div>
+            <div className="setting-row">
+              <div style={{ fontWeight: 500 }}>登录时自动启动</div>
               <button
                 type="button"
+                role="switch"
+                aria-checked={autostartEnabled}
                 className={`switch ${autostartEnabled ? "on" : ""}`}
-                onClick={onToggleAutostart}
+                onClick={handleToggleAutostartClick}
                 aria-label="登录时自动启动"
               />
             </div>
 
-            <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12 }}>
-              <div>
-                <div style={{ fontWeight: 500 }}>顶栏显示</div>
-                <div style={{ fontSize: 11.5, color: "var(--muted)" }}>菜单栏旁实时 Token</div>
-              </div>
-              <SegmentedControl<string>
-                value={data.preferences.tray_mode}
-                onChange={(mode) => onSavePreferences({ ...data.preferences, tray_mode: mode })}
+            <div className="setting-row">
+              <div style={{ fontWeight: 500 }}>顶栏显示</div>
+              <SegmentedControl<TrayMode>
+                value={data.preferences.tray_mode === "icon_only" ? "icon_only" : "today"}
+                onChange={handleTrayModeChange}
                 options={[
-                  { value: "today", label: "今日" },
-                  { value: "cur_week", label: "本周期" },
+                  { value: "today", label: "今日 Token" },
                   { value: "icon_only", label: "仅图标" },
                 ]}
               />
             </div>
 
-            <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12 }}>
-              <div>
-                <div style={{ fontWeight: 500 }}>本周期起始日</div>
-                <div style={{ fontSize: 11.5, color: "var(--muted)" }}>与订阅额度重置日对齐</div>
-              </div>
-              <select
-                className="select-clean"
-                value={data.preferences.cycle_start_weekday ?? 0}
-                onChange={(e) =>
-                  onSavePreferences({
-                    ...data.preferences,
-                    cycle_start_weekday: Number(e.target.value),
-                  })
-                }
-              >
-                {WEEKDAY_LABELS.map((lbl, idx) => (
-                  <option key={lbl} value={idx}>
-                    每{lbl}
-                  </option>
-                ))}
-              </select>
-            </div>
-
-            <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12 }}>
-              <div>
-                <div style={{ fontWeight: 500 }}>外观</div>
-                <div style={{ fontSize: 11.5, color: "var(--muted)" }}>浅色 / 深色主题</div>
-              </div>
+            <div className="setting-row">
+              <div style={{ fontWeight: 500 }}>外观</div>
               <SegmentedControl<ThemeChoice>
                 value={theme}
                 onChange={onThemeChange}
@@ -323,10 +338,10 @@ export function SettingsModal({
             </div>
           </section>
 
-          <hr style={{ border: 0, borderTop: "1px solid var(--line)", margin: 0 }} />
+          <hr className="drawer-divider" />
 
           {unpricedItems.length > 0 && (
-            <section style={{ padding: "10px 12px", border: "1px solid var(--warn)", borderRadius: 7 }}>
+            <section className="unpriced-box">
               <div style={{ fontWeight: 600, fontSize: 12, color: "var(--warn)", marginBottom: 8 }}>
                 {unpricedItems.length} 个未定价模型（Token 已计入，费用暂按 $0）
               </div>
@@ -349,20 +364,25 @@ export function SettingsModal({
 
           <section style={{ display: "flex", flexDirection: "column", gap: 12 }}>
             <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-              <span style={{ fontSize: 12, color: "var(--muted)" }}>
-                单价（$/1M tokens · 核对 {draft.checked_on} · 仅保存改动项）
-              </span>
-              <SegmentedControl<PriceTab>
-                value={priceTab}
-                onChange={setPriceTab}
-                options={[
-                  { value: "gemini", label: "AG", accentColor: "var(--ag)" },
-                  { value: "openai", label: "Codex", accentColor: "var(--cx)" },
-                  { value: "claude", label: "Claude", accentColor: "var(--cl)" },
-                  { value: "zcode", label: "Zcode", accentColor: "var(--zc)" },
-                  { value: "deepseek", label: "DeepSeek", accentColor: "var(--dsh)" },
-                ]}
-              />
+              <div className="setting-row">
+                <span style={{ fontSize: 12, fontWeight: 500 }}>单价（$/1M tokens）</span>
+                <span className="num text-muted" style={{ fontSize: 11 }}>
+                  核对 {draft.checked_on}
+                </span>
+              </div>
+              <div className="tabs-rail">
+                <SegmentedControl<PriceTab>
+                  variant="tabs"
+                  value={priceTab}
+                  onChange={setPriceTab}
+                  options={ALL_PLATFORMS.map((pid) => ({
+                    value: PLATFORM_TO_PRICE_TAB[pid],
+                    label: PLATFORM_META[pid].tabName,
+                    accentColor: PLATFORM_META[pid].cssVar,
+                    icon: <PlatformLogo platform={pid} size={12} />,
+                  }))}
+                />
+              </div>
             </div>
 
             {priceTab === "gemini" && renderSimpleTable("gemini")}
@@ -378,21 +398,24 @@ export function SettingsModal({
                       <th>输入</th>
                       <th>缓存读</th>
                       <th>输出</th>
-                      <th title="超过此上下文阈值（K tokens）按输入 2×、输出 1.5× 计费，0 为无阶梯">长窗K</th>
+                      <th title="超过此上下文阈值（K tokens）按输入 2×、输出 1.5× 计费，0 为无阶梯">
+                        长窗K
+                      </th>
                       <th style={{ width: 28 }} />
                     </tr>
                   </thead>
                   <tbody>
                     {Object.entries(draft.openai).map(([name, r]) => (
                       <tr key={name}>
-                        <td className="mono" style={{ fontSize: 11 }}>{name}</td>
+                        <td className="mono" style={{ fontSize: 11 }}>
+                          {name}
+                        </td>
                         <td>
                           <input
                             type="number"
                             min="0"
                             step="0.1"
-                            className="num"
-                            style={numInputStyle}
+                            className="num price-input"
                             value={r.input}
                             onChange={(e) => {
                               const v = safeNonNeg(e.target.value);
@@ -409,8 +432,7 @@ export function SettingsModal({
                             type="number"
                             min="0"
                             step="0.01"
-                            className="num"
-                            style={numInputStyle}
+                            className="num price-input"
                             value={r.cache_read}
                             onChange={(e) => {
                               const v = safeNonNeg(e.target.value);
@@ -427,8 +449,7 @@ export function SettingsModal({
                             type="number"
                             min="0"
                             step="0.1"
-                            className="num"
-                            style={numInputStyle}
+                            className="num price-input"
                             value={r.output}
                             onChange={(e) => {
                               const v = safeNonNeg(e.target.value);
@@ -445,8 +466,7 @@ export function SettingsModal({
                             type="number"
                             min="0"
                             step="1"
-                            className="num"
-                            style={{ ...numInputStyle, width: 48 }}
+                            className="num price-input price-input-sm"
                             value={Math.round((r.long_ctx || 0) / 1000)}
                             onChange={(e) => {
                               const v = Math.round(safeNonNeg(e.target.value)) * 1000;
@@ -461,8 +481,7 @@ export function SettingsModal({
                         <td>
                           <button
                             type="button"
-                            className="icon-btn"
-                            style={{ width: 22, height: 22 }}
+                            className="icon-btn icon-btn-xs"
                             onClick={() => removeModel("openai", name)}
                             title="移除此项（内置模型保存后将恢复默认值）"
                             aria-label={`移除 ${name}`}
@@ -494,14 +513,15 @@ export function SettingsModal({
                   <tbody>
                     {Object.entries(draft.claude).map(([name, r]) => (
                       <tr key={name}>
-                        <td className="mono" style={{ fontSize: 10.5 }}>{name}</td>
+                        <td className="mono" style={{ fontSize: 10.5 }}>
+                          {name}
+                        </td>
                         <td>
                           <input
                             type="number"
                             min="0"
                             step="0.1"
-                            className="num"
-                            style={{ ...numInputStyle, width: 48 }}
+                            className="num price-input price-input-sm"
                             value={r.input}
                             onChange={(e) => {
                               const v = safeNonNeg(e.target.value);
@@ -524,8 +544,7 @@ export function SettingsModal({
                             type="number"
                             min="0"
                             step="0.05"
-                            className="num"
-                            style={{ ...numInputStyle, width: 48 }}
+                            className="num price-input price-input-sm"
                             value={r.cache_write_5m}
                             onChange={(e) => {
                               const v = safeNonNeg(e.target.value);
@@ -542,8 +561,7 @@ export function SettingsModal({
                             type="number"
                             min="0"
                             step="0.1"
-                            className="num"
-                            style={{ ...numInputStyle, width: 48 }}
+                            className="num price-input price-input-sm"
                             value={r.cache_write_1h}
                             onChange={(e) => {
                               const v = safeNonNeg(e.target.value);
@@ -560,8 +578,7 @@ export function SettingsModal({
                             type="number"
                             min="0"
                             step="0.01"
-                            className="num"
-                            style={{ ...numInputStyle, width: 48 }}
+                            className="num price-input price-input-sm"
                             value={r.cache_read}
                             onChange={(e) => {
                               const v = safeNonNeg(e.target.value);
@@ -578,8 +595,7 @@ export function SettingsModal({
                             type="number"
                             min="0"
                             step="0.1"
-                            className="num"
-                            style={{ ...numInputStyle, width: 48 }}
+                            className="num price-input price-input-sm"
                             value={r.output}
                             onChange={(e) => {
                               const v = safeNonNeg(e.target.value);
@@ -594,8 +610,7 @@ export function SettingsModal({
                         <td>
                           <button
                             type="button"
-                            className="icon-btn"
-                            style={{ width: 22, height: 22 }}
+                            className="icon-btn icon-btn-xs"
                             onClick={() => removeModel("claude", name)}
                             title="移除此项（内置模型保存后将恢复默认值）"
                             aria-label={`移除 ${name}`}
@@ -633,9 +648,23 @@ export function SettingsModal({
           <button type="button" className="btn" onClick={handleReset} disabled={saving}>
             <RotateCcw size={13} /> 恢复默认
           </button>
-          <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
-            {savedToast && <span style={{ fontSize: 12, color: "var(--live)" }}>{savedToast}</span>}
-            <button type="button" className="btn btn-primary" onClick={handleSavePricing} disabled={saving}>
+          <div className="inline-row" style={{ gap: 10 }}>
+            {toast && (
+              <span
+                style={{
+                  fontSize: 12,
+                  color: toast.isError ? "var(--danger)" : "var(--live)",
+                }}
+              >
+                {toast.text}
+              </span>
+            )}
+            <button
+              type="button"
+              className="btn btn-primary"
+              onClick={handleSavePricing}
+              disabled={saving}
+            >
               <Save size={13} /> {saving ? "保存中…" : "保存单价"}
             </button>
           </div>

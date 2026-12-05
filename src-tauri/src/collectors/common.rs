@@ -1,0 +1,260 @@
+use chrono::{Local, NaiveDate, TimeZone, Timelike};
+use rusqlite::{Connection, OpenFlags};
+use std::collections::HashMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, UNIX_EPOCH};
+
+/// 连续活动间隔上限（秒）：两事件相隔不超过 10 分钟计入活跃时长
+pub const IDLE_GAP_SECS: i64 = 600;
+/// 聚合统计输出速度的最低输出 Token 阈值（过滤极短响应的 RTT/Prefill 抖动）
+pub const MIN_AGG_TPS_OUTPUT: u64 = 20;
+/// 单条实时流水展示速度的最低输出 Token 阈值
+pub const MIN_LIVE_TPS_OUTPUT: u64 = 5;
+pub const MIN_DURATION_MS: u64 = 50;
+pub const MAX_DURATION_MS: u64 = 600_000;
+pub const MAX_TTFT_MS: u64 = 300_000;
+pub const MAX_REASONABLE_TPS: f64 = 2000.0;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FileSig {
+    pub mtime_ms: u128,
+    pub size: u64,
+}
+
+pub fn home_dir() -> Option<PathBuf> {
+    let raw = std::env::var_os("HOME")?;
+    if raw.is_empty() {
+        return None;
+    }
+    Some(PathBuf::from(raw))
+}
+
+pub fn file_meta_sig(path: &Path) -> (u128, u64) {
+    match fs::metadata(path) {
+        Ok(m) => {
+            let mtime = m
+                .modified()
+                .ok()
+                .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                .map(|d| d.as_millis())
+                .unwrap_or(0);
+            (mtime, m.len())
+        }
+        Err(_) => (0, 0),
+    }
+}
+
+pub fn file_sig(path: &Path) -> Option<FileSig> {
+    let meta = fs::metadata(path).ok()?;
+    let mtime_ms = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map(|d| d.as_millis())
+        .unwrap_or(0);
+    Some(FileSig {
+        mtime_ms,
+        size: meta.len(),
+    })
+}
+
+/// 将用户主目录下的路径缩写为 `~/...`，基于 Path 组件比较避免同前缀目录误匹配
+pub fn shorten_home(path: &Path, home: &Path) -> String {
+    if !home.as_os_str().is_empty() {
+        if let Ok(rel) = path.strip_prefix(home) {
+            return if rel.as_os_str().is_empty() {
+                "~".into()
+            } else {
+                format!("~/{}", rel.to_string_lossy())
+            };
+        }
+    }
+    path.to_string_lossy().into_owned()
+}
+
+/// 向上查找最近的 Git 仓库根目录并缩写主目录路径，结果按 cwd 缓存
+pub fn resolve_project_root(cwd: &str, home: &Path, cache: &mut HashMap<String, String>) -> String {
+    if cwd.is_empty() {
+        return "未记录项目".into();
+    }
+    if let Some(hit) = cache.get(cwd) {
+        return hit.clone();
+    }
+    let resolved = find_git_root_path(Path::new(cwd), home);
+    let display = shorten_home(&resolved, home);
+    cache.insert(cwd.to_string(), display.clone());
+    display
+}
+
+/// 向上查找最近的 Git 仓库根目录（返回完整路径，不缩写 `~`）
+pub fn find_git_root_path(path: &Path, home: &Path) -> PathBuf {
+    for candidate in path.ancestors() {
+        if candidate == home || !candidate.starts_with(home) {
+            break;
+        }
+        if candidate.join(".git").exists() {
+            return candidate.to_path_buf();
+        }
+    }
+    path.to_path_buf()
+}
+
+/// 优先标准只读打开并等待 500ms 写锁，避免过早降级 immutable 漏读 WAL 最新数据；两条路径均需通过探针查询
+pub fn open_sqlite_readonly(db_path: &Path, probe_sql: &str) -> Option<Connection> {
+    let probe = |c: Connection| -> Option<Connection> {
+        let _ = c.busy_timeout(Duration::from_millis(500));
+        if c.query_row(probe_sql, [], |r| r.get::<_, i64>(0)).is_ok() {
+            Some(c)
+        } else {
+            None
+        }
+    };
+    Connection::open_with_flags(
+        db_path,
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )
+    .ok()
+    .and_then(probe)
+    .or_else(|| {
+        let uri = format!("file:{}?mode=ro&immutable=1", db_path.display());
+        Connection::open_with_flags(
+            uri,
+            OpenFlags::SQLITE_OPEN_READ_ONLY
+                | OpenFlags::SQLITE_OPEN_URI
+                | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )
+        .ok()
+        .and_then(probe)
+    })
+}
+
+pub struct ActiveStats {
+    pub by_slot: HashMap<(String, u32, String), f64>,
+    pub by_session: HashMap<String, f64>,
+}
+
+/// 按全局时间线（并发去重）与单会话维度分别计算活跃分钟数
+pub fn compute_active_minutes(activity: &mut [(i64, String, String)]) -> ActiveStats {
+    activity.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+    let mut by_slot: HashMap<(String, u32, String), f64> = HashMap::new();
+    let mut by_session: HashMap<String, f64> = HashMap::new();
+    let mut last_in_sess: HashMap<&str, i64> = HashMap::new();
+
+    for w in activity.windows(2) {
+        let gap = w[1].0 - w[0].0;
+        if (0..=IDLE_GAP_SECS).contains(&gap) {
+            if let Some(dt0) = Local.timestamp_opt(w[0].0, 0).single() {
+                let key = (
+                    dt0.format("%Y-%m-%d").to_string(),
+                    dt0.hour(),
+                    w[1].1.clone(),
+                );
+                *by_slot.entry(key).or_insert(0.0) += gap as f64 / 60.0;
+            }
+        }
+    }
+    for (ts, _, sid) in activity.iter() {
+        if let Some(prev) = last_in_sess.get(sid.as_str()) {
+            let gap = ts - prev;
+            if (0..=IDLE_GAP_SECS).contains(&gap) {
+                *by_session.entry(sid.clone()).or_insert(0.0) += gap as f64 / 60.0;
+            }
+        }
+        last_in_sess.insert(sid.as_str(), *ts);
+    }
+
+    ActiveStats {
+        by_slot,
+        by_session,
+    }
+}
+
+pub fn find_first_day<'a>(today: NaiveDate, days: impl Iterator<Item = &'a str>) -> NaiveDate {
+    let mut first = today;
+    for d in days {
+        if let Ok(nd) = NaiveDate::parse_from_str(d, "%Y-%m-%d") {
+            if nd < first {
+                first = nd;
+            }
+        }
+    }
+    first
+}
+
+pub fn day_offset(first_day: NaiveDate, date_str: &str) -> i64 {
+    NaiveDate::parse_from_str(date_str, "%Y-%m-%d")
+        .map(|nd| (nd - first_day).num_days())
+        .unwrap_or(0)
+}
+
+/// 按分值降序、名称字典序稳定排序，返回去重列表与索引映射
+pub fn build_ranked_index(scores: HashMap<String, u64>) -> (Vec<String>, HashMap<String, usize>) {
+    let mut items: Vec<(String, u64)> = scores.into_iter().collect();
+    items.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    let list: Vec<String> = items.into_iter().map(|(k, _)| k).collect();
+    let idx = list
+        .iter()
+        .enumerate()
+        .map(|(i, k)| (k.clone(), i))
+        .collect();
+    (list, idx)
+}
+
+/// 按次数最高、名称字典序最小稳定选取主导项，避免 HashMap 遍历随机性
+pub fn top_key_stable(counts: &HashMap<String, u64>) -> Option<&str> {
+    counts
+        .iter()
+        .max_by(|a, b| a.1.cmp(b.1).then_with(|| b.0.cmp(a.0)))
+        .map(|(k, _)| k.as_str())
+}
+
+pub fn fallback_session_title(title: &str, sid: &str) -> String {
+    if title.is_empty() {
+        sid.chars().take(12).collect()
+    } else {
+        title.to_string()
+    }
+}
+
+/// 校验聚合用的端到端或纯解码速度样本，返回合法耗时（毫秒）
+pub fn valid_agg_duration_ms(output: u64, dur_ms: Option<u64>) -> Option<u64> {
+    let ms = dur_ms?;
+    if output < MIN_AGG_TPS_OUTPUT || !(MIN_DURATION_MS..=MAX_DURATION_MS).contains(&ms) {
+        return None;
+    }
+    let tps = (output as f64) * 1000.0 / (ms as f64);
+    (tps <= MAX_REASONABLE_TPS).then_some(ms)
+}
+
+/// 校验聚合用的首字延迟（毫秒）
+pub fn valid_ttft_ms(ttft_ms: Option<u64>) -> Option<u64> {
+    let ms = ttft_ms?;
+    (ms > 0 && ms <= MAX_TTFT_MS).then_some(ms)
+}
+
+/// 单条实时事件的速度换算（允许更短输出，便于观察实时吞吐）
+pub fn calc_live_tps(output: u64, dur_ms: Option<u64>) -> Option<f64> {
+    let ms = dur_ms?;
+    if output < MIN_LIVE_TPS_OUTPUT || !(MIN_DURATION_MS..=MAX_DURATION_MS).contains(&ms) {
+        return None;
+    }
+    let tps = (output as f64) * 1000.0 / (ms as f64);
+    if tps <= MAX_REASONABLE_TPS {
+        Some((tps * 10.0).round() / 10.0)
+    } else {
+        None
+    }
+}
+
+pub fn round1(v: f64) -> f64 {
+    (v * 10.0).round() / 10.0
+}
+
+pub fn round2(v: f64) -> f64 {
+    (v * 100.0).round() / 100.0
+}
+
+pub fn round4(v: f64) -> f64 {
+    (v * 10000.0).round() / 10000.0
+}

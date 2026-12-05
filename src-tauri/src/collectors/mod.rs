@@ -1,40 +1,57 @@
 pub mod antigravity;
 pub mod claude;
 pub mod codex;
+pub mod common;
 pub mod dsh;
 pub mod zcode;
 
 use crate::models::{
-    DashboardSnapshot, LiveEventItem, LiveSessionItem, LiveTelemetry, PlatformCostMap,
-    PlatformDayBucket, PlatformTokenMap, RangeCountMap, RollingSlot, SummaryDailyRow, SummaryData,
-    SummaryMeta, SummaryModelRow,
+    DashboardSnapshot, LiveEventItem, LiveSessionItem, LiveTelemetry, PlatformDayBucket,
+    PlatformMap, RangeCountMap, RollingSlot, SummaryDailyRow, SummaryData, SummaryModelRow,
 };
 use crate::pricing::{AppPreferences, PricingTable};
-use chrono::{Datelike, Duration, Local, NaiveDate, TimeZone};
+use chrono::{Duration, Local, NaiveDate, TimeZone};
+use common::{
+    calc_live_tps, round4, valid_agg_duration_ms, valid_ttft_ms, MAX_DURATION_MS, MIN_DURATION_MS,
+};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::PathBuf;
-use std::time::Instant;
 
-const ALL_PLATFORMS: [&str; 5] = ["antigravity", "codex", "claude", "zcode", "dsh"];
+pub const ALL_PLATFORMS: [&str; 5] = ["antigravity", "codex", "claude", "zcode", "dsh"];
+const RANGE_KEYS: [&str; 5] = ["today", "week", "d30", "d90", "all"];
 
-struct UnifiedEvent {
-    platform: &'static str,
-    session: String,
-    project: String,
-    session_title: String,
-    ts_ms: i64,
-    date: String,
-    model: String,
-    effort: String,
-    input: u64,
-    cache_read: u64,
-    cache_write: u64,
-    output: u64,
-    cost: f64,
-    ci: f64,
-    ccr: f64,
-    ccw: f64,
-    co: f64,
+/// 显式刷新触发范围，替代字符串魔法值
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RefreshScope {
+    All,
+    PricingChanged,
+    DayRollover,
+    Platforms(Vec<String>),
+}
+
+/// 五端采集器统一产出的标准化单次模型调用事件
+#[derive(Debug, Clone)]
+pub struct UnifiedEvent {
+    pub platform: &'static str,
+    pub session: String,
+    pub project: String,
+    pub session_title: String,
+    pub ts_ms: i64,
+    pub date: String,
+    pub model: String,
+    pub effort: String,
+    pub input: u64,
+    pub cache_read: u64,
+    pub cache_write: u64,
+    pub output: u64,
+    pub cost: f64,
+    pub ci: f64,
+    pub ccr: f64,
+    pub ccw: f64,
+    pub co: f64,
+    pub e2e_ms: Option<u64>,
+    pub decode_ms: Option<u64>,
+    pub ttft_ms: Option<u64>,
 }
 
 pub struct UsageEngine {
@@ -75,39 +92,27 @@ impl UsageEngine {
             dsh_agg: None,
             last_day: None,
             pricing: PricingTable::load_or_default(),
-            preferences: PricingTable::load_prefs(),
+            preferences: AppPreferences::load(),
             last_snapshot: None,
         }
     }
 
-    pub fn refresh(&mut self, changed_platforms: Vec<String>) -> DashboardSnapshot {
-        let t0 = Instant::now();
+    pub fn refresh(&mut self, scope: RefreshScope) -> DashboardSnapshot {
         let now = Local::now();
         let today = now.date_naive();
 
         let force_all = self.last_day != Some(today)
-            || changed_platforms
-                .iter()
-                .any(|p| matches!(p.as_str(), "pricing" | "day_rollover"));
-        let check_all = force_all
-            || changed_platforms.is_empty()
-            || changed_platforms
-                .iter()
-                .any(|p| matches!(p.as_str(), "init" | "manual" | "test_cold" | "test_warm"));
+            || matches!(
+                scope,
+                RefreshScope::PricingChanged | RefreshScope::DayRollover
+            );
+        let check_all = force_all || matches!(scope, RefreshScope::All);
+        let targeted = |name: &str| match &scope {
+            RefreshScope::Platforms(list) => list.iter().any(|p| p == name),
+            _ => false,
+        };
 
-        let check_ag = check_all
-            || self.ag_agg.is_none()
-            || changed_platforms.iter().any(|p| p == "antigravity");
-        let check_cx =
-            check_all || self.cx_agg.is_none() || changed_platforms.iter().any(|p| p == "codex");
-        let check_cl =
-            check_all || self.cl_agg.is_none() || changed_platforms.iter().any(|p| p == "claude");
-        let check_zc =
-            check_all || self.zc_agg.is_none() || changed_platforms.iter().any(|p| p == "zcode");
-        let check_dsh =
-            check_all || self.dsh_agg.is_none() || changed_platforms.iter().any(|p| p == "dsh");
-
-        if check_ag {
+        if check_all || self.ag_agg.is_none() || targeted("antigravity") {
             if let Some(res) = antigravity::sync_and_aggregate(
                 &mut self.ag_cache,
                 &self.pricing,
@@ -117,7 +122,7 @@ impl UsageEngine {
                 self.ag_agg = Some(res);
             }
         }
-        if check_cx {
+        if check_all || self.cx_agg.is_none() || targeted("codex") {
             if let Some(res) = codex::sync_and_aggregate(
                 &mut self.cx_cache,
                 &self.pricing,
@@ -127,7 +132,7 @@ impl UsageEngine {
                 self.cx_agg = Some(res);
             }
         }
-        if check_cl {
+        if check_all || self.cl_agg.is_none() || targeted("claude") {
             if let Some(res) = claude::sync_and_aggregate(
                 &mut self.cl_cache,
                 &self.pricing,
@@ -137,7 +142,7 @@ impl UsageEngine {
                 self.cl_agg = Some(res);
             }
         }
-        if check_zc {
+        if check_all || self.zc_agg.is_none() || targeted("zcode") {
             if let Some(res) = zcode::sync_and_aggregate(
                 &mut self.zc_cache,
                 &self.pricing,
@@ -147,7 +152,7 @@ impl UsageEngine {
                 self.zc_agg = Some(res);
             }
         }
-        if check_dsh {
+        if check_all || self.dsh_agg.is_none() || targeted("dsh") {
             if let Some(res) = dsh::sync_and_aggregate(
                 &mut self.dsh_cache,
                 &self.pricing,
@@ -165,125 +170,18 @@ impl UsageEngine {
         let zc = self.zc_agg.as_ref().expect("zcode agg initialized");
         let dsh_res = self.dsh_agg.as_ref().expect("dsh agg initialized");
 
-        let mut all_events: Vec<UnifiedEvent> = Vec::with_capacity(
-            ag.events.len()
-                + cx.events.len()
-                + cl.events.len()
-                + zc.events.len()
-                + dsh_res.events.len(),
-        );
-        for e in &ag.events {
-            all_events.push(UnifiedEvent {
-                platform: "antigravity",
-                session: e.session.clone(),
-                project: e.project.clone(),
-                session_title: e.session_title.clone(),
-                ts_ms: e.ts_ms,
-                date: e.date.clone(),
-                model: e.model.clone(),
-                effort: e.thinking.clone(),
-                input: e.input,
-                cache_read: e.cache_read,
-                cache_write: 0,
-                output: e.output,
-                cost: e.cost,
-                ci: e.ci,
-                ccr: e.ccr,
-                ccw: 0.0,
-                co: e.co,
-            });
-        }
-        for e in &cx.events {
-            all_events.push(UnifiedEvent {
-                platform: "codex",
-                session: e.session.clone(),
-                project: e.project.clone(),
-                session_title: e.session_title.clone(),
-                ts_ms: e.ts_ms,
-                date: e.date.clone(),
-                model: e.model.clone(),
-                effort: e.effort.clone(),
-                input: e.input,
-                cache_read: e.cache_read,
-                cache_write: e.cache_write,
-                output: e.output,
-                cost: e.cost,
-                ci: e.ci,
-                ccr: e.ccr,
-                ccw: e.ccw,
-                co: e.co,
-            });
-        }
-        for e in &cl.events {
-            all_events.push(UnifiedEvent {
-                platform: "claude",
-                session: e.session.clone(),
-                project: e.project.clone(),
-                session_title: e.session_title.clone(),
-                ts_ms: e.ts_ms,
-                date: e.date.clone(),
-                model: e.model.clone(),
-                effort: e.effort.clone(),
-                input: e.input,
-                cache_read: e.cache_read,
-                cache_write: e.cache_write,
-                output: e.output,
-                cost: e.cost,
-                ci: e.ci,
-                ccr: e.ccr,
-                ccw: e.ccw,
-                co: e.co,
-            });
-        }
-        for e in &zc.events {
-            all_events.push(UnifiedEvent {
-                platform: "zcode",
-                session: e.session.clone(),
-                project: e.project.clone(),
-                session_title: e.session_title.clone(),
-                ts_ms: e.ts_ms,
-                date: e.date.clone(),
-                model: e.model.clone(),
-                effort: e.mode.clone(),
-                input: e.input,
-                cache_read: e.cache_read,
-                cache_write: e.cache_write,
-                output: e.output,
-                cost: e.cost,
-                ci: e.ci,
-                ccr: e.ccr,
-                ccw: e.ccw,
-                co: e.co,
-            });
-        }
-        for e in &dsh_res.events {
-            all_events.push(UnifiedEvent {
-                platform: "dsh",
-                session: e.session.clone(),
-                project: e.project.clone(),
-                session_title: e.session_title.clone(),
-                ts_ms: e.ts_ms,
-                date: e.date.clone(),
-                model: e.model.clone(),
-                effort: e.provider.clone(),
-                input: e.input,
-                cache_read: e.cache_read,
-                cache_write: e.cache_write,
-                output: e.output,
-                cost: e.cost,
-                ci: e.ci,
-                ccr: e.ccr,
-                ccw: e.ccw,
-                co: e.co,
-            });
-        }
+        let all_events: Vec<&UnifiedEvent> = ag
+            .events
+            .iter()
+            .chain(cx.events.iter())
+            .chain(cl.events.iter())
+            .chain(zc.events.iter())
+            .chain(dsh_res.events.iter())
+            .collect();
 
         let d90_start_str = (today - Duration::days(89)).format("%Y-%m-%d").to_string();
         let d30_start_str = (today - Duration::days(29)).format("%Y-%m-%d").to_string();
         let week_start_str = (today - Duration::days(6)).format("%Y-%m-%d").to_string();
-        let cur_week_str = latest_cycle_start(today, self.preferences.cycle_start_weekday)
-            .format("%Y-%m-%d")
-            .to_string();
         let today_str = today.format("%Y-%m-%d").to_string();
 
         let start_day = all_events
@@ -301,41 +199,59 @@ impl UsageEngine {
             })
             .collect();
 
-        let mut daily_map: HashMap<String, [PlatformDayBucket; 5]> = dates_all
+        let mut daily_map: HashMap<&str, [PlatformDayBucket; 5]> = dates_all
             .iter()
             .map(|d| {
                 (
-                    d.clone(),
+                    d.as_str(),
                     std::array::from_fn(|_| PlatformDayBucket::default()),
                 )
             })
             .collect();
 
-        for e in &all_events {
-            let Some(arr) = daily_map.get_mut(&e.date) else {
-                continue;
-            };
-            let idx = platform_idx(e.platform);
-            let b = &mut arr[idx];
-            b.n += 1;
-            b.r#in += e.input;
-            b.cr += e.cache_read;
-            b.cw += e.cache_write;
-            b.out += e.output;
-            b.cost += e.cost;
-            b.ci += e.ci;
-            b.ccr += e.ccr;
-            b.ccw += e.ccw;
-            b.co += e.co;
+        let mut model_buckets: [HashMap<(&'static str, &str), ModelAcc<'_>>; 5] =
+            std::array::from_fn(|_| HashMap::new());
+        let mut sess_sets: [[HashSet<&str>; 5]; 5] =
+            std::array::from_fn(|_| std::array::from_fn(|_| HashSet::new()));
+
+        for &e in &all_events {
+            let p_idx = platform_idx(e.platform);
+            if let Some(arr) = daily_map.get_mut(e.date.as_str()) {
+                let b = &mut arr[p_idx];
+                b.n += 1;
+                b.r#in += e.input;
+                b.cr += e.cache_read;
+                b.cw += e.cache_write;
+                b.out += e.output;
+                b.cost += e.cost;
+                b.ci += e.ci;
+                b.ccr += e.ccr;
+                b.ccw += e.ccw;
+                b.co += e.co;
+            }
+
+            let in_ranges = [
+                e.date == today_str,
+                e.date >= week_start_str,
+                e.date >= d30_start_str,
+                e.date >= d90_start_str,
+                true,
+            ];
+            for (r_idx, &matched) in in_ranges.iter().enumerate() {
+                if !matched {
+                    continue;
+                }
+                sess_sets[p_idx][r_idx].insert(e.session.as_str());
+                accumulate_model(&mut model_buckets[r_idx], e);
+            }
         }
 
         let daily_rows: Vec<SummaryDailyRow> = dates_all
             .iter()
             .map(|d| {
-                let arr = daily_map
-                    .remove(d)
+                let [b0, b1, b2, b3, b4] = daily_map
+                    .remove(d.as_str())
                     .unwrap_or_else(|| std::array::from_fn(|_| PlatformDayBucket::default()));
-                let [b0, b1, b2, b3, b4] = arr;
                 SummaryDailyRow {
                     d: d.clone(),
                     antigravity: round_bucket(b0),
@@ -347,100 +263,31 @@ impl UsageEngine {
             })
             .collect();
 
-        let mut models_by_range: BTreeMap<String, Vec<SummaryModelRow>> = BTreeMap::new();
-        models_by_range.insert(
-            "today".into(),
-            build_model_rows(all_events.iter().filter(|e| e.date == today_str)),
-        );
-        models_by_range.insert(
-            "cur_week".into(),
-            build_model_rows(all_events.iter().filter(|e| e.date >= cur_week_str)),
-        );
-        models_by_range.insert(
-            "week".into(),
-            build_model_rows(all_events.iter().filter(|e| e.date >= week_start_str)),
-        );
-        models_by_range.insert(
-            "d30".into(),
-            build_model_rows(all_events.iter().filter(|e| e.date >= d30_start_str)),
-        );
-        models_by_range.insert(
-            "d90".into(),
-            build_model_rows(all_events.iter().filter(|e| e.date >= d90_start_str)),
-        );
-        models_by_range.insert("all".into(), build_model_rows(all_events.iter()));
+        let models_by_range: BTreeMap<String, Vec<SummaryModelRow>> = RANGE_KEYS
+            .into_iter()
+            .zip(model_buckets)
+            .map(|(key, map)| (key.into(), finalize_model_rows(map)))
+            .collect();
 
-        let mut sessions_map: BTreeMap<String, RangeCountMap> = BTreeMap::new();
-        for pname in ALL_PLATFORMS {
-            let mut s_today = HashSet::new();
-            let mut s_cur = HashSet::new();
-            let mut s_week = HashSet::new();
-            let mut s_30 = HashSet::new();
-            let mut s_90 = HashSet::new();
-            let mut s_all = HashSet::new();
-            for e in all_events.iter().filter(|e| e.platform == pname) {
-                s_all.insert(e.session.as_str());
-                if e.date == today_str {
-                    s_today.insert(e.session.as_str());
-                }
-                if e.date >= cur_week_str {
-                    s_cur.insert(e.session.as_str());
-                }
-                if e.date >= week_start_str {
-                    s_week.insert(e.session.as_str());
-                }
-                if e.date >= d30_start_str {
-                    s_30.insert(e.session.as_str());
-                }
-                if e.date >= d90_start_str {
-                    s_90.insert(e.session.as_str());
-                }
-            }
-            sessions_map.insert(
-                pname.into(),
-                RangeCountMap {
-                    today: s_today.len(),
-                    cur_week: s_cur.len(),
-                    week: s_week.len(),
-                    d30: s_30.len(),
-                    d90: s_90.len(),
-                    all: s_all.len(),
-                },
-            );
-        }
+        let sessions_map: BTreeMap<String, RangeCountMap> = ALL_PLATFORMS
+            .into_iter()
+            .enumerate()
+            .map(|(p_idx, pname)| {
+                let sets = &sess_sets[p_idx];
+                (
+                    pname.into(),
+                    RangeCountMap {
+                        today: sets[0].len(),
+                        week: sets[1].len(),
+                        d30: sets[2].len(),
+                        d90: sets[3].len(),
+                        all: sets[4].len(),
+                    },
+                )
+            })
+            .collect();
 
-        let mut cur_week_costs = [0.0f64; 5];
-        let mut cur_week_tokens = [0u64; 5];
-        for e in &all_events {
-            if e.date >= cur_week_str {
-                let idx = platform_idx(e.platform);
-                cur_week_costs[idx] += e.cost;
-                cur_week_tokens[idx] += e.input + e.cache_read + e.cache_write + e.output;
-            }
-        }
-
-        let cur_week_map = PlatformCostMap {
-            antigravity: round2(cur_week_costs[0]),
-            codex: round2(cur_week_costs[1]),
-            claude: round2(cur_week_costs[2]),
-            zcode: round2(cur_week_costs[3]),
-            dsh: round2(cur_week_costs[4]),
-        };
-        let cur_week_tok_map = PlatformTokenMap {
-            antigravity: cur_week_tokens[0],
-            codex: cur_week_tokens[1],
-            claude: cur_week_tokens[2],
-            zcode: cur_week_tokens[3],
-            dsh: cur_week_tokens[4],
-        };
-
-        let live = build_live_telemetry(
-            &all_events,
-            &now,
-            &today_str,
-            cur_week_map,
-            cur_week_tok_map,
-        );
+        let live = build_live_telemetry(&all_events, &now, &today_str);
 
         let summary = SummaryData {
             days: span_days,
@@ -449,37 +296,21 @@ impl UsageEngine {
             d90_start: d90_start_str,
             d30_start: d30_start_str,
             week_start: week_start_str,
-            cur_week_start: cur_week_str,
             today_date: today_str,
-            meta: SummaryMeta {
-                ag_skipped_zero: ag.skipped_zero,
-                ag_unpriced: ag.unpriced.clone(),
-                cx_auto_review: cx.auto_review_count,
-                cx_zst_files: cx.zst_count,
-                cx_unpriced: cx.unpriced.clone(),
-                cl_unpriced: cl.unpriced.clone(),
-                zc_unpriced: zc.unpriced.clone(),
-                dsh_unpriced: dsh_res.unpriced.clone(),
-                dsh_zst_files: dsh_res.zst_files,
+            unpriced: PlatformMap {
+                antigravity: ag.unpriced.clone(),
+                codex: cx.unpriced.clone(),
+                claude: cl.unpriced.clone(),
+                zcode: zc.unpriced.clone(),
+                dsh: dsh_res.unpriced.clone(),
             },
             sessions: sessions_map,
             daily: daily_rows,
             models: models_by_range,
         };
 
-        let offset_str = now.format("%z").to_string();
-        let utc_offset = if offset_str.len() == 5 {
-            format!("UTC{}:{}", &offset_str[..3], &offset_str[3..])
-        } else {
-            "UTC+08:00".into()
-        };
-
         let snapshot = DashboardSnapshot {
             generated_at: now.format("%Y-%m-%d %H:%M:%S").to_string(),
-            generated_ts_ms: now.timestamp_millis(),
-            scan_duration_ms: t0.elapsed().as_millis() as u64,
-            utc_offset,
-            changed_platforms,
             pricing: self.pricing.clone(),
             preferences: self.preferences.clone(),
             live,
@@ -496,21 +327,117 @@ impl UsageEngine {
     }
 }
 
+struct ModelAcc<'a> {
+    platform: &'static str,
+    model: &'a str,
+    sessions: HashSet<&'a str>,
+    n: u64,
+    inp: u64,
+    cr: u64,
+    cw: u64,
+    out: u64,
+    cost: f64,
+    tps_out: u64,
+    tps_ms: u64,
+    dec_out: u64,
+    dec_ms: u64,
+    ttft_ms: u64,
+    ttft_n: u64,
+}
+
+fn accumulate_model<'a>(
+    map: &mut HashMap<(&'static str, &'a str), ModelAcc<'a>>,
+    e: &'a UnifiedEvent,
+) {
+    let b = map
+        .entry((e.platform, e.model.as_str()))
+        .or_insert_with(|| ModelAcc {
+            platform: e.platform,
+            model: e.model.as_str(),
+            sessions: HashSet::new(),
+            n: 0,
+            inp: 0,
+            cr: 0,
+            cw: 0,
+            out: 0,
+            cost: 0.0,
+            tps_out: 0,
+            tps_ms: 0,
+            dec_out: 0,
+            dec_ms: 0,
+            ttft_ms: 0,
+            ttft_n: 0,
+        });
+    b.sessions.insert(e.session.as_str());
+    b.n += 1;
+    b.inp += e.input;
+    b.cr += e.cache_read;
+    b.cw += e.cache_write;
+    b.out += e.output;
+    b.cost += e.cost;
+    if let Some(ms) = valid_agg_duration_ms(e.output, e.e2e_ms) {
+        b.tps_out += e.output;
+        b.tps_ms += ms;
+    }
+    if let Some(ms) = valid_agg_duration_ms(e.output, e.decode_ms) {
+        b.dec_out += e.output;
+        b.dec_ms += ms;
+    }
+    if let Some(ms) = valid_ttft_ms(e.ttft_ms) {
+        b.ttft_ms += ms;
+        b.ttft_n += 1;
+    }
+}
+
+fn finalize_model_rows(map: HashMap<(&'static str, &str), ModelAcc<'_>>) -> Vec<SummaryModelRow> {
+    let mut rows: Vec<SummaryModelRow> = map
+        .into_values()
+        .map(|b| SummaryModelRow {
+            platform: b.platform.into(),
+            model: b.model.into(),
+            sessions: b.sessions.len(),
+            n: b.n,
+            r#in: b.inp,
+            cr: b.cr,
+            cw: b.cw,
+            out: b.out,
+            cost: round4(b.cost),
+            tps_out: b.tps_out,
+            tps_ms: b.tps_ms,
+            dec_out: b.dec_out,
+            dec_ms: b.dec_ms,
+            ttft_ms: b.ttft_ms,
+            ttft_n: b.ttft_n,
+        })
+        .collect();
+    rows.sort_by(|a, b| {
+        let ta = a.r#in + a.cr + a.cw + a.out;
+        let tb = b.r#in + b.cr + b.cw + b.out;
+        tb.cmp(&ta)
+            .then_with(|| {
+                b.cost
+                    .partial_cmp(&a.cost)
+                    .unwrap_or(std::cmp::Ordering::Equal)
+            })
+            .then_with(|| a.platform.cmp(&b.platform))
+            .then_with(|| a.model.cmp(&b.model))
+    });
+    rows
+}
+
 fn build_live_telemetry(
-    all_events: &[UnifiedEvent],
+    all_events: &[&UnifiedEvent],
     now: &chrono::DateTime<Local>,
     today_str: &str,
-    cur_week_by: PlatformCostMap,
-    cur_week_tokens_by: PlatformTokenMap,
 ) -> LiveTelemetry {
-    let mut today_by = PlatformCostMap::default();
-    let mut today_tokens_by = PlatformTokenMap::default();
-    let mut today_reqs_by = PlatformTokenMap::default();
+    let mut today_by = PlatformMap::<f64>::default();
+    let mut today_tokens_by = PlatformMap::<u64>::default();
+    let mut today_reqs_by = PlatformMap::<u64>::default();
     let mut today_requests: u64 = 0;
     let mut today_tokens: u64 = 0;
 
     let now_sec = now.timestamp();
-    let cur_slot_sec = now_sec - (now_sec.rem_euclid(1800));
+    let cur_slot_sec = now_sec - now_sec.rem_euclid(1800);
     let start_slot_sec = cur_slot_sec - 47 * 1800;
 
     let mut rolling_24h: Vec<RollingSlot> = (0..48)
@@ -520,21 +447,9 @@ fn build_live_telemetry(
             RollingSlot {
                 label: dt.format("%H:%M").to_string(),
                 full_label: dt.format("%m-%d %H:%M").to_string(),
-                ag_cost: 0.0,
-                cx_cost: 0.0,
-                cl_cost: 0.0,
-                zc_cost: 0.0,
-                dsh_cost: 0.0,
-                ag_n: 0,
-                cx_n: 0,
-                cl_n: 0,
-                zc_n: 0,
-                dsh_n: 0,
-                ag_tok: 0,
-                cx_tok: 0,
-                cl_tok: 0,
-                zc_tok: 0,
-                dsh_tok: 0,
+                cost: PlatformMap::default(),
+                n: PlatformMap::default(),
+                tok: PlatformMap::default(),
             }
         })
         .collect();
@@ -542,38 +457,14 @@ fn build_live_telemetry(
     let mut dated_indices: Vec<(i64, usize)> = Vec::with_capacity(all_events.len());
     let mut today_sessions: HashMap<(&'static str, &str), LiveSessionItem> = HashMap::new();
 
-    for (idx, e) in all_events.iter().enumerate() {
+    for (idx, &e) in all_events.iter().enumerate() {
         let tok = e.input + e.cache_read + e.cache_write + e.output;
         if e.date == today_str {
             today_requests += 1;
             today_tokens += tok;
-            match e.platform {
-                "antigravity" => {
-                    today_by.antigravity += e.cost;
-                    today_tokens_by.antigravity += tok;
-                    today_reqs_by.antigravity += 1;
-                }
-                "codex" => {
-                    today_by.codex += e.cost;
-                    today_tokens_by.codex += tok;
-                    today_reqs_by.codex += 1;
-                }
-                "claude" => {
-                    today_by.claude += e.cost;
-                    today_tokens_by.claude += tok;
-                    today_reqs_by.claude += 1;
-                }
-                "zcode" => {
-                    today_by.zcode += e.cost;
-                    today_tokens_by.zcode += tok;
-                    today_reqs_by.zcode += 1;
-                }
-                _ => {
-                    today_by.dsh += e.cost;
-                    today_tokens_by.dsh += tok;
-                    today_reqs_by.dsh += 1;
-                }
-            }
+            *today_by.get_mut(e.platform) += e.cost;
+            *today_tokens_by.get_mut(e.platform) += tok;
+            *today_reqs_by.get_mut(e.platform) += 1;
 
             let entry = today_sessions
                 .entry((e.platform, e.session.as_str()))
@@ -602,62 +493,37 @@ fn build_live_telemetry(
         if sec >= start_slot_sec && sec < cur_slot_sec + 1800 {
             let slot_i = ((sec - start_slot_sec) / 1800) as usize;
             if let Some(slot) = rolling_24h.get_mut(slot_i) {
-                match e.platform {
-                    "antigravity" => {
-                        slot.ag_cost += e.cost;
-                        slot.ag_n += 1;
-                        slot.ag_tok += tok;
-                    }
-                    "codex" => {
-                        slot.cx_cost += e.cost;
-                        slot.cx_n += 1;
-                        slot.cx_tok += tok;
-                    }
-                    "claude" => {
-                        slot.cl_cost += e.cost;
-                        slot.cl_n += 1;
-                        slot.cl_tok += tok;
-                    }
-                    "zcode" => {
-                        slot.zc_cost += e.cost;
-                        slot.zc_n += 1;
-                        slot.zc_tok += tok;
-                    }
-                    _ => {
-                        slot.dsh_cost += e.cost;
-                        slot.dsh_n += 1;
-                        slot.dsh_tok += tok;
-                    }
-                }
+                *slot.cost.get_mut(e.platform) += e.cost;
+                *slot.n.get_mut(e.platform) += 1;
+                *slot.tok.get_mut(e.platform) += tok;
             }
         }
     }
 
     for slot in &mut rolling_24h {
-        slot.ag_cost = round4(slot.ag_cost);
-        slot.cx_cost = round4(slot.cx_cost);
-        slot.cl_cost = round4(slot.cl_cost);
-        slot.zc_cost = round4(slot.zc_cost);
-        slot.dsh_cost = round4(slot.dsh_cost);
+        round_platform_costs(&mut slot.cost);
     }
 
     dated_indices.sort_by(|a, b| b.0.cmp(&a.0));
     let last_event_ts_ms = dated_indices.first().map(|x| x.0);
-    let last_event_platform = dated_indices
-        .first()
-        .map(|x| all_events[x.1].platform.to_string());
 
     let recent_events: Vec<LiveEventItem> = dated_indices
         .into_iter()
         .take(60)
         .map(|(ms, idx)| {
-            let e = &all_events[idx];
+            let e = all_events[idx];
             let dt = Local.timestamp_millis_opt(ms).single().unwrap_or(*now);
             let time_label = if dt.format("%Y-%m-%d").to_string() == today_str {
                 dt.format("%H:%M:%S").to_string()
             } else {
                 dt.format("%m-%d %H:%M").to_string()
             };
+            let e2e_ms = e
+                .e2e_ms
+                .filter(|&d| (MIN_DURATION_MS..=MAX_DURATION_MS).contains(&d));
+            let tps = calc_live_tps(e.output, e2e_ms);
+            let decode_tps = calc_live_tps(e.output, e.decode_ms);
+            let ttft_ms = valid_ttft_ms(e.ttft_ms);
             LiveEventItem {
                 ts_ms: ms,
                 time_label,
@@ -671,6 +537,10 @@ fn build_live_telemetry(
                 cache_write: e.cache_write,
                 output: e.output,
                 cost: round4(e.cost),
+                e2e_ms,
+                tps,
+                decode_tps,
+                ttft_ms,
             }
         })
         .collect();
@@ -686,24 +556,7 @@ fn build_live_telemetry(
 
     let today_cost =
         today_by.antigravity + today_by.codex + today_by.claude + today_by.zcode + today_by.dsh;
-    today_by.antigravity = round4(today_by.antigravity);
-    today_by.codex = round4(today_by.codex);
-    today_by.claude = round4(today_by.claude);
-    today_by.zcode = round4(today_by.zcode);
-    today_by.dsh = round4(today_by.dsh);
-
-    let cur_week_cost = round2(
-        cur_week_by.antigravity
-            + cur_week_by.codex
-            + cur_week_by.claude
-            + cur_week_by.zcode
-            + cur_week_by.dsh,
-    );
-    let cur_week_tokens = cur_week_tokens_by.antigravity
-        + cur_week_tokens_by.codex
-        + cur_week_tokens_by.claude
-        + cur_week_tokens_by.zcode
-        + cur_week_tokens_by.dsh;
+    round_platform_costs(&mut today_by);
 
     LiveTelemetry {
         today_date: today_str.to_string(),
@@ -713,96 +566,11 @@ fn build_live_telemetry(
         today_by_platform: today_by,
         today_tokens_by_platform: today_tokens_by,
         today_requests_by_platform: today_reqs_by,
-        cur_week_cost,
-        cur_week_tokens,
-        cur_week_by_platform: cur_week_by,
-        cur_week_tokens_by_platform: cur_week_tokens_by,
         last_event_ts_ms,
-        last_event_platform,
         rolling_24h,
         recent_events,
         active_sessions,
     }
-}
-
-fn build_model_rows<'a, I>(events: I) -> Vec<SummaryModelRow>
-where
-    I: Iterator<Item = &'a UnifiedEvent>,
-{
-    struct Acc<'a> {
-        platform: &'static str,
-        model: String,
-        sessions: HashSet<&'a str>,
-        n: u64,
-        inp: u64,
-        cr: u64,
-        cw: u64,
-        out: u64,
-        cost: f64,
-        ci: f64,
-        ccr: f64,
-        ccw: f64,
-        co: f64,
-    }
-    let mut map: HashMap<(&'static str, String), Acc<'a>> = HashMap::new();
-    for e in events {
-        let key = (e.platform, e.model.clone());
-        let b = map.entry(key).or_insert_with(|| Acc {
-            platform: e.platform,
-            model: e.model.clone(),
-            sessions: HashSet::new(),
-            n: 0,
-            inp: 0,
-            cr: 0,
-            cw: 0,
-            out: 0,
-            cost: 0.0,
-            ci: 0.0,
-            ccr: 0.0,
-            ccw: 0.0,
-            co: 0.0,
-        });
-        b.sessions.insert(e.session.as_str());
-        b.n += 1;
-        b.inp += e.input;
-        b.cr += e.cache_read;
-        b.cw += e.cache_write;
-        b.out += e.output;
-        b.cost += e.cost;
-        b.ci += e.ci;
-        b.ccr += e.ccr;
-        b.ccw += e.ccw;
-        b.co += e.co;
-    }
-
-    let mut rows: Vec<SummaryModelRow> = map
-        .into_values()
-        .map(|b| SummaryModelRow {
-            platform: b.platform.into(),
-            model: b.model,
-            sessions: b.sessions.len(),
-            n: b.n,
-            r#in: b.inp,
-            cr: b.cr,
-            cw: b.cw,
-            out: b.out,
-            cost: round4(b.cost),
-            ci: round4(b.ci),
-            ccr: round4(b.ccr),
-            ccw: round4(b.ccw),
-            co: round4(b.co),
-        })
-        .collect();
-    rows.sort_by(|a, b| {
-        let ta = a.r#in + a.cr + a.cw + a.out;
-        let tb = b.r#in + b.cr + b.cw + b.out;
-        tb.cmp(&ta).then_with(|| {
-            b.cost
-                .partial_cmp(&a.cost)
-                .unwrap_or(std::cmp::Ordering::Equal)
-        })
-    });
-    rows
 }
 
 fn platform_idx(p: &str) -> usize {
@@ -815,12 +583,12 @@ fn platform_idx(p: &str) -> usize {
     }
 }
 
-/// 按起始星期（0=周一 .. 6=周日）计算包含 ref_day 的周期起始日
-pub fn latest_cycle_start(ref_day: NaiveDate, start_weekday: u8) -> NaiveDate {
-    let weekday = ref_day.weekday().num_days_from_monday() as i64;
-    let target = (start_weekday.min(6)) as i64;
-    let offset = (weekday - target).rem_euclid(7);
-    ref_day - Duration::days(offset)
+fn round_platform_costs(m: &mut PlatformMap<f64>) {
+    m.antigravity = round4(m.antigravity);
+    m.codex = round4(m.codex);
+    m.claude = round4(m.claude);
+    m.zcode = round4(m.zcode);
+    m.dsh = round4(m.dsh);
 }
 
 fn round_bucket(mut b: PlatformDayBucket) -> PlatformDayBucket {
@@ -830,11 +598,4 @@ fn round_bucket(mut b: PlatformDayBucket) -> PlatformDayBucket {
     b.ccw = round4(b.ccw);
     b.co = round4(b.co);
     b
-}
-
-fn round2(v: f64) -> f64 {
-    (v * 100.0).round() / 100.0
-}
-fn round4(v: f64) -> f64 {
-    (v * 10000.0).round() / 10000.0
 }

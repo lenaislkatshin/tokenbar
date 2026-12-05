@@ -1,12 +1,17 @@
+use super::common::{
+    build_ranked_index, compute_active_minutes, day_offset, fallback_session_title, file_meta_sig,
+    find_first_day, home_dir, open_sqlite_readonly, round1, round2, round4, shorten_home,
+    top_key_stable, valid_agg_duration_ms, valid_ttft_ms,
+};
+use super::UnifiedEvent;
 use crate::models::{AgSessionRow, AgUsageRow, AntigravityDetail};
 use crate::pricing::{CostBreakdown, PricingTable};
 use chrono::{DateTime, Local, NaiveDate, TimeZone, Timelike};
 use rayon::prelude::*;
-use rusqlite::{Connection, OpenFlags};
+use rusqlite::Connection;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::time::{Duration, UNIX_EPOCH};
 
 pub const THINKING_ORDER: [&str; 5] = ["Low", "Medium", "High", "XHigh", "未记录"];
 
@@ -29,6 +34,9 @@ pub struct RawAgGen {
     pub input: u64,
     pub cache_read: u64,
     pub output: u64,
+    pub ttft_ms: Option<u64>,
+    pub decode_ms: Option<u64>,
+    pub e2e_ms: Option<u64>,
 }
 
 #[derive(Debug, Clone)]
@@ -46,33 +54,13 @@ pub struct ParsedAgConv {
     pub sig: AgFileSig,
     pub cid: String,
     pub project: String,
-    pub skipped_zero: u64,
     pub gens: Vec<RawAgGen>,
     pub transcript: Vec<RawAgTranscriptItem>,
 }
 
-#[derive(Debug, Clone)]
-pub struct UnifiedAgEvent {
-    pub session: String,
-    pub project: String,
-    pub session_title: String,
-    pub ts_ms: i64,
-    pub date: String,
-    pub model: String,
-    pub thinking: String,
-    pub input: u64,
-    pub cache_read: u64,
-    pub output: u64,
-    pub cost: f64,
-    pub ci: f64,
-    pub ccr: f64,
-    pub co: f64,
-}
-
 pub struct AgAggregateResult {
-    pub events: Vec<UnifiedAgEvent>,
+    pub events: Vec<UnifiedEvent>,
     pub detail: AntigravityDetail,
-    pub skipped_zero: u64,
     pub unpriced: BTreeMap<String, u64>,
 }
 
@@ -149,6 +137,22 @@ fn parse_proto_fields<'a>(data: &'a [u8]) -> HashMap<u32, ProtoVal<'a>> {
     fields
 }
 
+fn parse_proto_duration_ms(data: &[u8]) -> Option<u64> {
+    let f = parse_proto_fields(data);
+    let secs = match f.get(&1) {
+        Some(ProtoVal::Varint(v)) => *v,
+        _ => 0,
+    };
+    let nanos = match f.get(&2) {
+        Some(ProtoVal::Varint(v)) => *v,
+        _ => 0,
+    };
+    if secs == 0 && nanos == 0 {
+        return None;
+    }
+    Some(secs.saturating_mul(1000).saturating_add(nanos / 1_000_000))
+}
+
 fn split_model_thinking(raw_name: &str) -> (String, String) {
     let raw = raw_name.trim();
     let mut thinking = "未记录".to_string();
@@ -202,22 +206,7 @@ fn hex_encode(bytes: &[u8]) -> String {
     s
 }
 
-fn file_meta_sig(path: &Path) -> (u128, u64) {
-    match fs::metadata(path) {
-        Ok(m) => {
-            let mtime = m
-                .modified()
-                .ok()
-                .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-                .map(|d| d.as_millis())
-                .unwrap_or(0);
-            (mtime, m.len())
-        }
-        Err(_) => (0, 0),
-    }
-}
-
-fn extract_workspace(conn: &Connection, home_str: &str) -> String {
+fn extract_workspace(conn: &Connection, home: &Path) -> String {
     let blob: Option<Vec<u8>> = conn
         .query_row(
             "SELECT data FROM trajectory_metadata_blob LIMIT 1",
@@ -250,11 +239,7 @@ fn extract_workspace(conn: &Connection, home_str: &str) -> String {
         return "独立对话".into();
     }
     let stripped = raw.strip_prefix("file://").unwrap_or(&raw);
-    if !home_str.is_empty() && stripped.starts_with(home_str) {
-        format!("~{}", &stripped[home_str.len()..])
-    } else {
-        stripped.to_string()
-    }
+    shorten_home(Path::new(stripped), home)
 }
 
 fn clean_prompt_text(content: &str) -> String {
@@ -279,40 +264,11 @@ fn parse_single_conv(
     db_path: &Path,
     tx_path: &Path,
     sig: AgFileSig,
-    home_str: &str,
+    home: &Path,
 ) -> Option<ParsedAgConv> {
     let cid = db_path.file_stem()?.to_string_lossy().to_string();
-
-    // 优先标准只读打开并等待最多 500ms 写锁，避免过早降级 immutable 漏读 WAL 最新数据
-    let conn = Connection::open_with_flags(
-        db_path,
-        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
-    )
-    .ok()
-    .and_then(|c| {
-        let _ = c.busy_timeout(Duration::from_millis(500));
-        if c.query_row("SELECT count(*) FROM gen_metadata", [], |r| {
-            r.get::<_, i64>(0)
-        })
-        .is_ok()
-        {
-            Some(c)
-        } else {
-            None
-        }
-    })
-    .or_else(|| {
-        let uri = format!("file:{}?mode=ro&immutable=1", db_path.display());
-        Connection::open_with_flags(
-            uri,
-            OpenFlags::SQLITE_OPEN_READ_ONLY
-                | OpenFlags::SQLITE_OPEN_URI
-                | OpenFlags::SQLITE_OPEN_NO_MUTEX,
-        )
-        .ok()
-    })?;
-
-    let project = extract_workspace(&conn, home_str);
+    let conn = open_sqlite_readonly(db_path, "SELECT count(*) FROM gen_metadata")?;
+    let project = extract_workspace(&conn, home);
 
     let mut times: HashMap<i64, i64> = HashMap::new();
     if let Ok(mut stmt) = conn.prepare("SELECT idx, metadata FROM steps WHERE metadata IS NOT NULL")
@@ -335,8 +291,6 @@ fn parse_single_conv(
     }
 
     let mut gens = Vec::new();
-    let mut skipped_zero: u64 = 0;
-
     if let Ok(mut stmt) = conn.prepare("SELECT data FROM gen_metadata ORDER BY idx") {
         if let Ok(rows) = stmt.query_map([], |row| row.get::<_, Vec<u8>>(0)) {
             for data in rows.flatten() {
@@ -366,7 +320,6 @@ fn parse_single_conv(
                     _ => None,
                 };
                 if mid.is_none() && inp == 0 && cache == 0 && out == 0 {
-                    skipped_zero += 1;
                     continue;
                 }
 
@@ -391,6 +344,22 @@ fn parse_single_conv(
                     .unwrap_or_else(|| "未知模型".into());
                 let (model, thinking) = split_model_thinking(&raw_name);
 
+                // chat 字段 11 为首字延迟（TTFT），字段 12 为流式解码耗时，均为 google.protobuf.Duration
+                let ttft_ms = match chat.get(&11) {
+                    Some(ProtoVal::Bytes(b)) => parse_proto_duration_ms(b),
+                    _ => None,
+                };
+                let decode_ms = match chat.get(&12) {
+                    Some(ProtoVal::Bytes(b)) => parse_proto_duration_ms(b),
+                    _ => None,
+                };
+                let e2e_ms = match (ttft_ms, decode_ms) {
+                    (Some(t), Some(d)) => Some(t.saturating_add(d)),
+                    (None, Some(d)) => Some(d),
+                    (Some(t), None) => Some(t),
+                    (None, None) => None,
+                };
+
                 gens.push(RawAgGen {
                     mid,
                     ts_sec,
@@ -399,6 +368,9 @@ fn parse_single_conv(
                     input: inp,
                     cache_read: cache,
                     output: out,
+                    ttft_ms,
+                    decode_ms,
+                    e2e_ms,
                 });
             }
         }
@@ -426,11 +398,7 @@ fn parse_single_conv(
                     let cleaned = clean_prompt_text(
                         obj.get("content").and_then(|v| v.as_str()).unwrap_or(""),
                     );
-                    if cleaned.is_empty() {
-                        None
-                    } else {
-                        Some(cleaned)
-                    }
+                    (!cleaned.is_empty()).then_some(cleaned)
                 } else {
                     None
                 };
@@ -469,7 +437,6 @@ fn parse_single_conv(
         sig,
         cid,
         project,
-        skipped_zero,
         gens,
         transcript,
     })
@@ -481,12 +448,11 @@ pub fn sync_and_aggregate(
     today: NaiveDate,
     force_reaggregate: bool,
 ) -> Option<AgAggregateResult> {
-    let home = PathBuf::from(std::env::var("HOME").unwrap_or_default());
-    let home_str = home.to_string_lossy().to_string();
+    let home = home_dir().unwrap_or_default();
     let conv_dir = home.join(".gemini/antigravity/conversations");
     let brain_dir = home.join(".gemini/antigravity/brain");
 
-    let mut db_files: Vec<PathBuf> = if conv_dir.exists() {
+    let mut db_files: Vec<PathBuf> = if !home.as_os_str().is_empty() && conv_dir.exists() {
         fs::read_dir(&conv_dir)
             .ok()
             .into_iter()
@@ -526,8 +492,7 @@ pub fn sync_and_aggregate(
             tx_mtime_ms,
             tx_size,
         };
-        let needs_parse = cache.get(db_path).is_none_or(|entry| entry.sig != sig);
-        if needs_parse {
+        if cache.get(db_path).is_none_or(|entry| entry.sig != sig) {
             to_parse.push((db_path.clone(), tx_path, sig));
         }
     }
@@ -540,7 +505,7 @@ pub fn sync_and_aggregate(
         let parsed: Vec<(PathBuf, Option<ParsedAgConv>)> = to_parse
             .into_par_iter()
             .map(|(db_path, tx_path, sig)| {
-                let res = parse_single_conv(&db_path, &tx_path, sig, &home_str);
+                let res = parse_single_conv(&db_path, &tx_path, sig, &home);
                 (db_path, res)
             })
             .collect();
@@ -552,16 +517,29 @@ pub fn sync_and_aggregate(
     }
 
     let mut seen_ids: HashSet<String> = HashSet::new();
-    let mut skipped_zero: u64 = 0;
     let mut unpriced: BTreeMap<String, u64> = BTreeMap::new();
-    let mut unified_events: Vec<UnifiedAgEvent> = Vec::new();
+    let mut unified_events: Vec<UnifiedEvent> = Vec::new();
 
-    // usage_map[(day, hr, proj, model, thinking)] = (n, in, cr, out, cost, ci, ccr, co, cache_saved)
-    #[allow(clippy::type_complexity)]
-    let mut usage_map: HashMap<
-        (String, u32, String, String, String),
-        (u64, u64, u64, u64, f64, f64, f64, f64, f64),
-    > = HashMap::new();
+    #[derive(Default)]
+    struct AgUsageBucket {
+        n: u64,
+        inp: u64,
+        cr: u64,
+        out: u64,
+        cost: f64,
+        ci: f64,
+        ccr: f64,
+        co: f64,
+        cache_saved: f64,
+        tps_out: u64,
+        tps_ms: u64,
+        dec_out: u64,
+        dec_ms: u64,
+        ttft_ms: u64,
+        ttft_n: u64,
+    }
+    let mut usage_map: HashMap<(String, u32, String, String, String), AgUsageBucket> =
+        HashMap::new();
     let mut prompts_map: HashMap<(String, u32, String), u64> = HashMap::new();
     let mut tools_map: HashMap<(String, String, String), u64> = HashMap::new();
     let mut events_map: BTreeMap<String, (u64, u64)> = BTreeMap::new();
@@ -576,7 +554,6 @@ pub fn sync_and_aggregate(
         prompts: u64,
         calls: u64,
         tools: u64,
-        errors: u64,
         inp: u64,
         cr: u64,
         out: u64,
@@ -590,7 +567,6 @@ pub fn sync_and_aggregate(
         let Some(conv) = cache.get(db_path) else {
             continue;
         };
-        skipped_zero += conv.skipped_zero;
         let cid = conv.cid.clone();
         let project = conv.project.clone();
 
@@ -614,7 +590,6 @@ pub fn sync_and_aggregate(
             prompts: 0,
             calls: 0,
             tools: 0,
-            errors: 0,
             inp: 0,
             cr: 0,
             out: 0,
@@ -660,16 +635,28 @@ pub fn sync_and_aggregate(
                     g.model.clone(),
                     g.thinking.clone(),
                 ))
-                .or_insert((0, 0, 0, 0, 0.0, 0.0, 0.0, 0.0, 0.0));
-            b.0 += 1;
-            b.1 += g.input;
-            b.2 += g.cache_read;
-            b.3 += g.output;
-            b.4 += cost;
-            b.5 += cb.c_in;
-            b.6 += cb.c_cr;
-            b.7 += cb.c_out;
-            b.8 += cb.cache_saved;
+                .or_default();
+            b.n += 1;
+            b.inp += g.input;
+            b.cr += g.cache_read;
+            b.out += g.output;
+            b.cost += cost;
+            b.ci += cb.c_in;
+            b.ccr += cb.c_cr;
+            b.co += cb.c_out;
+            b.cache_saved += cb.cache_saved;
+            if let Some(ms) = valid_agg_duration_ms(g.output, g.e2e_ms) {
+                b.tps_out += g.output;
+                b.tps_ms += ms;
+            }
+            if let Some(ms) = valid_agg_duration_ms(g.output, g.decode_ms) {
+                b.dec_out += g.output;
+                b.dec_ms += ms;
+            }
+            if let Some(ms) = valid_ttft_ms(g.ttft_ms) {
+                b.ttft_ms += ms;
+                b.ttft_n += 1;
+            }
 
             sess.calls += 1;
             sess.inp += g.input;
@@ -679,25 +666,27 @@ pub fn sync_and_aggregate(
             *sess.models.entry(g.model.clone()).or_insert(0) += 1;
             *sess.thinkings.entry(g.thinking.clone()).or_insert(0) += 1;
 
-            unified_events.push(UnifiedAgEvent {
+            unified_events.push(UnifiedEvent {
+                platform: "antigravity",
                 session: cid.clone(),
                 project: project.clone(),
-                session_title: if sess.title.is_empty() {
-                    cid.chars().take(12).collect()
-                } else {
-                    sess.title.clone()
-                },
+                session_title: fallback_session_title(&sess.title, &cid),
                 ts_ms: ts_sec * 1000,
                 date: day_str,
                 model: g.model.clone(),
-                thinking: g.thinking.clone(),
+                effort: g.thinking.clone(),
                 input: g.input,
                 cache_read: g.cache_read,
+                cache_write: 0,
                 output: g.output,
                 cost,
                 ci: cb.c_in,
                 ccr: cb.c_cr,
+                ccw: 0.0,
                 co: cb.c_out,
+                e2e_ms: g.e2e_ms,
+                decode_ms: g.decode_ms,
+                ttft_ms: g.ttft_ms,
             });
         }
 
@@ -725,13 +714,7 @@ pub fn sync_and_aggregate(
                         .entry((ds, dt.hour(), project.clone()))
                         .or_insert(0) += 1;
                 }
-                if sess.title.is_empty() {
-                    if let Some(ref txt) = item.prompt_text {
-                        sess.title = txt.clone();
-                    }
-                }
             } else if item.is_error {
-                sess.errors += 1;
                 if let Some(ref ds) = day_str {
                     events_map.entry(ds.clone()).or_insert((0, 0)).0 += 1;
                 }
@@ -752,101 +735,52 @@ pub fn sync_and_aggregate(
         }
     }
 
-    // 活跃时长（间隔 <= 10 分钟计入，全局并发去重）
-    activity.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
-    let mut active_slot: HashMap<(String, u32, String), f64> = HashMap::new();
-    let mut active_sess: HashMap<String, f64> = HashMap::new();
-    let mut last_in_sess: HashMap<String, i64> = HashMap::new();
-
-    for w in activity.windows(2) {
-        let (t0, _, _) = &w[0];
-        let (t1, proj, _) = &w[1];
-        let gap = t1 - t0;
-        if (0..=600).contains(&gap) {
-            if let Some(dt0) = Local.timestamp_opt(*t0, 0).single() {
-                let key = (dt0.format("%Y-%m-%d").to_string(), dt0.hour(), proj.clone());
-                *active_slot.entry(key).or_insert(0.0) += gap as f64 / 60.0;
-            }
-        }
-    }
-    for (ts, _, cid) in &activity {
-        if let Some(prev) = last_in_sess.get(cid) {
-            let gap = ts - prev;
-            if (0..=600).contains(&gap) {
-                *active_sess.entry(cid.clone()).or_insert(0.0) += gap as f64 / 60.0;
-            }
-        }
-        last_in_sess.insert(cid.clone(), *ts);
-    }
-
+    let active_stats = compute_active_minutes(&mut activity);
     let mut valid_sessions: Vec<SessAcc> = sessions
         .into_values()
         .filter(|s| s.start_ts.is_some() && (s.calls > 0 || s.prompts > 0))
         .collect();
     valid_sessions.sort_by_key(|s| s.start_ts.unwrap_or(0));
 
-    let mut first_day = today;
-    for d in usage_map
-        .keys()
-        .map(|k| &k.0)
-        .chain(prompts_map.keys().map(|k| &k.0))
-        .chain(tools_map.keys().map(|k| &k.0))
-    {
-        if let Ok(nd) = NaiveDate::parse_from_str(d, "%Y-%m-%d") {
-            if nd < first_day {
-                first_day = nd;
-            }
-        }
-    }
-    let day_idx = |d: &str| -> i64 {
-        NaiveDate::parse_from_str(d, "%Y-%m-%d")
-            .map(|nd| (nd - first_day).num_days())
-            .unwrap_or(0)
-    };
+    let first_day = find_first_day(
+        today,
+        usage_map
+            .keys()
+            .map(|k| k.0.as_str())
+            .chain(prompts_map.keys().map(|k| k.0.as_str()))
+            .chain(tools_map.keys().map(|k| k.0.as_str())),
+    );
 
-    let mut proj_score: HashMap<String, f64> = HashMap::new();
+    let mut proj_score: HashMap<String, u64> = HashMap::new();
     for ((_, _, proj, _, _), b) in &usage_map {
-        *proj_score.entry(proj.clone()).or_insert(0.0) += b.4;
+        *proj_score.entry(proj.clone()).or_insert(0) += b.inp + b.cr + b.out;
     }
     for s in &valid_sessions {
-        *proj_score.entry(s.project.clone()).or_insert(0.0) += 0.0001;
+        proj_score.entry(s.project.clone()).or_insert(0);
     }
-    let mut projects: Vec<String> = proj_score.keys().cloned().collect();
-    projects.sort_by(|a, b| {
-        proj_score[b]
-            .partial_cmp(&proj_score[a])
-            .unwrap_or(std::cmp::Ordering::Equal)
-            .then_with(|| a.cmp(b))
-    });
-    let proj_i: HashMap<String, usize> = projects
-        .iter()
-        .enumerate()
-        .map(|(i, p)| (p.clone(), i))
-        .collect();
+    for (_, _, proj) in prompts_map
+        .keys()
+        .chain(active_stats.by_slot.keys())
+        .map(|(d, h, p)| (d, h, p))
+    {
+        proj_score.entry(proj.clone()).or_insert(0);
+    }
+    for (_, proj, _) in tools_map.keys() {
+        proj_score.entry(proj.clone()).or_insert(0);
+    }
+    let (projects, proj_i) = build_ranked_index(proj_score);
 
     let mut model_score: HashMap<String, u64> = HashMap::new();
     for ((_, _, _, m, _), b) in &usage_map {
-        *model_score.entry(m.clone()).or_insert(0) += b.1 + b.2 + b.3;
+        *model_score.entry(m.clone()).or_insert(0) += b.inp + b.cr + b.out;
     }
-    let mut models: Vec<String> = model_score.keys().cloned().collect();
-    models.sort_by(|a, b| model_score[b].cmp(&model_score[a]).then_with(|| a.cmp(b)));
-    let model_i: HashMap<String, usize> = models
-        .iter()
-        .enumerate()
-        .map(|(i, m)| (m.clone(), i))
-        .collect();
+    let (models, model_i) = build_ranked_index(model_score);
 
     let mut tool_score: HashMap<String, u64> = HashMap::new();
     for ((_, _, t), cnt) in &tools_map {
         *tool_score.entry(t.clone()).or_insert(0) += *cnt;
     }
-    let mut tools: Vec<String> = tool_score.keys().cloned().collect();
-    tools.sort_by(|a, b| tool_score[b].cmp(&tool_score[a]).then_with(|| a.cmp(b)));
-    let tool_i: HashMap<String, usize> = tools
-        .iter()
-        .enumerate()
-        .map(|(i, t)| (t.clone(), i))
-        .collect();
+    let (tools, tool_i) = build_ranked_index(tool_score);
 
     let sess_i: HashMap<String, usize> = valid_sessions
         .iter()
@@ -865,51 +799,70 @@ pub fn sync_and_aggregate(
         .into_iter()
         .map(|((d, hr, proj, m, th), b)| {
             AgUsageRow(
-                day_idx(&d),
+                day_offset(first_day, &d),
                 hr,
                 proj_i[&proj],
                 model_i[&m],
                 think_idx(&th),
-                b.0,
-                b.1,
-                b.2,
-                b.3,
-                round4(b.4),
-                round4(b.5),
-                round4(b.6),
-                round4(b.7),
-                round4(b.8),
+                b.n,
+                b.inp,
+                b.cr,
+                b.out,
+                round4(b.cost),
+                round4(b.ci),
+                round4(b.ccr),
+                round4(b.co),
+                round4(b.cache_saved),
+                b.tps_out,
+                b.tps_ms,
+                b.dec_out,
+                b.dec_ms,
+                b.ttft_ms,
+                b.ttft_n,
             )
         })
         .collect();
 
     let prompt_rows = prompts_map
         .into_iter()
-        .filter_map(|((d, hr, proj), cnt)| Some((day_idx(&d), hr, *proj_i.get(&proj)?, cnt)))
+        .filter_map(|((d, hr, proj), cnt)| {
+            Some((day_offset(first_day, &d), hr, *proj_i.get(&proj)?, cnt))
+        })
         .collect();
 
-    let active_rows = active_slot
+    let active_rows = active_stats
+        .by_slot
         .into_iter()
         .filter_map(|((d, hr, proj), mins)| {
-            Some((day_idx(&d), hr, *proj_i.get(&proj)?, round2(mins)))
+            Some((
+                day_offset(first_day, &d),
+                hr,
+                *proj_i.get(&proj)?,
+                round2(mins),
+            ))
         })
         .collect();
 
     let tool_rows = tools_map
         .into_iter()
         .filter_map(|((d, proj, t), cnt)| {
-            Some((day_idx(&d), *proj_i.get(&proj)?, *tool_i.get(&t)?, cnt))
+            Some((
+                day_offset(first_day, &d),
+                *proj_i.get(&proj)?,
+                *tool_i.get(&t)?,
+                cnt,
+            ))
         })
         .collect();
 
     let event_rows = events_map
         .into_iter()
-        .map(|(d, (errs, ckpts))| (day_idx(&d), errs, ckpts))
+        .map(|(d, (errs, ckpts))| (day_offset(first_day, &d), errs, ckpts))
         .collect();
 
     let session_day_rows = session_days
         .into_iter()
-        .filter_map(|(d, cid)| Some((day_idx(&d), *sess_i.get(&cid)?)))
+        .filter_map(|(d, cid)| Some((day_offset(first_day, &d), *sess_i.get(&cid)?)))
         .collect();
 
     let session_rows = valid_sessions
@@ -919,40 +872,30 @@ pub fn sync_and_aggregate(
                 .timestamp_opt(s.start_ts.unwrap_or(0), 0)
                 .single()
                 .unwrap_or_else(Local::now);
-            let top_model = s
-                .models
-                .iter()
-                .max_by_key(|(_, c)| *c)
-                .and_then(|(m, _)| model_i.get(m).copied())
+            let top_model = top_key_stable(&s.models)
+                .and_then(|m| model_i.get(m).copied())
                 .map(|i| i as i64)
                 .unwrap_or(-1);
-            let top_think = s
-                .thinkings
-                .iter()
-                .max_by_key(|(_, c)| *c)
-                .map(|(t, _)| think_idx(t))
+            let top_think = top_key_stable(&s.thinkings)
+                .map(think_idx)
                 .unwrap_or(THINKING_ORDER.len() - 1);
-            let title = if s.title.is_empty() {
-                s.id.chars().take(12).collect()
-            } else {
-                s.title
-            };
+            let title = fallback_session_title(&s.title, &s.id);
             AgSessionRow {
-                proj_idx: *proj_i.get(&s.project).unwrap_or(&0),
-                day_idx: day_idx(&dt.format("%Y-%m-%d").to_string()),
+                proj_idx: proj_i[&s.project],
+                day_idx: day_offset(first_day, &dt.format("%Y-%m-%d").to_string()),
                 hour: dt.hour(),
                 minute: dt.minute(),
                 prompts: s.prompts,
-                active_min: round1(*active_sess.get(&s.id).unwrap_or(&0.0)),
+                active_min: round1(*active_stats.by_session.get(&s.id).unwrap_or(&0.0)),
                 calls: s.calls,
                 tools: s.tools,
-                errors: s.errors,
                 r#in: s.inp,
                 cr: s.cr,
                 out: s.out,
                 cost: round4(s.cost),
                 top_model_idx: top_model,
                 top_think_idx: top_think,
+                id: s.id,
                 title,
             }
         })
@@ -962,10 +905,6 @@ pub fn sync_and_aggregate(
         first_day: first_day.format("%Y-%m-%d").to_string(),
         today: today.format("%Y-%m-%d").to_string(),
         day_count: (today - first_day).num_days() + 1,
-        idle_gap_minutes: 10,
-        db_files: db_files.len(),
-        skipped_zero,
-        unpriced: unpriced.clone(),
         projects,
         models,
         thinkings: THINKING_ORDER.iter().map(|s| s.to_string()).collect(),
@@ -988,17 +927,6 @@ pub fn sync_and_aggregate(
     Some(AgAggregateResult {
         events: unified_events,
         detail,
-        skipped_zero,
         unpriced,
     })
-}
-
-fn round1(v: f64) -> f64 {
-    (v * 10.0).round() / 10.0
-}
-fn round2(v: f64) -> f64 {
-    (v * 100.0).round() / 100.0
-}
-fn round4(v: f64) -> f64 {
-    (v * 10000.0).round() / 10000.0
 }

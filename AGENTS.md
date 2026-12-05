@@ -1,0 +1,57 @@
+# TokenBar 仓库开发约定
+
+本项目为 Tauri v2 + Rust 后端与 React 19 + TypeScript + Vite 前端的 macOS 本地 AI 用量监测桌面应用。术语定义见 `GLOSSARY.md`。
+
+## 前后端数据契约
+
+- `src-tauri/src/models.rs` 与 `src/types.ts` 必须严格保持字段名、类型和顺序一致。
+- 五端 `*UsageRow` 为紧凑有序元组（18 至 22 维），序列化为 JSON 数组。增删字段或调整列位时，必须同步更新以下四处：
+  1. 对应采集器（`src-tauri/src/collectors/<platform>.rs`）中的构造代码。
+  2. `src-tauri/src/models.rs` 中的元组定义及具名访问器方法（`total_tokens()`、`tps_sample()`、`reqs()`）。
+  3. `src/types.ts` 中的具名 readonly 元组定义。
+  4. `src/views/<Platform>View.tsx` 中的解构下标。
+- 不向 IPC 快照添加前端未消费的冗余字段；需要展示的新指标随需求同步接入前后端。
+
+## Rust 后端关键不变量
+
+- **五端采集器共享逻辑**：文件签名、家目录路径、SQLite 只读打开、活跃时长（`IDLE_GAP_SECS = 600`）、项目根路径解析、排序索引构建、平票稳定选取（`top_key_stable`）、空标题 12 字符回退、延迟有效性判定与 `round1/2/4` 统一位于 `src-tauri/src/collectors/common.rs`，不要在单个采集器内重新复制。
+- **五端数据口径一致**：
+  - 所有采集器直接输出 `collectors::UnifiedEvent`。
+  - 项目排名统一按总 Token 降序。
+  - `first_day` 必须同时覆盖 `usage`、`prompts` 与 `tools` 事件日期。
+  - 所有出现在会话、提问、活跃时长或工具记录中的项目必须进入 `proj_score`，不得静默回退到索引 `0`。
+  - 所有 `*SessionRow` 必须携带稳定的 `id` 与精确到分的 `minute`。
+  - 读取数据库或日志文件发生瞬态失败时，必须保留原有缓存，不得清空。
+- **文件监听与线程安全**：
+  - `src-tauri/src/watcher.rs` 中短超时防抖等待（`DEBOUNCE_DELAY` / `MAX_DEBOUNCE_WAIT`）与 30 秒低频巡检（`HOUSEKEEPING_INTERVAL`）保持独立计时，不得在短超时分支直接执行目录巡检。
+  - `src-tauri/src/lib.rs` 中菜单栏点击回调不得在主线程同步阻塞持锁或写磁盘；状态加锁统一通过 `lock_engine`，托盘更新与事件广播统一通过 `publish_snapshot`。
+- **单价与偏好**：
+  - 单价和偏好增量存储在 `~/Library/Application Support/com.tokenbar.desktop/`。
+  - `TrayMode` 为强枚举（`Today` / `IconOnly`），偏好加载与保存方法归属 `AppPreferences`。
+  - `RefreshScope` 为显式枚举，禁止向生产代码注入测试专用字符串标识。
+
+## 前端关键不变量
+
+- **平台元数据唯一来源**：平台完整名、侧栏简称、筛选标签、配色变量与堆叠顺序均从 `src/utils/format.ts` 读取，不在视图中硬编码。
+- **五端专项页复用骨架**：`AntigravityView`、`CodexView`、`ClaudeView`、`ZcodeView`、`DshView` 共享 `src/components/AgentDetailShell.tsx` 的筛选状态、头部筛选条、通用排行列表、核心区块与会话明细（含超过 80 条展开和空态提示）。
+- **状态同步边界**：
+  - `SettingsModal` 仅在抽屉打开时同步单价草稿，打开期间不得被后台实时推送的 `data.pricing` 覆盖用户输入。
+  - 5 秒相对时间刷新定时器仅保留在 `LiveView` 内部，不提升到 `App.tsx`。
+  - 系统主题（`theme === "system"`）切换时必须同步更新 React 状态，保证顶栏图标与切换逻辑一致。
+- **通用组件与样式**：
+  - `StackedBarChart` 通过 `seriesNoun` 接收系列名称，不硬编码具体业务词。
+  - `src/styles/tokens.css` 中的 `.seg-soft` 与 `.seg-tabs` 由 `SegmentedControl.tsx` 通过模板字符串 `seg-${variant}` 动态拼接，属于有效样式。
+
+## 验证与提交
+
+改动完成后必须全部通过以下检查，通过后自动执行 `git commit` 提交到本地当前分支（提交信息使用中文 `<type>: <description>` 格式，不自动推送远端）：
+
+```bash
+npm run format:check
+npm run lint
+npm test
+npm run build
+cargo fmt --manifest-path src-tauri/Cargo.toml --check
+cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
+cargo test --manifest-path src-tauri/Cargo.toml -- --nocapture
+```

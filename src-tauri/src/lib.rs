@@ -3,10 +3,10 @@ pub mod models;
 pub mod pricing;
 pub mod watcher;
 
-use collectors::UsageEngine;
+use collectors::{RefreshScope, UsageEngine};
 use models::DashboardSnapshot;
-use pricing::{AppPreferences, PricingTable};
-use std::sync::{Arc, Mutex};
+use pricing::{AppPreferences, PricingTable, TrayMode};
+use std::sync::{Arc, Mutex, MutexGuard};
 use tauri::image::Image;
 use tauri::menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::TrayIconBuilder;
@@ -19,18 +19,34 @@ struct AppState {
     engine: Arc<Mutex<UsageEngine>>,
 }
 
+fn lock_engine(engine: &Mutex<UsageEngine>) -> MutexGuard<'_, UsageEngine> {
+    engine.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+fn publish_snapshot(app: &AppHandle, snap: &DashboardSnapshot) {
+    update_tray(app, snap);
+    let _ = app.emit(EVENT_USAGE_UPDATED, snap);
+}
+
 #[tauri::command]
-async fn get_snapshot(state: State<'_, AppState>) -> Result<DashboardSnapshot, String> {
+async fn get_snapshot(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<DashboardSnapshot, String> {
     let engine = Arc::clone(&state.engine);
-    tauri::async_runtime::spawn_blocking(move || {
-        let mut guard = engine.lock().map_err(|e| e.to_string())?;
+    let (snap, initialized_now) = tauri::async_runtime::spawn_blocking(move || {
+        let mut guard = lock_engine(&engine);
         if let Some(snap) = guard.last_snapshot.clone() {
-            return Ok(snap);
+            return (snap, false);
         }
-        Ok(guard.refresh(vec!["init".into()]))
+        (guard.refresh(RefreshScope::All), true)
     })
     .await
-    .map_err(|e| e.to_string())?
+    .map_err(|e| e.to_string())?;
+    if initialized_now {
+        update_tray(&app, &snap);
+    }
+    Ok(snap)
 }
 
 #[tauri::command]
@@ -40,13 +56,12 @@ async fn refresh_now(
 ) -> Result<DashboardSnapshot, String> {
     let engine = Arc::clone(&state.engine);
     let snap = tauri::async_runtime::spawn_blocking(move || {
-        let mut guard = engine.lock().map_err(|e| e.to_string())?;
-        Ok::<_, String>(guard.refresh(vec!["manual".into()]))
+        let mut guard = lock_engine(&engine);
+        guard.refresh(RefreshScope::All)
     })
     .await
-    .map_err(|e| e.to_string())??;
-    update_tray(&app, &snap);
-    let _ = app.emit(EVENT_USAGE_UPDATED, &snap);
+    .map_err(|e| e.to_string())?;
+    publish_snapshot(&app, &snap);
     Ok(snap)
 }
 
@@ -60,14 +75,13 @@ async fn save_pricing(
     let snap = tauri::async_runtime::spawn_blocking(move || {
         let clean = pricing.sanitized();
         clean.save()?;
-        let mut guard = engine.lock().map_err(|e| e.to_string())?;
+        let mut guard = lock_engine(&engine);
         guard.pricing = clean;
-        Ok::<_, String>(guard.refresh(vec!["pricing".into()]))
+        Ok::<_, String>(guard.refresh(RefreshScope::PricingChanged))
     })
     .await
     .map_err(|e| e.to_string())??;
-    update_tray(&app, &snap);
-    let _ = app.emit(EVENT_USAGE_UPDATED, &snap);
+    publish_snapshot(&app, &snap);
     Ok(snap)
 }
 
@@ -80,15 +94,32 @@ async fn reset_pricing(
     let snap = tauri::async_runtime::spawn_blocking(move || {
         let default_table = PricingTable::default_table();
         default_table.save()?;
-        let mut guard = engine.lock().map_err(|e| e.to_string())?;
+        let mut guard = lock_engine(&engine);
         guard.pricing = default_table;
-        Ok::<_, String>(guard.refresh(vec!["pricing".into()]))
+        Ok::<_, String>(guard.refresh(RefreshScope::PricingChanged))
     })
     .await
     .map_err(|e| e.to_string())??;
-    update_tray(&app, &snap);
-    let _ = app.emit(EVENT_USAGE_UPDATED, &snap);
+    publish_snapshot(&app, &snap);
     Ok(snap)
+}
+
+fn apply_preferences(
+    engine: &Mutex<UsageEngine>,
+    preferences: AppPreferences,
+    refresh_if_missing: bool,
+) -> Result<Option<DashboardSnapshot>, String> {
+    preferences.save()?;
+    let mut guard = lock_engine(engine);
+    guard.preferences = preferences.clone();
+    if let Some(ref mut existing) = guard.last_snapshot {
+        existing.preferences = preferences;
+        Ok(Some(existing.clone()))
+    } else if refresh_if_missing {
+        Ok(Some(guard.refresh(RefreshScope::All)))
+    } else {
+        Ok(None)
+    }
 }
 
 #[tauri::command]
@@ -99,26 +130,11 @@ async fn save_preferences(
 ) -> Result<DashboardSnapshot, String> {
     let engine = Arc::clone(&state.engine);
     let snap = tauri::async_runtime::spawn_blocking(move || {
-        let mut clean = preferences;
-        clean.cycle_start_weekday = clean.cycle_start_weekday.min(6);
-        PricingTable::save_prefs(&clean)?;
-        let mut guard = engine.lock().map_err(|e| e.to_string())?;
-        let cycle_changed = guard.preferences.cycle_start_weekday != clean.cycle_start_weekday;
-        guard.preferences = clean;
-        if cycle_changed || guard.last_snapshot.is_none() {
-            Ok::<_, String>(guard.refresh(vec!["prefs".into()]))
-        } else {
-            let prefs = guard.preferences.clone();
-            let mut existing = guard.last_snapshot.clone().expect("checked is_some");
-            existing.preferences = prefs;
-            guard.last_snapshot = Some(existing.clone());
-            Ok::<_, String>(existing)
-        }
+        apply_preferences(&engine, preferences, true)?.ok_or_else(|| "快照初始化失败".to_string())
     })
     .await
     .map_err(|e| e.to_string())??;
-    update_tray(&app, &snap);
-    let _ = app.emit(EVENT_USAGE_UPDATED, &snap);
+    publish_snapshot(&app, &snap);
     Ok(snap)
 }
 
@@ -166,6 +182,7 @@ fn show_main_window(app: &AppHandle) {
 fn build_tray_menu(
     app: &AppHandle,
     snap: Option<&DashboardSnapshot>,
+    mode_override: Option<TrayMode>,
 ) -> tauri::Result<Menu<tauri::Wry>> {
     let open_item = MenuItem::with_id(app, "open", "打开主面板", true, Some("CmdOrCtrl+O"))?;
     let sep1 = PredefinedMenuItem::separator(app)?;
@@ -174,9 +191,9 @@ fn build_tray_menu(
     menu.append(&open_item)?;
     menu.append(&sep1)?;
 
-    let tray_mode = snap
-        .map(|s| s.preferences.tray_mode.as_str())
-        .unwrap_or("today");
+    let tray_mode = mode_override
+        .or_else(|| snap.map(|s| s.preferences.tray_mode))
+        .unwrap_or_default();
 
     if let Some(s) = snap {
         let today_line = MenuItem::with_id(
@@ -191,79 +208,50 @@ fn build_tray_menu(
             false,
             None::<&str>,
         )?;
-        let ag_line = MenuItem::with_id(
-            app,
-            "stat_ag",
-            format!(
-                "  Antigravity：{} · {}",
-                format_tok(s.live.today_tokens_by_platform.antigravity),
-                format_usd(s.live.today_by_platform.antigravity)
-            ),
-            false,
-            None::<&str>,
-        )?;
-        let cx_line = MenuItem::with_id(
-            app,
-            "stat_cx",
-            format!(
-                "  Codex：{} · {}",
-                format_tok(s.live.today_tokens_by_platform.codex),
-                format_usd(s.live.today_by_platform.codex)
-            ),
-            false,
-            None::<&str>,
-        )?;
-        let cl_line = MenuItem::with_id(
-            app,
-            "stat_cl",
-            format!(
-                "  Claude Code：{} · {}",
-                format_tok(s.live.today_tokens_by_platform.claude),
-                format_usd(s.live.today_by_platform.claude)
-            ),
-            false,
-            None::<&str>,
-        )?;
-        let zc_line = MenuItem::with_id(
-            app,
-            "stat_zc",
-            format!(
-                "  Zcode：{} · {}",
-                format_tok(s.live.today_tokens_by_platform.zcode),
-                format_usd(s.live.today_by_platform.zcode)
-            ),
-            false,
-            None::<&str>,
-        )?;
-        let dsh_line = MenuItem::with_id(
-            app,
-            "stat_dsh",
-            format!(
-                "  DeepSeek Harness：{} · {}",
-                format_tok(s.live.today_tokens_by_platform.dsh),
-                format_usd(s.live.today_by_platform.dsh)
-            ),
-            false,
-            None::<&str>,
-        )?;
-        let week_line = MenuItem::with_id(
-            app,
-            "stat_week",
-            format!(
-                "本周期累计：{} Token · {}",
-                format_tok(s.live.cur_week_tokens),
-                format_usd(s.live.cur_week_cost)
-            ),
-            false,
-            None::<&str>,
-        )?;
         menu.append(&today_line)?;
-        menu.append(&ag_line)?;
-        menu.append(&cx_line)?;
-        menu.append(&cl_line)?;
-        menu.append(&zc_line)?;
-        menu.append(&dsh_line)?;
-        menu.append(&week_line)?;
+
+        let rows = [
+            (
+                "stat_ag",
+                "Antigravity",
+                s.live.today_tokens_by_platform.antigravity,
+                s.live.today_by_platform.antigravity,
+            ),
+            (
+                "stat_cx",
+                "Codex",
+                s.live.today_tokens_by_platform.codex,
+                s.live.today_by_platform.codex,
+            ),
+            (
+                "stat_cl",
+                "Claude Code",
+                s.live.today_tokens_by_platform.claude,
+                s.live.today_by_platform.claude,
+            ),
+            (
+                "stat_zc",
+                "Zcode",
+                s.live.today_tokens_by_platform.zcode,
+                s.live.today_by_platform.zcode,
+            ),
+            (
+                "stat_dsh",
+                "DeepSeek Harness",
+                s.live.today_tokens_by_platform.dsh,
+                s.live.today_by_platform.dsh,
+            ),
+        ];
+        for (id, name, tok, cost) in rows {
+            let line = MenuItem::with_id(
+                app,
+                id,
+                format!("  {}：{} · {}", name, format_tok(tok), format_usd(cost)),
+                false,
+                None::<&str>,
+            )?;
+            menu.append(&line)?;
+        }
     } else {
         let loading = MenuItem::with_id(
             app,
@@ -281,15 +269,7 @@ fn build_tray_menu(
         "tray_mode_today",
         "顶栏显示今日 Token",
         true,
-        tray_mode == "today",
-        None::<&str>,
-    )?;
-    let mode_week = CheckMenuItem::with_id(
-        app,
-        "tray_mode_cur_week",
-        "顶栏显示本周期 Token",
-        true,
-        tray_mode == "cur_week",
+        tray_mode == TrayMode::Today,
         None::<&str>,
     )?;
     let mode_icon = CheckMenuItem::with_id(
@@ -297,7 +277,7 @@ fn build_tray_menu(
         "tray_mode_icon_only",
         "顶栏仅显示图标",
         true,
-        tray_mode == "icon_only",
+        tray_mode == TrayMode::IconOnly,
         None::<&str>,
     )?;
 
@@ -307,7 +287,6 @@ fn build_tray_menu(
 
     menu.append(&sep2)?;
     menu.append(&mode_today)?;
-    menu.append(&mode_week)?;
     menu.append(&mode_icon)?;
     menu.append(&sep3)?;
     menu.append(&refresh_item)?;
@@ -319,21 +298,32 @@ fn update_tray(app: &AppHandle, snap: &DashboardSnapshot) {
     let Some(tray) = app.tray_by_id(TRAY_ID) else {
         return;
     };
-    let title = match snap.preferences.tray_mode.as_str() {
-        "icon_only" => String::new(),
-        "cur_week" => format!(" {}", format_tok(snap.live.cur_week_tokens)),
-        _ => format!(" {}", format_tok(snap.live.today_tokens)),
+    let title = match snap.preferences.tray_mode {
+        TrayMode::IconOnly => String::new(),
+        TrayMode::Today => format!(" {}", format_tok(snap.live.today_tokens)),
     };
     let _ = tray.set_title(Some(title));
     let tooltip = format!(
-        "TokenBar · 今日 {} ({}) / 本周期 {} ({})",
+        "TokenBar · 今日 {} ({})",
         format_tok(snap.live.today_tokens),
-        format_usd(snap.live.today_cost),
-        format_tok(snap.live.cur_week_tokens),
-        format_usd(snap.live.cur_week_cost)
+        format_usd(snap.live.today_cost)
     );
     let _ = tray.set_tooltip(Some(tooltip));
-    if let Ok(menu) = build_tray_menu(app, Some(snap)) {
+    if let Ok(menu) = build_tray_menu(app, Some(snap), None) {
+        let _ = tray.set_menu(Some(menu));
+    }
+}
+
+fn update_tray_loading_mode(app: &AppHandle, mode: TrayMode) {
+    let Some(tray) = app.tray_by_id(TRAY_ID) else {
+        return;
+    };
+    let title = match mode {
+        TrayMode::IconOnly => String::new(),
+        TrayMode::Today => " ...".to_string(),
+    };
+    let _ = tray.set_title(Some(title));
+    if let Ok(menu) = build_tray_menu(app, None, Some(mode)) {
         let _ = tray.set_menu(Some(menu));
     }
 }
@@ -359,15 +349,20 @@ pub fn run() {
         ])
         .setup(move |app| {
             let handle = app.handle().clone();
+            let initial_mode = lock_engine(&engine).preferences.tray_mode;
 
             // 构建 macOS 原生菜单栏常驻图标（使用 template 图标自动适配深浅顶栏）
             let tray_icon = Image::from_bytes(include_bytes!("../icons/tray-template.png"))?;
-            let init_menu = build_tray_menu(&handle, None)?;
+            let init_menu = build_tray_menu(&handle, None, Some(initial_mode))?;
+            let init_title = match initial_mode {
+                TrayMode::IconOnly => "",
+                TrayMode::Today => " ...",
+            };
             let engine_for_menu = Arc::clone(&engine);
 
             let _tray = TrayIconBuilder::with_id(TRAY_ID)
                 .icon_templated(tray_icon)
-                .title(" ...")
+                .title(init_title)
                 .tooltip("TokenBar · 实时监听中")
                 .menu(&init_menu)
                 .show_menu_on_left_click(true)
@@ -379,32 +374,28 @@ pub fn run() {
                             let eng = Arc::clone(&engine_for_menu);
                             let h = app_handle.clone();
                             std::thread::spawn(move || {
-                                let snap = {
-                                    let mut guard = eng.lock().unwrap();
-                                    guard.refresh(vec!["manual".into()])
-                                };
-                                update_tray(&h, &snap);
-                                let _ = h.emit(EVENT_USAGE_UPDATED, &snap);
+                                let snap = lock_engine(&eng).refresh(RefreshScope::All);
+                                publish_snapshot(&h, &snap);
                             });
                         }
-                        "tray_mode_today" | "tray_mode_cur_week" | "tray_mode_icon_only" => {
-                            let mode = id.trim_start_matches("tray_mode_").to_string();
-                            let snap_opt = {
-                                let mut guard = engine_for_menu.lock().unwrap();
-                                guard.preferences.tray_mode = mode;
-                                let prefs = guard.preferences.clone();
-                                let _ = PricingTable::save_prefs(&prefs);
-                                if let Some(ref mut s) = guard.last_snapshot {
-                                    s.preferences = prefs;
-                                    Some(s.clone())
-                                } else {
-                                    None
-                                }
+                        "tray_mode_today" | "tray_mode_icon_only" => {
+                            let mode = if id == "tray_mode_icon_only" {
+                                TrayMode::IconOnly
+                            } else {
+                                TrayMode::Today
                             };
-                            if let Some(snap) = snap_opt {
-                                update_tray(app_handle, &snap);
-                                let _ = app_handle.emit(EVENT_USAGE_UPDATED, &snap);
-                            }
+                            let eng = Arc::clone(&engine_for_menu);
+                            let h = app_handle.clone();
+                            std::thread::spawn(move || {
+                                let prefs = AppPreferences { tray_mode: mode };
+                                if let Ok(snap_opt) = apply_preferences(&eng, prefs, false) {
+                                    if let Some(snap) = snap_opt {
+                                        publish_snapshot(&h, &snap);
+                                    } else {
+                                        update_tray_loading_mode(&h, mode);
+                                    }
+                                }
+                            });
                         }
                         "quit" => {
                             app_handle.exit(0);
@@ -414,26 +405,24 @@ pub fn run() {
                 })
                 .build(app)?;
 
-            // 后台线程执行首次冷扫描并启动 FSEvents 实时监听
+            // 后台线程执行首次冷扫描（若前端已触发则直接复用）并启动 FSEvents 实时监听
             let engine_boot = Arc::clone(&engine);
             let handle_boot = handle.clone();
             std::thread::spawn(move || {
                 let snap = {
-                    let mut guard = engine_boot.lock().unwrap();
-                    guard.refresh(vec!["init".into()])
+                    let mut guard = lock_engine(&engine_boot);
+                    match guard.last_snapshot.clone() {
+                        Some(existing) => existing,
+                        None => guard.refresh(RefreshScope::All),
+                    }
                 };
-                update_tray(&handle_boot, &snap);
-                let _ = handle_boot.emit(EVENT_USAGE_UPDATED, &snap);
+                publish_snapshot(&handle_boot, &snap);
 
                 let engine_watch = Arc::clone(&engine_boot);
                 let handle_watch = handle_boot.clone();
-                watcher::start_watcher(move |platforms| {
-                    let snap = {
-                        let mut guard = engine_watch.lock().unwrap();
-                        guard.refresh(platforms)
-                    };
-                    update_tray(&handle_watch, &snap);
-                    let _ = handle_watch.emit(EVENT_USAGE_UPDATED, &snap);
+                watcher::start_watcher(move |scope| {
+                    let snap = lock_engine(&engine_watch).refresh(scope);
+                    publish_snapshot(&handle_watch, &snap);
                 });
             });
 
@@ -467,10 +456,17 @@ pub fn run() {
 
 #[cfg(test)]
 mod tests {
-    use super::collectors::{latest_cycle_start, UsageEngine};
+    use super::collectors::codex::parse_codex_text;
+    use super::collectors::common::{
+        build_ranked_index, compute_active_minutes, shorten_home, top_key_stable, FileSig,
+    };
+    use super::collectors::{RefreshScope, UsageEngine};
     use super::format_usd;
-    use super::pricing::{is_deepseek_off_peak, PricingTable};
-    use chrono::{NaiveDate, TimeZone, Utc};
+    use super::pricing::{is_deepseek_off_peak, AppPreferences, PricingTable, TrayMode};
+    use chrono::{TimeZone, Utc};
+    use std::collections::HashMap;
+    use std::path::Path;
+    use std::time::Instant;
 
     #[test]
     fn verify_format_usd_rounding() {
@@ -482,7 +478,71 @@ mod tests {
     }
 
     #[test]
-    fn verify_pricing_and_deepseek_off_peak() {
+    fn verify_common_helpers_and_edge_cases() {
+        // shorten_home 不应误匹配同前缀平级目录
+        let home = Path::new("/Users/alice");
+        assert_eq!(shorten_home(Path::new("/Users/alice"), home), "~");
+        assert_eq!(shorten_home(Path::new("/Users/alice/proj"), home), "~/proj");
+        assert_eq!(
+            shorten_home(Path::new("/Users/alice2/proj"), home),
+            "/Users/alice2/proj"
+        );
+
+        // top_key_stable 平票时按字典序稳定选出
+        let mut counts = HashMap::new();
+        counts.insert("model-b".into(), 5);
+        counts.insert("model-a".into(), 5);
+        assert_eq!(top_key_stable(&counts), Some("model-a"));
+
+        // build_ranked_index 降序 + 字典序稳定
+        let mut scores = HashMap::new();
+        scores.insert("b".into(), 100);
+        scores.insert("a".into(), 100);
+        scores.insert("c".into(), 200);
+        let (list, idx) = build_ranked_index(scores);
+        assert_eq!(list, vec!["c", "a", "b"]);
+        assert_eq!(idx["a"], 1);
+
+        // compute_active_minutes 过滤 >600s 间隔
+        let mut activity = vec![
+            (1_700_000_000, "~/p".into(), "s1".into()),
+            (1_700_000_120, "~/p".into(), "s1".into()),
+            (1_700_002_000, "~/p".into(), "s1".into()),
+        ];
+        let stats = compute_active_minutes(&mut activity);
+        assert!((stats.by_session["s1"] - 2.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn verify_codex_project_backfill_without_model() {
+        let log = concat!(
+            r#"{"timestamp":"2026-12-03T10:00:00Z","type":"token_usage_record","payload":{"usage":{"input_tokens":100,"output_tokens":50}}}"#,
+            "\n",
+            r#"{"timestamp":"2026-12-03T10:00:01Z","type":"session_meta","payload":{"cwd":"/Users/alice/work/app"}}"#,
+            "\n"
+        );
+        let parsed = parse_codex_text(
+            log,
+            "sid-test".into(),
+            FileSig {
+                mtime_ms: 1,
+                size: 10,
+            },
+            Path::new("/Users/alice"),
+        );
+        assert_eq!(parsed.token_events.len(), 1);
+        assert_eq!(parsed.token_events[0].model, "unknown");
+        assert_eq!(parsed.token_events[0].project, "~/work/app");
+    }
+
+    #[test]
+    fn verify_pricing_preferences_and_deepseek_off_peak() {
+        let p_icon: AppPreferences = serde_json::from_str(r#"{"tray_mode":"icon_only"}"#).unwrap();
+        assert_eq!(p_icon.tray_mode, TrayMode::IconOnly);
+        let p_fallback: AppPreferences =
+            serde_json::from_str(r#"{"tray_mode":"unknown_legacy"}"#).unwrap();
+        assert_eq!(p_fallback.tray_mode, TrayMode::Today);
+
         let tbl = PricingTable::default_table();
         let carbon = tbl
             .antigravity_cost("Gemini 4 Carbon", 1_000_000, 1_000_000, 1_000_000)
@@ -491,6 +551,12 @@ mod tests {
         assert!((carbon.c_cr - 0.20).abs() < 1e-9);
         assert!((carbon.c_out - 20.0).abs() < 1e-9);
         assert!((carbon.cache_saved - 3.80).abs() < 1e-9);
+
+        // Antigravity 复用 Claude 单价表无需堆分配
+        let ag_claude = tbl
+            .antigravity_cost("Claude Opus 5.5", 1_000_000, 0, 0)
+            .unwrap();
+        assert!((ag_claude.c_in - 4.0).abs() < 1e-9);
 
         let gpt56 = tbl
             .openai_cost("gpt-5.6-sol", 100_000, 50_000, 0, 10_000)
@@ -535,23 +601,12 @@ mod tests {
     }
 
     #[test]
-    fn verify_cycle_start_weekday() {
-        let thu = NaiveDate::from_ymd_opt(2026, 12, 3).unwrap();
-        assert_eq!(
-            latest_cycle_start(thu, 0),
-            NaiveDate::from_ymd_opt(2026, 11, 30).unwrap()
-        );
-        assert_eq!(
-            latest_cycle_start(thu, 2),
-            NaiveDate::from_ymd_opt(2026, 12, 2).unwrap()
-        );
-        assert_eq!(latest_cycle_start(thu, 3), thu);
-    }
-
-    #[test]
     fn verify_local_scan_consistency_and_speed() {
         let mut engine = UsageEngine::new();
-        let snap1 = engine.refresh(vec!["test_cold".into()]);
+        let t_cold = Instant::now();
+        let snap1 = engine.refresh(RefreshScope::All);
+        let cold_ms = t_cold.elapsed().as_millis();
+
         let ag_tot: f64 = snap1.summary.daily.iter().map(|r| r.antigravity.cost).sum();
         let cx_tot: f64 = snap1.summary.daily.iter().map(|r| r.codex.cost).sum();
         let cl_tot: f64 = snap1.summary.daily.iter().map(|r| r.claude.cost).sum();
@@ -567,10 +622,7 @@ mod tests {
                 .summary
                 .daily
                 .iter()
-                .map(|r| {
-                    let b = pick(r);
-                    b.r#in + b.cr + b.cw + b.out
-                })
+                .map(|r| pick(r).total_tokens())
                 .sum()
         };
         let ag_tok_d = daily_tok(|r| &r.antigravity);
@@ -583,27 +635,12 @@ mod tests {
             .antigravity
             .usage
             .iter()
-            .map(|u| u.6 + u.7 + u.8)
+            .map(|u| u.total_tokens())
             .sum();
-        let cx_tok_u: u64 = snap1
-            .codex
-            .usage
-            .iter()
-            .map(|u| u.6 + u.7 + u.8 + u.9)
-            .sum();
-        let cl_tok_u: u64 = snap1
-            .claude
-            .usage
-            .iter()
-            .map(|u| u.5 + u.6 + u.7 + u.8 + u.9)
-            .sum();
-        let zc_tok_u: u64 = snap1
-            .zcode
-            .usage
-            .iter()
-            .map(|u| u.6 + u.7 + u.8 + u.9)
-            .sum();
-        let dsh_tok_u: u64 = snap1.dsh.usage.iter().map(|u| u.6 + u.7 + u.8 + u.9).sum();
+        let cx_tok_u: u64 = snap1.codex.usage.iter().map(|u| u.total_tokens()).sum();
+        let cl_tok_u: u64 = snap1.claude.usage.iter().map(|u| u.total_tokens()).sum();
+        let zc_tok_u: u64 = snap1.zcode.usage.iter().map(|u| u.total_tokens()).sum();
+        let dsh_tok_u: u64 = snap1.dsh.usage.iter().map(|u| u.total_tokens()).sum();
 
         assert_eq!(ag_tok_d, ag_tok_u, "AG daily vs detail tokens mismatch");
         assert_eq!(cx_tok_d, cx_tok_u, "CX daily vs detail tokens mismatch");
@@ -621,36 +658,70 @@ mod tests {
             "summary models[all] vs daily tokens mismatch"
         );
 
+        // 校验五端速度分子分母在专项 usage 与总览 models[all] 之间严格一致
+        let sum_model_tps = |plat: &str| -> (u64, u64) {
+            snap1.summary.models["all"]
+                .iter()
+                .filter(|m| m.platform == plat)
+                .fold((0, 0), |acc, m| (acc.0 + m.tps_out, acc.1 + m.tps_ms))
+        };
+        assert_eq!(
+            sum_model_tps("antigravity"),
+            snap1.antigravity.usage.iter().fold((0, 0), |a, u| {
+                let s = u.tps_sample();
+                (a.0 + s.0, a.1 + s.1)
+            }),
+            "AG tps mismatch"
+        );
+        assert_eq!(
+            sum_model_tps("codex"),
+            snap1.codex.usage.iter().fold((0, 0), |a, u| {
+                let s = u.tps_sample();
+                (a.0 + s.0, a.1 + s.1)
+            }),
+            "CX tps mismatch"
+        );
+        assert_eq!(
+            sum_model_tps("claude"),
+            snap1.claude.usage.iter().fold((0, 0), |a, u| {
+                let s = u.tps_sample();
+                (a.0 + s.0, a.1 + s.1)
+            }),
+            "CL tps mismatch"
+        );
+        assert_eq!(
+            sum_model_tps("zcode"),
+            snap1.zcode.usage.iter().fold((0, 0), |a, u| {
+                let s = u.tps_sample();
+                (a.0 + s.0, a.1 + s.1)
+            }),
+            "ZC tps mismatch"
+        );
+        assert_eq!(
+            sum_model_tps("dsh"),
+            snap1.dsh.usage.iter().fold((0, 0), |a, u| {
+                let s = u.tps_sample();
+                (a.0 + s.0, a.1 + s.1)
+            }),
+            "DSH tps mismatch"
+        );
+
+        let t_warm = Instant::now();
+        let _snap2 = engine.refresh(RefreshScope::All);
         println!(
-            "[COLD {}ms] range={}..{} | AG=${:.2} | CX=${:.2} | CL=${:.2} | ZC=${:.2} ({} reqs) | DSH=${:.2} ({} reqs) | TOTAL=${:.2}",
-            snap1.scan_duration_ms,
+            "[COLD {}ms | WARM {}ms] range={}..{} | AG=${:.2} | CX=${:.2} | CL=${:.2} | ZC=${:.2} ({} reqs) | DSH=${:.2} ({} reqs) | TOTAL=${:.2}",
+            cold_ms,
+            t_warm.elapsed().as_millis(),
             snap1.summary.range_start,
             snap1.summary.range_end,
             ag_tot,
             cx_tot,
             cl_tot,
             zc_tot,
-            snap1.zcode.usage.iter().map(|u| u.5).sum::<u64>(),
+            snap1.zcode.usage.iter().map(|u| u.reqs()).sum::<u64>(),
             dsh_tot,
-            snap1.dsh.usage.iter().map(|u| u.5).sum::<u64>(),
+            snap1.dsh.usage.iter().map(|u| u.reqs()).sum::<u64>(),
             ag_tot + cx_tot + cl_tot + zc_tot + dsh_tot
-        );
-        println!(
-            "TOKENS: AG={} CX={} CL={} ZC={} DSH={}",
-            ag_tok_d, cx_tok_d, cl_tok_d, zc_tok_d, dsh_tok_d
-        );
-        println!(
-            "UNPRICED: ag={:?} cx={:?} cl={:?} zc={:?} dsh={:?}",
-            snap1.summary.meta.ag_unpriced,
-            snap1.summary.meta.cx_unpriced,
-            snap1.summary.meta.cl_unpriced,
-            snap1.summary.meta.zc_unpriced,
-            snap1.summary.meta.dsh_unpriced
-        );
-        let snap2 = engine.refresh(vec!["test_warm".into()]);
-        println!(
-            "[WARM {}ms] incremental re-aggregate",
-            snap2.scan_duration_ms
         );
         assert!(snap1.summary.days >= 1);
     }
