@@ -29,7 +29,7 @@ export interface PricingTable {
   deepseek: Record<string, StandardRate>;
 }
 
-export type TrayMode = "today" | "icon_only";
+export type TrayMode = "today" | "today_cost" | "icon_only";
 
 export interface AppPreferences {
   tray_mode: TrayMode;

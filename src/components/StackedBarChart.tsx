@@ -323,7 +323,7 @@ export function StackedBarChart({
   const viewW = viewWidth;
   const viewH = height;
   const padL = 48;
-  const padR = 8;
+  const padR = 0;
   const padT = 10;
   const padB = 26;
   const plotW = viewW - padL - padR;
@@ -638,9 +638,13 @@ export function StackedBarChart({
                     strokeWidth="1"
                   />
                   <text
-                    x={Math.min(viewW - padR - 18, Math.max(padL + 18, cx))}
+                    x={
+                      isLast && cx + 16 > viewW
+                        ? viewW
+                        : Math.min(viewW - 18, Math.max(padL + 18, cx))
+                    }
                     y={padT + plotH + 16}
-                    textAnchor="middle"
+                    textAnchor={isLast && cx + 16 > viewW ? "end" : "middle"}
                     fill={isHover ? "var(--ink)" : "var(--muted)"}
                     style={{
                       fontSize: 10.5,

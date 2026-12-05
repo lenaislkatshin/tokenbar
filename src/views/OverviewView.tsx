@@ -303,7 +303,7 @@ export function OverviewView({
                 <button
                   type="button"
                   className="plat-strip-btn"
-                  style={{ width: "100%", padding: "5px 6px", opacity: selected ? 1 : 0.32 }}
+                  style={{ opacity: selected ? 1 : 0.32 }}
                   onClick={() => onNavigate(pid)}
                   title={`${pm.name} · ${fmtTok(tok)} (${fmtPct(share)}) · ${fmtUSD(b.cost)} · ${fmtInt(b.n)} 次请求 · ${fmtInt(sessCnt)} 会话`}
                 >
@@ -415,7 +415,7 @@ export function OverviewView({
             ]}
           />
 
-          <div className="pane">
+          <div className="pane pane-col">
             <div className="band-head">
               <h2 className="band-title">主力模型</h2>
               <div className="inline-row">
@@ -436,7 +436,7 @@ export function OverviewView({
             {topModels.length === 0 ? (
               <div className="empty-note">暂无记录</div>
             ) : (
-              <div className="rank-list" style={{ gap: 11 }}>
+              <div className="rank-list" style={{ gap: 12 }}>
                 {topModels.map((m) => {
                   const pm = PLATFORM_META[m.platform];
                   const mColor = topModelColorMap.get(`${m.platform}-${m.model}`) || pm.cssVar;

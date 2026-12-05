@@ -105,6 +105,7 @@ pub struct PricingTable {
 pub enum TrayMode {
     #[default]
     Today,
+    TodayCost,
     IconOnly,
 }
 
@@ -114,10 +115,10 @@ impl<'de> Deserialize<'de> for TrayMode {
         D: Deserializer<'de>,
     {
         let raw = String::deserialize(deserializer)?;
-        Ok(if raw == "icon_only" {
-            Self::IconOnly
-        } else {
-            Self::Today
+        Ok(match raw.as_str() {
+            "icon_only" => Self::IconOnly,
+            "today_cost" => Self::TodayCost,
+            _ => Self::Today,
         })
     }
 }

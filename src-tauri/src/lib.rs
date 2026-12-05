@@ -272,6 +272,14 @@ fn build_tray_menu(
         tray_mode == TrayMode::Today,
         None::<&str>,
     )?;
+    let mode_today_cost = CheckMenuItem::with_id(
+        app,
+        "tray_mode_today_cost",
+        "顶栏显示今日 Token 与费用",
+        true,
+        tray_mode == TrayMode::TodayCost,
+        None::<&str>,
+    )?;
     let mode_icon = CheckMenuItem::with_id(
         app,
         "tray_mode_icon_only",
@@ -287,6 +295,7 @@ fn build_tray_menu(
 
     menu.append(&sep2)?;
     menu.append(&mode_today)?;
+    menu.append(&mode_today_cost)?;
     menu.append(&mode_icon)?;
     menu.append(&sep3)?;
     menu.append(&refresh_item)?;
@@ -301,6 +310,11 @@ fn update_tray(app: &AppHandle, snap: &DashboardSnapshot) {
     let title = match snap.preferences.tray_mode {
         TrayMode::IconOnly => String::new(),
         TrayMode::Today => format!(" {}", format_tok(snap.live.today_tokens)),
+        TrayMode::TodayCost => format!(
+            " {} · {}",
+            format_tok(snap.live.today_tokens),
+            format_usd(snap.live.today_cost)
+        ),
     };
     let _ = tray.set_title(Some(title));
     let tooltip = format!(
@@ -320,7 +334,7 @@ fn update_tray_loading_mode(app: &AppHandle, mode: TrayMode) {
     };
     let title = match mode {
         TrayMode::IconOnly => String::new(),
-        TrayMode::Today => " ...".to_string(),
+        TrayMode::Today | TrayMode::TodayCost => " ...".to_string(),
     };
     let _ = tray.set_title(Some(title));
     if let Ok(menu) = build_tray_menu(app, None, Some(mode)) {
@@ -356,7 +370,7 @@ pub fn run() {
             let init_menu = build_tray_menu(&handle, None, Some(initial_mode))?;
             let init_title = match initial_mode {
                 TrayMode::IconOnly => "",
-                TrayMode::Today => " ...",
+                TrayMode::Today | TrayMode::TodayCost => " ...",
             };
             let engine_for_menu = Arc::clone(&engine);
 
@@ -378,11 +392,11 @@ pub fn run() {
                                 publish_snapshot(&h, &snap);
                             });
                         }
-                        "tray_mode_today" | "tray_mode_icon_only" => {
-                            let mode = if id == "tray_mode_icon_only" {
-                                TrayMode::IconOnly
-                            } else {
-                                TrayMode::Today
+                        "tray_mode_today" | "tray_mode_today_cost" | "tray_mode_icon_only" => {
+                            let mode = match id {
+                                "tray_mode_icon_only" => TrayMode::IconOnly,
+                                "tray_mode_today_cost" => TrayMode::TodayCost,
+                                _ => TrayMode::Today,
                             };
                             let eng = Arc::clone(&engine_for_menu);
                             let h = app_handle.clone();
@@ -539,6 +553,8 @@ mod tests {
     fn verify_pricing_preferences_and_deepseek_off_peak() {
         let p_icon: AppPreferences = serde_json::from_str(r#"{"tray_mode":"icon_only"}"#).unwrap();
         assert_eq!(p_icon.tray_mode, TrayMode::IconOnly);
+        let p_cost: AppPreferences = serde_json::from_str(r#"{"tray_mode":"today_cost"}"#).unwrap();
+        assert_eq!(p_cost.tray_mode, TrayMode::TodayCost);
         let p_fallback: AppPreferences =
             serde_json::from_str(r#"{"tray_mode":"unknown_legacy"}"#).unwrap();
         assert_eq!(p_fallback.tray_mode, TrayMode::Today);

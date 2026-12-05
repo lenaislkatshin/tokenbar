@@ -8,11 +8,19 @@ interface SparklineProps {
 export function Sparkline({ values, color, width = 76, height = 22 }: SparklineProps) {
   if (!values.length) return null;
   const max = Math.max(1e-9, ...values);
+  const padX = 2;
   const padY = 2.5;
+  const usableW = Math.max(1, width - padX * 2);
   const usableH = height - padY * 2;
-  const stepX = values.length > 1 ? width / (values.length - 1) : width;
+  const stepX = values.length > 1 ? usableW / (values.length - 1) : usableW;
 
-  const pts = values.map((v, i) => [i * stepX, padY + usableH * (1 - v / max)] as const);
+  const pts = values.map(
+    (v, i) =>
+      [
+        values.length === 1 ? width - padX : padX + i * stepX,
+        padY + usableH * (1 - v / max),
+      ] as const
+  );
   const linePath = pts
     .map(([x, y], i) => `${i === 0 ? "M" : "L"}${x.toFixed(1)},${y.toFixed(1)}`)
     .join(" ");

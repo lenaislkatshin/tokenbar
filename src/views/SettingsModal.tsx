@@ -315,10 +315,16 @@ export function SettingsModal({
             <div className="setting-row">
               <div style={{ fontWeight: 500 }}>顶栏显示</div>
               <SegmentedControl<TrayMode>
-                value={data.preferences.tray_mode === "icon_only" ? "icon_only" : "today"}
+                value={
+                  data.preferences.tray_mode === "icon_only" ||
+                  data.preferences.tray_mode === "today_cost"
+                    ? data.preferences.tray_mode
+                    : "today"
+                }
                 onChange={handleTrayModeChange}
                 options={[
                   { value: "today", label: "今日 Token" },
+                  { value: "today_cost", label: "Token + 费用" },
                   { value: "icon_only", label: "仅图标" },
                 ]}
               />

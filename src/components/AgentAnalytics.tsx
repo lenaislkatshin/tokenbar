@@ -322,7 +322,7 @@ export function EfficiencyList({
       <div className="band-head">
         <h2 className="band-title">效率与深度</h2>
       </div>
-      <div className="kv-list">
+      <div className="kv-list kv-list-relaxed">
         {rows.map((r) => (
           <div className="kv-row" key={r.label} title={r.tip}>
             <span className="kv-label">{r.label}</span>
@@ -529,12 +529,12 @@ export function TokenBreakdownPane({
   const gridCols = "minmax(76px, 1fr) 56px 40px 80px 40px";
 
   return (
-    <div className="pane">
+    <div className="pane pane-col">
       <div className="band-head">
         <h2 className="band-title">Token 与费用构成</h2>
       </div>
 
-      <div style={{ display: "flex", flexDirection: "column", gap: 8, marginBottom: 14 }}>
+      <div style={{ display: "flex", flexDirection: "column", gap: 10, marginBottom: 18 }}>
         <div
           style={{ display: "grid", gridTemplateColumns: "34px 1fr", alignItems: "center", gap: 8 }}
         >
@@ -594,7 +594,7 @@ export function TokenBreakdownPane({
         <span />
       </div>
 
-      <div className="kv-list">
+      <div className="kv-list kv-list-relaxed">
         {coloredParts.map((p) => (
           <div
             key={p.label}

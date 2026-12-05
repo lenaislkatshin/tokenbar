@@ -268,6 +268,9 @@ export function App() {
   const todayTokTot = Math.max(1, live?.today_tokens || 0);
   const topbarRange = (() => {
     if (!data) return "";
+    if (view === "live") {
+      return `今日 ${data.live.today_date}`;
+    }
     if (
       view === "antigravity" ||
       view === "codex" ||
@@ -278,7 +281,18 @@ export function App() {
       const detail = data[view];
       return detail.first_day ? `${detail.first_day} – ${detail.today}` : "";
     }
-    return `${data.summary.range_start} – ${data.summary.range_end}`;
+    const S = data.summary;
+    if (range === "today") return S.today_date;
+    const rawStart =
+      range === "week"
+        ? S.week_start
+        : range === "d30"
+          ? S.d30_start
+          : range === "d90"
+            ? S.d90_start
+            : S.range_start;
+    const start = rawStart > S.range_start ? rawStart : S.range_start;
+    return `${start} – ${S.range_end}`;
   })();
 
   return (
@@ -287,17 +301,6 @@ export function App() {
         <div className="sidebar-drag" data-tauri-drag-region />
 
         <nav className="sidebar-nav-wrap" aria-label="视图切换">
-          {navPill.ready && (
-            <span
-              className="nav-active-pill"
-              style={{
-                transform: `translate3d(0, ${navPill.top}px, 0)`,
-                height: navPill.height,
-                transition: navPill.animate ? undefined : "none",
-              }}
-              aria-hidden="true"
-            />
-          )}
           <div className="nav-section">账本</div>
           {(
             [
@@ -344,6 +347,17 @@ export function App() {
               </button>
             );
           })}
+          {navPill.ready && (
+            <span
+              className="nav-active-pill"
+              style={{
+                transform: `translate3d(0, ${navPill.top}px, 0)`,
+                height: navPill.height,
+                transition: navPill.animate ? undefined : "none",
+              }}
+              aria-hidden="true"
+            />
+          )}
         </nav>
 
         {live && (
@@ -384,9 +398,25 @@ export function App() {
             </div>
 
             <div className="topbar-actions">
+              {data && unpricedCount > 0 && (
+                <button
+                  type="button"
+                  className="topbar-alert num"
+                  onClick={() => setSettingsOpen(true)}
+                  title="存在未录入单价的模型，点击补录以计入 API 等价费用"
+                >
+                  <span className="warn-dot" />
+                  {unpricedCount} 个未定价
+                </button>
+              )}
               {data && (
                 <span
                   className={`sync-status ${recentDelta > 0 ? "num" : "mono"} ${freshUpdate || recentDelta > 0 ? "fresh" : ""}`}
+                  title={
+                    recentDelta > 0
+                      ? `刚刚新增 ${fmtTok(recentDelta)} · 最近扫描 ${data.generated_at.slice(11)}`
+                      : `最近扫描 ${data.generated_at.slice(11)} · 今日 ${fmtTok(data.live.today_tokens)} (${fmtUSD(data.live.today_cost)})`
+                  }
                 >
                   <span className="status-dot" />
                   {recentDelta > 0 ? `+${fmtTok(recentDelta)}` : data.generated_at.slice(11)}
@@ -418,7 +448,6 @@ export function App() {
                 aria-label="设置"
               >
                 <Settings size={14} />
-                {unpricedCount > 0 && <span className="badge-dot" />}
               </button>
             </div>
           </div>
