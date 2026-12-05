@@ -211,6 +211,8 @@ pub(crate) fn parse_codex_text(
     let mut tur_last_model_ms: Option<i64> = None;
     let mut tc_start_ms: Option<i64> = None;
     let mut tc_last_model_ms: Option<i64> = None;
+    // 回退路径仅在当前轮次实际出现模型输出后才将 token_count 记为有效调用，避免把额度报错或中止时回显的历史快照误算为新请求
+    let mut tc_saw_model_output = false;
     let mut prompts = Vec::new();
     let mut tools = Vec::new();
     let mut compactions = Vec::new();
@@ -366,6 +368,7 @@ pub(crate) fn parse_codex_text(
             "response_item" => {
                 let pt = pl.get("type").and_then(|v| v.as_str()).unwrap_or("");
                 if pt == "custom_tool_call" || pt == "function_call" {
+                    tc_saw_model_output = true;
                     if let Some(ms) = ts_ms {
                         tur_last_model_ms = Some(ms);
                         tc_last_model_ms = Some(ms);
@@ -389,12 +392,14 @@ pub(crate) fn parse_codex_text(
                         tur_last_model_ms = None;
                     }
                 } else if pt == "reasoning" {
+                    tc_saw_model_output = true;
                     if let Some(ms) = ts_ms {
                         tur_last_model_ms = Some(ms);
                         tc_last_model_ms = Some(ms);
                     }
                 } else if pt == "message" && pl.get("role").and_then(|v| v.as_str()) == Some("user")
                 {
+                    tc_saw_model_output = false;
                     if let Some(ms) = ts_ms {
                         tur_start_ms = Some(ms);
                         tur_last_model_ms = None;
@@ -415,6 +420,7 @@ pub(crate) fn parse_codex_text(
                     if pt == "agent_message"
                         || pl.get("role").and_then(|v| v.as_str()) == Some("assistant")
                     {
+                        tc_saw_model_output = true;
                         if let Some(ms) = ts_ms {
                             tur_last_model_ms = Some(ms);
                             tc_last_model_ms = Some(ms);
@@ -428,6 +434,7 @@ pub(crate) fn parse_codex_text(
             "event_msg" => {
                 let pt = pl.get("type").and_then(|v| v.as_str()).unwrap_or("");
                 if pt == "task_started" {
+                    tc_saw_model_output = false;
                     if let Some(ms) = ts_ms {
                         tur_start_ms = Some(ms);
                         tur_last_model_ms = None;
@@ -451,6 +458,7 @@ pub(crate) fn parse_codex_text(
                         .and_then(|v| v.as_str())
                         == Some("UserMessage")
                     {
+                        tc_saw_model_output = false;
                         if let Some(ms) = ts_ms {
                             tur_start_ms = Some(ms);
                             tur_last_model_ms = None;
@@ -477,7 +485,7 @@ pub(crate) fn parse_codex_text(
                         .unwrap_or(0);
                     let delta = cur_total as i128 - prev_total as i128;
                     prev_total = cur_total;
-                    if delta == 0 {
+                    if delta == 0 || !tc_saw_model_output {
                         continue;
                     }
                     let raw_in = u.get("input_tokens").and_then(|v| v.as_u64()).unwrap_or(0);
@@ -505,6 +513,7 @@ pub(crate) fn parse_codex_text(
                     });
                     tc_start_ms = Some(ms);
                     tc_last_model_ms = None;
+                    tc_saw_model_output = false;
                     tc_events.push(RawCodexTokenEvent {
                         response_id: None,
                         ts_ms: ms,
