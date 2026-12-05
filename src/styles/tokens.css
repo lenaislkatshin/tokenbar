@@ -18,18 +18,18 @@
   --accent-ink-fg: #fafafa;
 
   /* 五端语义色（低饱和度区分，适配高密度图表） */
-  --ag: #9890be; /* Antigravity：柔雾淡紫 */
+  --ag: #9b90d0; /* Antigravity：柔丁香紫 */
   --cx: #3a7e6c; /* Codex：薄荷绿 */
   --cl: #b56542; /* Claude Code：陶土橘 */
   --zc: #4e5563; /* Zcode：石板灰 */
   --dsh: #3d699e; /* DeepSeek Harness：深海蓝 */
 
   /* 模型家族五阶色板（1=最深主力 → 5=最浅次级，同家族统一色相） */
-  --ag-1: #857dae;
-  --ag-2: #9890be;
-  --ag-3: #ada6cc;
-  --ag-4: #c3bddb;
-  --ag-5: #d9d5ea;
+  --ag-1: #8679c4;
+  --ag-2: #9b90d0;
+  --ag-3: #b1a8dc;
+  --ag-4: #c7c0e7;
+  --ag-5: #ddd9f2;
   --cx-1: #296c5a;
   --cx-2: #3f8673;
   --cx-3: #58a08c;
@@ -91,18 +91,18 @@
   --accent-ink: #eeece7;
   --accent-ink-fg: #111214;
 
-  --ag: #b4aed1; /* Antigravity：柔雾浅紫 */
+  --ag: #b6ade0; /* Antigravity：浅丁香紫 */
   --cx: #68b39d; /* Codex：浅薄荷绿 */
   --cl: #cc8563; /* Claude Code：暖杏陶橘 */
   --zc: #a2acb9; /* Zcode：银石板灰 */
   --dsh: #6894c9; /* DeepSeek Harness：柔雾蓝 */
 
   /* 模型家族五阶色板（深色模式：1=最明晰主力 → 5=最沉静次级） */
-  --ag-1: #beb8da;
-  --ag-2: #a8a1c6;
-  --ag-3: #8f88ad;
-  --ag-4: #767093;
-  --ag-5: #5e5977;
+  --ag-1: #c0b8e6;
+  --ag-2: #a79ed4;
+  --ag-3: #8d84bd;
+  --ag-4: #736aa3;
+  --ag-5: #5a5284;
   --cx-1: #74bda7;
   --cx-2: #59a38e;
   --cx-3: #438875;
