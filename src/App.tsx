@@ -457,7 +457,7 @@ export function App() {
           {error && !data ? (
             <div style={{ maxWidth: 420, margin: "120px auto", textAlign: "center" }}>
               <div style={{ fontWeight: 600, marginBottom: 8 }}>无法读取本地会话记录</div>
-              <div className="text-muted" style={{ fontSize: 12.5, marginBottom: 16 }}>
+              <div className="text-muted" style={{ fontSize: 13, marginBottom: 16 }}>
                 {error}
               </div>
               <button type="button" className="btn btn-primary" onClick={handleManualRefresh}>
@@ -477,7 +477,7 @@ export function App() {
               }}
             >
               <RefreshCw size={18} className="spin" />
-              <div className="text-ink2" style={{ fontSize: 13 }}>
+              <div className="text-ink2" style={{ fontSize: 13.5 }}>
                 正在读取本地记录…
               </div>
             </div>

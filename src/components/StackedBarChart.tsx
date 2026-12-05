@@ -286,7 +286,10 @@ export function StackedBarChart({
               </div>
             )}
             {isWindowed && panMode === "scrollbar" && visibleSpanText && (
-              <span className="num" style={{ fontSize: 11, color: "var(--muted)", flexShrink: 0 }}>
+              <span
+                className="num"
+                style={{ fontSize: 11.5, color: "var(--muted)", flexShrink: 0 }}
+              >
                 {visibleSpanText}
               </span>
             )}
@@ -309,7 +312,7 @@ export function StackedBarChart({
             alignItems: "center",
             justifyContent: "center",
             color: "var(--muted)",
-            fontSize: 12.5,
+            fontSize: 13,
             borderTop: "1px dashed var(--line)",
             borderBottom: "1px dashed var(--line)",
           }}
@@ -322,7 +325,7 @@ export function StackedBarChart({
 
   const viewW = viewWidth;
   const viewH = height;
-  const padL = 48;
+  const padL = 50;
   const padR = 0;
   const padT = 10;
   const padB = 26;
@@ -450,7 +453,7 @@ export function StackedBarChart({
                 dominantBaseline="middle"
                 fill="var(--muted)"
                 style={{
-                  fontSize: 10.5,
+                  fontSize: 11,
                   fontFamily: "var(--sans)",
                   fontVariantNumeric: "tabular-nums",
                 }}
@@ -570,7 +573,7 @@ export function StackedBarChart({
                             <span className="num" style={{ display: "inline-flex", gap: 6 }}>
                               <strong>{formatValue(v)}</strong>
                               {share !== null && (
-                                <span style={{ color: "var(--muted)", fontSize: 11 }}>
+                                <span style={{ color: "var(--muted)", fontSize: 11.5 }}>
                                   {share.toFixed(0)}%
                                 </span>
                               )}
@@ -587,7 +590,7 @@ export function StackedBarChart({
                         </div>
                       )}
                       {bin.extra && (
-                        <div style={{ marginTop: 4, fontSize: 11, color: "var(--muted)" }}>
+                        <div style={{ marginTop: 4, fontSize: 11.5, color: "var(--muted)" }}>
                           {bin.extra}
                         </div>
                       )}
@@ -647,7 +650,7 @@ export function StackedBarChart({
                     textAnchor={isLast && cx + 16 > viewW ? "end" : "middle"}
                     fill={isHover ? "var(--ink)" : "var(--muted)"}
                     style={{
-                      fontSize: 10.5,
+                      fontSize: 11,
                       fontFamily: "var(--sans)",
                       fontVariantNumeric: "tabular-nums",
                       fontWeight: isHover ? 600 : 400,

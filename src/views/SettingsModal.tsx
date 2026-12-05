@@ -215,7 +215,7 @@ export function SettingsModal({
             <tr key={name}>
               <td
                 className={group === "gemini" ? undefined : "mono"}
-                style={group === "gemini" ? undefined : { fontSize: 11.5 }}
+                style={group === "gemini" ? undefined : { fontSize: 12 }}
               >
                 {name}
               </td>
@@ -292,7 +292,7 @@ export function SettingsModal({
     <div className={`modal-backdrop ${visible ? "open" : ""}`} onClick={onClose}>
       <div className={`drawer ${visible ? "open" : ""}`} onClick={(e) => e.stopPropagation()}>
         <div className="drawer-head">
-          <h2 style={{ margin: 0, fontSize: 14.5, fontWeight: 600 }}>设置与单价表</h2>
+          <h2 style={{ margin: 0, fontSize: 15, fontWeight: 600 }}>设置与单价表</h2>
           <button type="button" className="icon-btn" onClick={onClose} aria-label="关闭">
             <X size={15} />
           </button>
@@ -348,7 +348,9 @@ export function SettingsModal({
 
           {unpricedItems.length > 0 && (
             <section className="unpriced-box">
-              <div style={{ fontWeight: 600, fontSize: 12, color: "var(--warn)", marginBottom: 8 }}>
+              <div
+                style={{ fontWeight: 600, fontSize: 12.5, color: "var(--warn)", marginBottom: 8 }}
+              >
                 {unpricedItems.length} 个未定价模型
               </div>
               <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
@@ -357,7 +359,7 @@ export function SettingsModal({
                     key={`${item.tab}-${item.name}`}
                     type="button"
                     className="btn"
-                    style={{ fontSize: 11.5, padding: "3px 8px" }}
+                    style={{ fontSize: 12, padding: "3px 8px" }}
                     onClick={() => addModel(item.tab, item.name)}
                   >
                     <Plus size={12} />
@@ -371,8 +373,8 @@ export function SettingsModal({
           <section style={{ display: "flex", flexDirection: "column", gap: 12 }}>
             <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
               <div className="setting-row">
-                <span style={{ fontSize: 12, fontWeight: 500 }}>单价（$/1M tokens）</span>
-                <span className="num text-muted" style={{ fontSize: 11 }}>
+                <span style={{ fontSize: 12.5, fontWeight: 500 }}>单价（$/1M tokens）</span>
+                <span className="num text-muted" style={{ fontSize: 11.5 }}>
                   核对 {draft.checked_on}
                 </span>
               </div>
@@ -413,7 +415,7 @@ export function SettingsModal({
                   <tbody>
                     {Object.entries(draft.openai).map(([name, r]) => (
                       <tr key={name}>
-                        <td className="mono" style={{ fontSize: 11 }}>
+                        <td className="mono" style={{ fontSize: 11.5 }}>
                           {name}
                         </td>
                         <td>
@@ -519,7 +521,7 @@ export function SettingsModal({
                   <tbody>
                     {Object.entries(draft.claude).map(([name, r]) => (
                       <tr key={name}>
-                        <td className="mono" style={{ fontSize: 10.5 }}>
+                        <td className="mono" style={{ fontSize: 11 }}>
                           {name}
                         </td>
                         <td>
@@ -658,7 +660,7 @@ export function SettingsModal({
             {toast && (
               <span
                 style={{
-                  fontSize: 12,
+                  fontSize: 12.5,
                   color: toast.isError ? "var(--danger)" : "var(--live)",
                 }}
               >

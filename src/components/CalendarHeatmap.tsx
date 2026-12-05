@@ -87,7 +87,7 @@ export function CalendarHeatmap({
         <div className="band-head">
           <h2 className="band-title">{title}</h2>
         </div>
-        <div style={{ color: "var(--muted)", fontSize: 12.5 }}>暂无记录</div>
+        <div style={{ color: "var(--muted)", fontSize: 13 }}>暂无记录</div>
       </div>
     );
   }
@@ -116,7 +116,7 @@ export function CalendarHeatmap({
             display: "inline-flex",
             alignItems: "center",
             gap: 4,
-            fontSize: 11,
+            fontSize: 11.5,
             color: "var(--muted)",
           }}
         >
@@ -161,7 +161,7 @@ export function CalendarHeatmap({
                 y={11}
                 textAnchor={nearRight ? "end" : "start"}
                 fill="var(--muted)"
-                style={{ fontSize: 10.5, fontFamily: "var(--sans)" }}
+                style={{ fontSize: 11, fontFamily: "var(--sans)" }}
               >
                 {m.label}
               </text>
@@ -176,7 +176,7 @@ export function CalendarHeatmap({
                 textAnchor="end"
                 dominantBaseline="middle"
                 fill="var(--muted)"
-                style={{ fontSize: 10.5 }}
+                style={{ fontSize: 11 }}
               >
                 {lbl}
               </text>
@@ -229,7 +229,7 @@ export function CalendarHeatmap({
                           <span className="num">{formatValue(rawVal)}</span>
                         </div>
                         {(!hasRecord || !inRange) && (
-                          <div style={{ color: "var(--muted)", fontSize: 11 }}>
+                          <div style={{ color: "var(--muted)", fontSize: 11.5 }}>
                             {!hasRecord ? "无记录" : "当前范围外"}
                           </div>
                         )}

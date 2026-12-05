@@ -243,7 +243,7 @@ export function LiveView({ data, onNavigate }: LiveViewProps) {
                   >
                     <div className="live-plat-top">
                       <span className="live-plat-name">
-                        <PlatformLogo platform={p} size={12} />
+                        <PlatformLogo platform={p} size={13} />
                         <span className="truncate">{pm.navName}</span>
                       </span>
                       {!isIdle && <span className="live-plat-share num">{fmtPct(share)}</span>}
@@ -409,11 +409,11 @@ export function LiveView({ data, onNavigate }: LiveViewProps) {
                 <div key={`${ev.ts_ms}-${ev.platform}-${i}`} className="event-row">
                   <span
                     className="mono"
-                    style={{ fontSize: 11.5, color: isFresh ? "var(--live)" : "var(--muted)" }}
+                    style={{ fontSize: 12, color: isFresh ? "var(--live)" : "var(--muted)" }}
                   >
                     {ev.time_label}
                   </span>
-                  <span className="inline-row" style={{ fontSize: 12 }}>
+                  <span className="inline-row" style={{ fontSize: 12.5 }}>
                     <PlatformLogo platform={ev.platform} size={12} />
                     {pm.short}
                   </span>
@@ -437,7 +437,7 @@ export function LiveView({ data, onNavigate }: LiveViewProps) {
                   </span>
                   <span
                     className={`num text-right ${ev.tps != null ? "text-ink2" : "text-muted"}`}
-                    style={{ fontSize: 12 }}
+                    style={{ fontSize: 12.5 }}
                     title={speedTipParts.length > 0 ? speedTipParts.join(" · ") : undefined}
                   >
                     {fmtTps(ev.tps, "short")}

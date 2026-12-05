@@ -193,7 +193,7 @@ export function AgentSummaryRibbon({
           title={`日均 ${fmtTok(activeDays ? totalTok / activeDays : 0)} · ${activeDays} 活跃天`}
         >
           <span className="ribbon-kicker">
-            <PlatformLogo platform={platform} size={12} color={accentVar} />
+            <PlatformLogo platform={platform} size={13} color={accentVar} />
             Token 消耗
           </span>
           <div className="ribbon-figure">
@@ -526,7 +526,7 @@ export function TokenBreakdownPane({
   }));
 
   // 五列固定轨道（名称 | Token | 占比 | 费用 | 占比），保证大额费用与百分比纵向对齐
-  const gridCols = "minmax(76px, 1fr) 56px 40px 80px 40px";
+  const gridCols = "minmax(80px, 1fr) 60px 44px 86px 44px";
 
   return (
     <div className="pane pane-col">
@@ -536,9 +536,9 @@ export function TokenBreakdownPane({
 
       <div style={{ display: "flex", flexDirection: "column", gap: 10, marginBottom: 18 }}>
         <div
-          style={{ display: "grid", gridTemplateColumns: "34px 1fr", alignItems: "center", gap: 8 }}
+          style={{ display: "grid", gridTemplateColumns: "38px 1fr", alignItems: "center", gap: 8 }}
         >
-          <span className="text-muted" style={{ fontSize: 11 }}>
+          <span className="text-muted" style={{ fontSize: 12 }}>
             Token
           </span>
           <div className="stack-bar">
@@ -555,9 +555,9 @@ export function TokenBreakdownPane({
           </div>
         </div>
         <div
-          style={{ display: "grid", gridTemplateColumns: "34px 1fr", alignItems: "center", gap: 8 }}
+          style={{ display: "grid", gridTemplateColumns: "38px 1fr", alignItems: "center", gap: 8 }}
         >
-          <span className="text-muted" style={{ fontSize: 11 }}>
+          <span className="text-muted" style={{ fontSize: 12 }}>
             费用
           </span>
           <div className="stack-bar">
@@ -584,7 +584,7 @@ export function TokenBreakdownPane({
           columnGap: 6,
           paddingBottom: 6,
           borderBottom: "1px solid var(--line)",
-          fontSize: 10.5,
+          fontSize: 11.5,
         }}
       >
         <span />
@@ -616,7 +616,7 @@ export function TokenBreakdownPane({
             </strong>
             <span
               className="num text-right text-muted"
-              style={{ fontSize: 11, whiteSpace: "nowrap" }}
+              style={{ fontSize: 11.5, whiteSpace: "nowrap" }}
             >
               {fmtPct(p.tokPct)}
             </span>
@@ -625,7 +625,7 @@ export function TokenBreakdownPane({
             </span>
             <span
               className="num text-right text-muted"
-              style={{ fontSize: 11, whiteSpace: "nowrap" }}
+              style={{ fontSize: 11.5, whiteSpace: "nowrap" }}
             >
               {hasCost ? fmtPct(p.costPct) : "—"}
             </span>
@@ -673,7 +673,7 @@ export function SessionLengthChart({
               height: "100%",
             }}
           >
-            <span className="num text-muted" style={{ fontSize: 11, marginBottom: 4 }}>
+            <span className="num text-muted" style={{ fontSize: 11.5, marginBottom: 4 }}>
               {b.count > 0 ? b.count : ""}
             </span>
             <div
@@ -685,7 +685,7 @@ export function SessionLengthChart({
                 opacity: b.count > 0 ? 0.88 : 0.14,
               }}
             />
-            <span className="num text-muted" style={{ fontSize: 10.5, marginTop: 6 }}>
+            <span className="num text-muted" style={{ fontSize: 11, marginTop: 6 }}>
               {b.label}
             </span>
           </div>

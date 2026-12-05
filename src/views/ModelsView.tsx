@@ -323,7 +323,7 @@ export function ModelsView({
                   <div className="rank-item" key={`${r.platform}-${r.model}`} title={itemTip}>
                     <div className="rank-top">
                       <span className="rank-name">
-                        <span className="num text-muted" style={{ fontSize: 11, width: 18 }}>
+                        <span className="num text-muted" style={{ fontSize: 11.5, width: 20 }}>
                           {String(idx + 1).padStart(2, "0")}
                         </span>
                         <ModelLogo model={r.model} platform={r.platform} size={13} color={mColor} />

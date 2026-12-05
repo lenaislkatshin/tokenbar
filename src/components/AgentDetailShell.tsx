@@ -416,7 +416,7 @@ export function AgentCoreSections({
             items={toolRows.slice(0, 10).map((r) => ({
               key: r.name,
               label: (
-                <span className="mono" style={{ fontSize: 12 }}>
+                <span className="mono" style={{ fontSize: 12.5 }}>
                   {r.name}
                 </span>
               ),

@@ -316,11 +316,11 @@ export function OverviewView({
                       gap: 4,
                     }}
                   >
-                    <span className="inline-row truncate" style={{ fontSize: 12, fontWeight: 500 }}>
-                      <PlatformLogo platform={pid} size={13} />
+                    <span className="inline-row truncate" style={{ fontSize: 13, fontWeight: 500 }}>
+                      <PlatformLogo platform={pid} size={14} />
                       {pm.navName}
                     </span>
-                    <span className="num text-muted" style={{ fontSize: 10.5, flexShrink: 0 }}>
+                    <span className="num text-muted" style={{ fontSize: 11.5, flexShrink: 0 }}>
                       {fmtPct(share)}
                     </span>
                   </div>
@@ -338,7 +338,7 @@ export function OverviewView({
                       className="num"
                       style={{
                         fontFamily: "var(--display)",
-                        fontSize: 18,
+                        fontSize: 20,
                         fontWeight: 600,
                         letterSpacing: "-0.022em",
                       }}
