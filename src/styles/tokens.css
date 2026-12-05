@@ -329,7 +329,7 @@ select {
 /* 侧栏底部极简贴底实时摘要（无卡片框，与上方导航同距对齐） */
 .sidebar-foot {
   border-top: 1px solid var(--line);
-  padding: 13px 18px 16px;
+  padding: 14px 18px 24px;
   display: flex;
   flex-direction: column;
   gap: 6px;
@@ -754,7 +754,7 @@ select {
 .hero-lead {
   grid-column: span 2;
   display: grid;
-  grid-template-rows: 18px 46px;
+  grid-template-rows: 18px 40px;
   align-items: center;
   row-gap: 6px;
   min-width: 0;
@@ -770,9 +770,9 @@ select {
 
 .figure-xl {
   font-family: var(--display);
-  font-size: clamp(38px, 4vw, 46px);
+  font-size: clamp(34px, 3.2vw, 40px);
   font-weight: 600;
-  letter-spacing: -0.032em;
+  letter-spacing: -0.03em;
   line-height: 1;
   align-self: end;
   color: var(--ink);
@@ -791,7 +791,7 @@ select {
   position: relative;
   padding: 0;
   display: grid;
-  grid-template-rows: 18px 46px;
+  grid-template-rows: 18px 40px;
   align-items: center;
   row-gap: 6px;
   min-width: 0;
@@ -821,7 +821,7 @@ select {
   color: var(--ink);
   line-height: 1;
   align-self: end;
-  padding-bottom: 2px;
+  padding-bottom: 1px;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
