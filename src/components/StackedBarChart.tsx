@@ -249,7 +249,7 @@ export function StackedBarChart({
                 {s.glyph ? (
                   <BrandLogo glyph={s.glyph} size={11} color={s.color} />
                 ) : (
-                  <span className="swatch-bar" style={{ background: s.color, height: 9 }} />
+                  <span className="swatch-sq" style={{ background: s.color }} />
                 )}
                 <span>{s.label}</span>
               </button>
@@ -565,15 +565,7 @@ export function StackedBarChart({
                               {s.glyph ? (
                                 <BrandLogo glyph={s.glyph} size={11} color={s.color} />
                               ) : (
-                                <span
-                                  style={{
-                                    width: 2.5,
-                                    height: 9,
-                                    borderRadius: 1,
-                                    background: s.color,
-                                    display: "inline-block",
-                                  }}
-                                />
+                                <span className="swatch-sq" style={{ background: s.color }} />
                               )}
                               {s.label}
                             </span>

@@ -426,9 +426,7 @@ export function ModelRankPane({
       <>
         <div className="rank-top">
           <span className={`rank-name ${isOverflow ? "text-muted" : ""}`}>
-            {isOverflow ? (
-              <span className="swatch-bar" style={{ background: m.color, height: 10 }} />
-            ) : (
+            {!isOverflow && (
               <ModelLogo model={m.label} platform={platform} size={13} color={m.color} />
             )}
             <span className="truncate">{m.label}</span>
@@ -538,7 +536,7 @@ export function TokenBreakdownPane({
         <div
           style={{ display: "grid", gridTemplateColumns: "38px 1fr", alignItems: "center", gap: 8 }}
         >
-          <span className="text-muted" style={{ fontSize: 12 }}>
+          <span className="text-ink2" style={{ fontSize: 12 }}>
             Token
           </span>
           <div className="stack-bar">
@@ -557,7 +555,7 @@ export function TokenBreakdownPane({
         <div
           style={{ display: "grid", gridTemplateColumns: "38px 1fr", alignItems: "center", gap: 8 }}
         >
-          <span className="text-muted" style={{ fontSize: 12 }}>
+          <span className="text-ink2" style={{ fontSize: 12 }}>
             费用
           </span>
           <div className="stack-bar">
@@ -608,7 +606,7 @@ export function TokenBreakdownPane({
             }}
           >
             <span className="inline-row text-ink2" style={{ whiteSpace: "nowrap" }}>
-              <span className="swatch-bar" style={{ background: p.color, height: 10 }} />
+              <span className="swatch-sq" style={{ background: p.color }} />
               {p.label}
             </span>
             <strong className="num text-right" style={{ fontWeight: 600, whiteSpace: "nowrap" }}>
