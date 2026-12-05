@@ -477,7 +477,7 @@ export function App() {
               }}
             >
               <RefreshCw size={18} className="spin" />
-              <div className="text-ink2" style={{ fontSize: 13.5 }}>
+              <div className="text-ink2" style={{ fontSize: 13 }}>
                 正在读取本地记录…
               </div>
             </div>

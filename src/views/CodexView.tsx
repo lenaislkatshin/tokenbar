@@ -491,15 +491,15 @@ export function CodexView({
               <td className="text-left">
                 <span className="tag">{ent}</span>
               </td>
-              <td className="text-left num">{model}</td>
-              <td className="num">{fmtInt(s.prompts)}</td>
-              <td className="num">{fmtInt(s.reqs)}</td>
-              <td className="num">{fmtInt(s.tools)}</td>
-              <td className="num">{fmtDurationShort(s.active_min)}</td>
+              <td className="text-left num text-ink2">{model}</td>
+              <td className="num text-ink2">{fmtInt(s.prompts)}</td>
+              <td className="num text-ink2">{fmtInt(s.reqs)}</td>
+              <td className="num text-ink2">{fmtInt(s.tools)}</td>
+              <td className="num text-ink2">{fmtDurationShort(s.active_min)}</td>
               <td className="num">
                 <strong>{fmtTok(s.in + s.cr + s.cw + s.out)}</strong>
               </td>
-              <td className="num text-ink2">{fmtUSD(s.cost)}</td>
+              <td className="num">{fmtUSD(s.cost)}</td>
             </tr>
           );
         }}

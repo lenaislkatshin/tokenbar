@@ -584,7 +584,7 @@ export function TokenBreakdownPane({
           columnGap: 6,
           paddingBottom: 6,
           borderBottom: "1px solid var(--line)",
-          fontSize: 11.5,
+          fontSize: 11,
         }}
       >
         <span />
@@ -616,16 +616,16 @@ export function TokenBreakdownPane({
             </strong>
             <span
               className="num text-right text-data-muted"
-              style={{ fontSize: 11.5, whiteSpace: "nowrap" }}
+              style={{ fontSize: 11, whiteSpace: "nowrap" }}
             >
               {fmtPct(p.tokPct)}
             </span>
-            <span className="num text-right text-ink2" style={{ whiteSpace: "nowrap" }}>
+            <span className="num text-right" style={{ whiteSpace: "nowrap" }}>
               {fmtUSD(p.cost)}
             </span>
             <span
               className="num text-right text-data-muted"
-              style={{ fontSize: 11.5, whiteSpace: "nowrap" }}
+              style={{ fontSize: 11, whiteSpace: "nowrap" }}
             >
               {hasCost ? fmtPct(p.costPct) : "—"}
             </span>
@@ -673,7 +673,7 @@ export function SessionLengthChart({
               height: "100%",
             }}
           >
-            <span className="num text-data-muted" style={{ fontSize: 11.5, marginBottom: 4 }}>
+            <span className="num text-data-muted" style={{ fontSize: 11, marginBottom: 4 }}>
               {b.count > 0 ? b.count : ""}
             </span>
             <div

@@ -323,7 +323,7 @@ export function ModelsView({
                   <div className="rank-item" key={`${r.platform}-${r.model}`} title={itemTip}>
                     <div className="rank-top">
                       <span className="rank-name">
-                        <span className="num text-data-muted" style={{ fontSize: 11.5, width: 20 }}>
+                        <span className="num text-data-muted" style={{ fontSize: 11, width: 20 }}>
                           {String(idx + 1).padStart(2, "0")}
                         </span>
                         <ModelLogo model={r.model} platform={r.platform} size={13} color={mColor} />
@@ -354,7 +354,7 @@ export function ModelsView({
           <div className="empty-note">暂无匹配模型</div>
         ) : (
           <div className="table-wrap">
-            <table>
+            <table className="table-dense">
               <thead>
                 <tr>
                   {showPlatformCol && renderTh("platform", "平台", "left")}
@@ -398,7 +398,7 @@ export function ModelsView({
                   return (
                     <tr key={`${r.platform}-${r.model}`}>
                       {showPlatformCol && (
-                        <td>
+                        <td className="text-ink2">
                           <span className="inline-row">
                             <PlatformLogo platform={r.platform} size={13} />
                             {pm.navName}
@@ -419,14 +419,14 @@ export function ModelsView({
                       <td className="num" title={`占总 Token ${share.toFixed(1)}%`}>
                         <strong style={{ fontWeight: 600 }}>{fmtTok(tok)}</strong>
                       </td>
-                      <td className="num">{fmtInt(r.sessions)}</td>
-                      <td className="num">{fmtInt(r.n)}</td>
+                      <td className="num text-ink2">{fmtInt(r.sessions)}</td>
+                      <td className="num text-ink2">{fmtInt(r.n)}</td>
                       <td className="num text-ink2">{fmtTok(rowAvgTok(r))}</td>
                       <td className="num text-ink2">{rowCacheHit(r).toFixed(1)}%</td>
-                      <td className="num">{fmtTok(r.in)}</td>
-                      <td className="num">{fmtTok(r.cr)}</td>
-                      <td className="num">{fmtTok(r.cw)}</td>
-                      <td className="num">{fmtTok(r.out)}</td>
+                      <td className="num text-ink2">{fmtTok(r.in)}</td>
+                      <td className="num text-ink2">{fmtTok(r.cr)}</td>
+                      <td className="num text-ink2">{fmtTok(r.cw)}</td>
+                      <td className="num text-ink2">{fmtTok(r.out)}</td>
                       <td
                         className={`num ${tps !== null ? "text-ink2" : "text-muted"}`}
                         title={rowSpeedTip(r)}
@@ -439,11 +439,11 @@ export function ModelsView({
                         </td>
                       )}
                       {showDecodeCols && (
-                        <td className={`num ${ttft !== null ? "text-data-muted" : "text-muted"}`}>
+                        <td className={`num ${ttft !== null ? "text-ink2" : "text-muted"}`}>
                           {fmtLatency(ttft)}
                         </td>
                       )}
-                      <td className="num text-ink2">{fmtUSD(r.cost)}</td>
+                      <td className="num">{fmtUSD(r.cost)}</td>
                     </tr>
                   );
                 })}

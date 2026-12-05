@@ -332,11 +332,14 @@ export function OverviewView({
                       gap: 4,
                     }}
                   >
-                    <span className="inline-row truncate" style={{ fontSize: 13, fontWeight: 500 }}>
+                    <span
+                      className="inline-row truncate text-ink2"
+                      style={{ fontSize: 13, fontWeight: 500 }}
+                    >
                       <PlatformLogo platform={pid} size={14} />
                       {pm.navName}
                     </span>
-                    <span className="num text-data-muted" style={{ fontSize: 11.5, flexShrink: 0 }}>
+                    <span className="num text-data-muted" style={{ fontSize: 11, flexShrink: 0 }}>
                       {fmtPct(share)}
                     </span>
                   </div>

@@ -346,7 +346,7 @@ export function LiveView({ data, onNavigate }: LiveViewProps) {
                   const pm = PLATFORM_META[s.platform];
                   return (
                     <tr key={`${s.platform}-${s.session_id}`}>
-                      <td>
+                      <td className="text-ink2">
                         <span className="inline-row">
                           <PlatformLogo platform={s.platform} size={13} />
                           {pm.navName}
@@ -358,12 +358,12 @@ export function LiveView({ data, onNavigate }: LiveViewProps) {
                       <td className="cell-ellipsis" title={s.title}>
                         {s.title || s.session_id.slice(0, 12)}
                       </td>
-                      <td className="text-left">{s.model}</td>
-                      <td className="num">{fmtInt(s.calls)}</td>
+                      <td className="text-left text-ink2">{s.model}</td>
+                      <td className="num text-ink2">{fmtInt(s.calls)}</td>
                       <td className="num">
                         <strong>{fmtTok(s.tokens)}</strong>
                       </td>
-                      <td className="num text-ink2">{fmtUSD(s.cost)}</td>
+                      <td className="num">{fmtUSD(s.cost)}</td>
                       <td className="num text-data-muted">{fmtRelative(s.last_ts_ms, nowMs)}</td>
                     </tr>
                   );
@@ -415,22 +415,19 @@ export function LiveView({ data, onNavigate }: LiveViewProps) {
                   >
                     {ev.time_label}
                   </span>
-                  <span className="inline-row" style={{ fontSize: 12.5 }}>
+                  <span className="inline-row text-ink2" style={{ fontSize: 12 }}>
                     <PlatformLogo platform={ev.platform} size={12} />
                     {pm.short}
                   </span>
                   <span
-                    className="truncate"
+                    className="truncate text-ink2"
                     title={
                       ev.effort && ev.effort !== "未记录" ? `${ev.model} · ${ev.effort}` : ev.model
                     }
                   >
                     {ev.model}
                   </span>
-                  <span
-                    className="truncate text-ink2"
-                    title={`${ev.project} · ${ev.session_title}`}
-                  >
+                  <span className="truncate" title={`${ev.project} · ${ev.session_title}`}>
                     <span className="text-data-muted">{shortProject(ev.project)}</span>
                     {ev.session_title ? ` · ${ev.session_title}` : ""}
                   </span>
@@ -439,14 +436,11 @@ export function LiveView({ data, onNavigate }: LiveViewProps) {
                   </span>
                   <span
                     className={`num text-right ${ev.tps != null ? "text-ink2" : "text-muted"}`}
-                    style={{ fontSize: 12.5 }}
                     title={speedTipParts.length > 0 ? speedTipParts.join(" · ") : undefined}
                   >
                     {fmtTps(ev.tps, "short")}
                   </span>
-                  <span className="num text-right text-ink2">
-                    {fmtUSD(ev.cost, ev.cost < 0.01 ? 4 : 2)}
-                  </span>
+                  <span className="num text-right">{fmtUSD(ev.cost, ev.cost < 0.01 ? 4 : 2)}</span>
                 </div>
               );
             })}

@@ -38,10 +38,10 @@ export function WeekdayHourMatrix({
   const cellW = 13.5;
   const cellH = 16.5;
   const gap = 3;
-  const padL = 30;
-  const padT = 16;
+  const padL = 32;
+  const padT = 17;
   const gridRight = padL + 24 * (cellW + gap) - gap;
-  const padR = 48;
+  const padR = 52;
   const svgW = gridRight + padR;
   const svgH = padT + 7 * (cellH + gap) - gap + 2;
 
@@ -60,7 +60,7 @@ export function WeekdayHourMatrix({
               textAnchor="middle"
               fill="var(--muted-data)"
               style={{
-                fontSize: 10.5,
+                fontSize: 11,
                 fontFamily: "var(--sans)",
                 fontVariantNumeric: "tabular-nums",
               }}
@@ -73,7 +73,7 @@ export function WeekdayHourMatrix({
             y={10}
             textAnchor="end"
             fill="var(--muted-data)"
-            style={{ fontSize: 10, fontFamily: "var(--sans)" }}
+            style={{ fontSize: 11, fontFamily: "var(--sans)" }}
           >
             合计
           </text>
@@ -88,7 +88,7 @@ export function WeekdayHourMatrix({
                   textAnchor="end"
                   dominantBaseline="middle"
                   fill={isBusiest ? "var(--ink)" : "var(--muted-data)"}
-                  style={{ fontSize: 10.5, fontWeight: isBusiest ? 500 : 400 }}
+                  style={{ fontSize: 11, fontWeight: isBusiest ? 500 : 400 }}
                 >
                   {dayLbl}
                 </text>
@@ -142,7 +142,7 @@ export function WeekdayHourMatrix({
                   dominantBaseline="middle"
                   fill={isBusiest ? "var(--ink)" : "var(--muted-data)"}
                   style={{
-                    fontSize: 10,
+                    fontSize: 11,
                     fontFamily: "var(--sans)",
                     fontVariantNumeric: "tabular-nums",
                     fontWeight: isBusiest ? 600 : 400,

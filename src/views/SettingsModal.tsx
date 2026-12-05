@@ -213,10 +213,7 @@ export function SettingsModal({
         <tbody>
           {Object.entries(draft[group]).map(([name, r]) => (
             <tr key={name}>
-              <td
-                className={group === "gemini" ? undefined : "mono"}
-                style={group === "gemini" ? undefined : { fontSize: 12 }}
-              >
+              <td className={group === "gemini" ? undefined : "mono"} style={{ fontSize: 12 }}>
                 {name}
               </td>
               <td>
@@ -348,9 +345,7 @@ export function SettingsModal({
 
           {unpricedItems.length > 0 && (
             <section className="unpriced-box">
-              <div
-                style={{ fontWeight: 600, fontSize: 12.5, color: "var(--warn)", marginBottom: 8 }}
-              >
+              <div style={{ fontWeight: 600, fontSize: 12, color: "var(--warn)", marginBottom: 8 }}>
                 {unpricedItems.length} 个未定价模型
               </div>
               <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
@@ -373,8 +368,8 @@ export function SettingsModal({
           <section style={{ display: "flex", flexDirection: "column", gap: 12 }}>
             <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
               <div className="setting-row">
-                <span style={{ fontSize: 12.5, fontWeight: 500 }}>单价（$/1M tokens）</span>
-                <span className="num text-muted" style={{ fontSize: 11.5 }}>
+                <span style={{ fontSize: 13, fontWeight: 500 }}>单价（$/1M tokens）</span>
+                <span className="num text-data-muted" style={{ fontSize: 11 }}>
                   核对 {draft.checked_on}
                 </span>
               </div>
@@ -415,7 +410,7 @@ export function SettingsModal({
                   <tbody>
                     {Object.entries(draft.openai).map(([name, r]) => (
                       <tr key={name}>
-                        <td className="mono" style={{ fontSize: 11.5 }}>
+                        <td className="mono" style={{ fontSize: 12 }}>
                           {name}
                         </td>
                         <td>
@@ -521,7 +516,7 @@ export function SettingsModal({
                   <tbody>
                     {Object.entries(draft.claude).map(([name, r]) => (
                       <tr key={name}>
-                        <td className="mono" style={{ fontSize: 11 }}>
+                        <td className="mono" style={{ fontSize: 12 }}>
                           {name}
                         </td>
                         <td>
@@ -660,7 +655,7 @@ export function SettingsModal({
             {toast && (
               <span
                 style={{
-                  fontSize: 12.5,
+                  fontSize: 12,
                   color: toast.isError ? "var(--danger)" : "var(--live)",
                 }}
               >

@@ -205,7 +205,7 @@ export function RankBarList({
             >
               <div className="rank-top">
                 <span className="rank-name">{item.label}</span>
-                <span className="num">{item.right}</span>
+                <span className="num rank-val">{item.right}</span>
               </div>
               <div className="hair-track">
                 <div

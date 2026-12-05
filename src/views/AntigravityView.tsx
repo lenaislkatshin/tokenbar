@@ -448,19 +448,19 @@ export function AntigravityView({
                 {s.title}
               </td>
               <td
-                className="text-left"
+                className="text-left text-ink2"
                 title={think && think !== "未记录" ? `${model} · ${think}` : model}
               >
                 {model}
               </td>
-              <td className="num">{fmtInt(s.prompts)}</td>
-              <td className="num">{fmtInt(s.calls)}</td>
-              <td className="num">{fmtInt(s.tools)}</td>
-              <td className="num">{fmtDurationShort(s.active_min)}</td>
+              <td className="num text-ink2">{fmtInt(s.prompts)}</td>
+              <td className="num text-ink2">{fmtInt(s.calls)}</td>
+              <td className="num text-ink2">{fmtInt(s.tools)}</td>
+              <td className="num text-ink2">{fmtDurationShort(s.active_min)}</td>
               <td className="num">
                 <strong>{fmtTok(s.in + s.cr + s.out)}</strong>
               </td>
-              <td className="num text-ink2">{fmtUSD(s.cost)}</td>
+              <td className="num">{fmtUSD(s.cost)}</td>
             </tr>
           );
         }}

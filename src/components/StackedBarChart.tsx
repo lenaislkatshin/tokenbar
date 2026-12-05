@@ -295,7 +295,7 @@ export function StackedBarChart({
             {isWindowed && panMode === "scrollbar" && visibleSpanText && (
               <span
                 className="num"
-                style={{ fontSize: 11.5, color: "var(--muted-data)", flexShrink: 0 }}
+                style={{ fontSize: 11, color: "var(--muted-data)", flexShrink: 0 }}
               >
                 {visibleSpanText}
               </span>
@@ -580,7 +580,7 @@ export function StackedBarChart({
                             <span className="num" style={{ display: "inline-flex", gap: 6 }}>
                               <strong>{formatValue(v)}</strong>
                               {share !== null && (
-                                <span style={{ color: "var(--muted)", fontSize: 11.5 }}>
+                                <span style={{ color: "var(--muted-data)", fontSize: 11 }}>
                                   {share.toFixed(0)}%
                                 </span>
                               )}
@@ -597,7 +597,7 @@ export function StackedBarChart({
                         </div>
                       )}
                       {bin.extra && (
-                        <div style={{ marginTop: 4, fontSize: 11.5, color: "var(--muted)" }}>
+                        <div style={{ marginTop: 4, fontSize: 11, color: "var(--muted)" }}>
                           {bin.extra}
                         </div>
                       )}

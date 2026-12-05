@@ -500,13 +500,13 @@ export function ClaudeView({
               <td className="cell-ellipsis" title={s.title}>
                 {s.title}
               </td>
-              <td className="num">{fmtInt(s.prompts)}</td>
-              <td className="num">{fmtInt(s.reqs)}</td>
-              <td className="num">{fmtDurationShort(s.active_min)}</td>
+              <td className="num text-ink2">{fmtInt(s.prompts)}</td>
+              <td className="num text-ink2">{fmtInt(s.reqs)}</td>
+              <td className="num text-ink2">{fmtDurationShort(s.active_min)}</td>
               <td className="num">
                 <strong>{fmtTok(s.in + s.cw_5m + s.cw_1h + s.cr + s.out)}</strong>
               </td>
-              <td className="num text-ink2">{fmtUSD(s.cost)}</td>
+              <td className="num">{fmtUSD(s.cost)}</td>
             </tr>
           );
         }}

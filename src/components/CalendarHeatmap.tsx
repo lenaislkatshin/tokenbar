@@ -116,7 +116,7 @@ export function CalendarHeatmap({
             display: "inline-flex",
             alignItems: "center",
             gap: 4,
-            fontSize: 11.5,
+            fontSize: 11,
             color: "var(--muted-data)",
           }}
         >
@@ -229,7 +229,7 @@ export function CalendarHeatmap({
                           <span className="num">{formatValue(rawVal)}</span>
                         </div>
                         {(!hasRecord || !inRange) && (
-                          <div style={{ color: "var(--muted)", fontSize: 11.5 }}>
+                          <div style={{ color: "var(--muted)", fontSize: 11 }}>
                             {!hasRecord ? "无记录" : "当前范围外"}
                           </div>
                         )}
