@@ -61,8 +61,6 @@ export function App() {
   const [platform, setPlatform] = useState<PlatformFilter>("all");
   const [modelsViewMode, setModelsViewMode] = useState<ModelsViewMode>("rank");
   const [refreshing, setRefreshing] = useState(false);
-  const [freshUpdate, setFreshUpdate] = useState(false);
-  const [recentDelta, setRecentDelta] = useState<number>(0);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [autostart, setAutostart] = useState(false);
   const [theme, setTheme] = useState<ThemeChoice>(() => {
@@ -73,11 +71,8 @@ export function App() {
     () => window.matchMedia("(prefers-color-scheme: dark)").matches
   );
 
-  const flashTimer = useRef<number | null>(null);
-  const deltaTimer = useRef<number | null>(null);
   const themeTimerRef = useRef<number | null>(null);
   const themeInitializedRef = useRef(false);
-  const lastTodayTokRef = useRef<number | null>(null);
   const mainCanvasRef = useRef<HTMLElement | null>(null);
   const navBtnRefs = useRef<Record<string, HTMLButtonElement | null>>({});
   const navMeasuredRef = useRef(false);
@@ -109,28 +104,8 @@ export function App() {
 
   useEffect(() => {
     return () => {
-      if (flashTimer.current) window.clearTimeout(flashTimer.current);
-      if (deltaTimer.current) window.clearTimeout(deltaTimer.current);
       if (themeTimerRef.current) window.clearTimeout(themeTimerRef.current);
     };
-  }, []);
-
-  const noteUpdate = useCallback((newTodayTok?: number) => {
-    setFreshUpdate(true);
-    if (flashTimer.current) window.clearTimeout(flashTimer.current);
-    flashTimer.current = window.setTimeout(() => setFreshUpdate(false), 1800);
-
-    if (typeof newTodayTok === "number") {
-      if (lastTodayTokRef.current !== null) {
-        const diff = newTodayTok - lastTodayTokRef.current;
-        if (diff > 0) {
-          setRecentDelta(diff);
-          if (deltaTimer.current) window.clearTimeout(deltaTimer.current);
-          deltaTimer.current = window.setTimeout(() => setRecentDelta(0), 8000);
-        }
-      }
-      lastTodayTokRef.current = newTodayTok;
-    }
   }, []);
 
   useEffect(() => {
@@ -159,10 +134,7 @@ export function App() {
     let active = true;
     invoke<DashboardSnapshot>("get_snapshot")
       .then((snap) => {
-        if (active) {
-          lastTodayTokRef.current = snap.live.today_tokens;
-          setData(snap);
-        }
+        if (active) setData(snap);
       })
       .catch((err) => {
         if (active) setError(String(err));
@@ -177,14 +149,13 @@ export function App() {
     const unlistenPromise = listen<DashboardSnapshot>("usage-updated", (event) => {
       if (!active) return;
       setData(event.payload);
-      noteUpdate(event.payload.live.today_tokens);
     });
 
     return () => {
       active = false;
       unlistenPromise.then((fn) => fn());
     };
-  }, [noteUpdate]);
+  }, []);
 
   const handleManualRefresh = useCallback(async () => {
     if (refreshing) return;
@@ -192,13 +163,12 @@ export function App() {
     try {
       const snap = await invoke<DashboardSnapshot>("refresh_now");
       setData(snap);
-      noteUpdate(snap.live.today_tokens);
     } catch (e) {
       setError(String(e));
     } finally {
       setRefreshing(false);
     }
-  }, [refreshing, noteUpdate]);
+  }, [refreshing]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -246,14 +216,12 @@ export function App() {
   const handleSavePricing = async (pricing: PricingTable) => {
     const snap = await invoke<DashboardSnapshot>("save_pricing", { pricing });
     setData(snap);
-    noteUpdate(snap.live.today_tokens);
     return snap.pricing;
   };
 
   const handleResetPricing = async () => {
     const snap = await invoke<DashboardSnapshot>("reset_pricing");
     setData(snap);
-    noteUpdate(snap.live.today_tokens);
     return snap.pricing;
   };
 
@@ -266,34 +234,6 @@ export function App() {
 
   const live = data?.live;
   const todayTokTot = Math.max(1, live?.today_tokens || 0);
-  const topbarRange = (() => {
-    if (!data) return "";
-    if (view === "live") {
-      return `今日 ${data.live.today_date}`;
-    }
-    if (
-      view === "antigravity" ||
-      view === "codex" ||
-      view === "claude" ||
-      view === "zcode" ||
-      view === "dsh"
-    ) {
-      const detail = data[view];
-      return detail.first_day ? `${detail.first_day} – ${detail.today}` : "";
-    }
-    const S = data.summary;
-    if (range === "today") return S.today_date;
-    const rawStart =
-      range === "week"
-        ? S.week_start
-        : range === "d30"
-          ? S.d30_start
-          : range === "d90"
-            ? S.d90_start
-            : S.range_start;
-    const start = rawStart > S.range_start ? rawStart : S.range_start;
-    return `${start} – ${S.range_end}`;
-  })();
 
   return (
     <div className="app-shell">
@@ -384,7 +324,6 @@ export function App() {
                 />
               ))}
             </div>
-            <div className="sf-meta num">{fmtUSD(live.today_cost)}</div>
           </button>
         )}
       </aside>
@@ -394,7 +333,6 @@ export function App() {
           <div className="topbar-inner" data-tauri-drag-region>
             <div className="topbar-title" data-tauri-drag-region>
               <span>{VIEW_TITLES[view]}</span>
-              {topbarRange && <span className="topbar-sub num">{topbarRange}</span>}
             </div>
 
             <div className="topbar-actions">
@@ -409,24 +347,11 @@ export function App() {
                   {unpricedCount} 个未定价
                 </button>
               )}
-              {data && (
-                <span
-                  className={`sync-status ${recentDelta > 0 ? "num" : "mono"} ${freshUpdate || recentDelta > 0 ? "fresh" : ""}`}
-                  title={
-                    recentDelta > 0
-                      ? `刚刚新增 ${fmtTok(recentDelta)} · 最近扫描 ${data.generated_at.slice(11)}`
-                      : `最近扫描 ${data.generated_at.slice(11)} · 今日 ${fmtTok(data.live.today_tokens)} (${fmtUSD(data.live.today_cost)})`
-                  }
-                >
-                  <span className="status-dot" />
-                  {recentDelta > 0 ? `+${fmtTok(recentDelta)}` : data.generated_at.slice(11)}
-                </span>
-              )}
               <button
                 type="button"
                 className="icon-btn"
                 onClick={handleManualRefresh}
-                title="刷新 (⌘R)"
+                title={data ? `刷新 (⌘R) · 最近扫描 ${data.generated_at.slice(11)}` : "刷新 (⌘R)"}
                 aria-label="刷新"
               >
                 <RefreshCw size={14} className={refreshing ? "spin" : ""} />

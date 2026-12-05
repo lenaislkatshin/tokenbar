@@ -250,7 +250,7 @@ select {
 .nav-section {
   position: relative;
   z-index: 1;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 500;
   color: var(--muted);
   padding: 14px 8px 4px;
@@ -329,7 +329,7 @@ select {
 /* 侧栏底部极简贴底实时摘要（无卡片框，与上方导航同距对齐） */
 .sidebar-foot {
   border-top: 1px solid var(--line);
-  padding: 12px 18px 14px;
+  padding: 13px 18px 16px;
   display: flex;
   flex-direction: column;
   gap: 6px;
@@ -377,10 +377,6 @@ select {
   height: 100%;
   transition: width 0.42s var(--ease-out);
 }
-.sf-meta {
-  font-size: 12px;
-  color: var(--ink-2);
-}
 
 /* 右侧主区：极简拖拽工具条 + 滚动内容 */
 .workspace {
@@ -419,11 +415,6 @@ select {
   align-items: baseline;
   gap: 10px;
 }
-.topbar-sub {
-  font-size: 12px;
-  font-weight: 400;
-  color: var(--muted-data);
-}
 
 .topbar-actions {
   display: flex;
@@ -456,31 +447,6 @@ select {
   border-radius: 50%;
   background: var(--warn);
   flex-shrink: 0;
-}
-
-.sync-status {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  font-size: 12px;
-  color: var(--muted-data);
-  margin-right: 8px;
-  padding: 2px 6px;
-  border-radius: var(--r-sm);
-  transition:
-    color 0.25s ease,
-    background 0.25s ease;
-}
-.sync-status.fresh {
-  color: var(--live);
-  background: color-mix(in srgb, var(--live) 9%, transparent);
-}
-.status-dot {
-  width: 5px;
-  height: 5px;
-  border-radius: 50%;
-  background: var(--live);
-  opacity: 0.85;
 }
 
 .icon-btn {
