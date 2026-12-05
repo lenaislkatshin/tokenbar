@@ -1,12 +1,14 @@
 import { ReactNode, useMemo, useState } from "react";
 import { PlatformId, RangeKey } from "../types";
 import {
+  AxisScaleMode,
   fmtDuration,
-  fmtDurationShort,
+  fmtDurationAxis,
   fmtInt,
   fmtTok,
+  fmtTokAxis,
   fmtUSD,
-  fmtUSDCompact,
+  fmtUSDAxis,
   shortProject,
 } from "../utils/format";
 import {
@@ -57,12 +59,19 @@ export function useAgentDetailState<TTokMode extends string>(
 
   const formatAxis = (v: number) =>
     metric === "cost"
-      ? fmtUSDCompact(v)
+      ? fmtUSDAxis(v)
       : metric === "tokens"
-        ? fmtTok(v)
+        ? fmtTokAxis(v)
         : metric === "active"
-          ? fmtDurationShort(v)
+          ? fmtDurationAxis(v)
           : fmtInt(v);
+
+  const axisMode: AxisScaleMode =
+    metric === "active"
+      ? "duration"
+      : metric === "reqs" || metric === "prompts"
+        ? "integer"
+        : "number";
 
   const modelRankBy: "tokens" | "cost" | "reqs" =
     metric === "cost" ? "cost" : metric === "reqs" ? "reqs" : "tokens";
@@ -83,6 +92,7 @@ export function useAgentDetailState<TTokMode extends string>(
     minDay,
     formatMetric,
     formatAxis,
+    axisMode,
     modelRankBy,
   };
 }
@@ -200,7 +210,10 @@ export function RankBarList({
               <div className="hair-track">
                 <div
                   className="hair-fill"
-                  style={{ width: `${(item.value / maxVal) * 100}%`, background: accentVar }}
+                  style={{
+                    width: `${item.value > 0 ? Math.max(0.8, (item.value / maxVal) * 100) : 0}%`,
+                    background: accentVar,
+                  }}
                 />
               </div>
             </div>
@@ -280,6 +293,7 @@ export function AgentCoreSections({
   totalTools,
   formatAxis,
   formatMetric,
+  axisMode,
   onOpenModels,
 }: {
   platform: PlatformId;
@@ -311,6 +325,7 @@ export function AgentCoreSections({
   totalTools: number;
   formatAxis: (v: number) => string;
   formatMetric: (v: number) => string;
+  axisMode: AxisScaleMode;
   onOpenModels: (r: RangeKey) => void;
 }) {
   return (
@@ -349,6 +364,7 @@ export function AgentCoreSections({
               series={trendSeries}
               formatAxis={formatAxis}
               formatValue={formatMetric}
+              axisMode={axisMode}
               height={214}
               viewWidth={580}
               seriesNoun="模型"

@@ -352,6 +352,7 @@ export function AntigravityView({
         totalTools={agg.totalTools}
         formatAxis={st.formatAxis}
         formatMetric={st.formatMetric}
+        axisMode={st.axisMode}
         onOpenModels={onOpenModels}
       />
 
@@ -437,7 +438,7 @@ export function AntigravityView({
           const think = D.thinkings[s.top_think_idx] || "";
           return (
             <tr key={s.id}>
-              <td className="num text-muted">
+              <td className="num text-data-muted">
                 {fmtSessionTime(D.first_day, s.day_idx, s.hour, s.minute)}
               </td>
               <td className="cell-proj" title={proj}>

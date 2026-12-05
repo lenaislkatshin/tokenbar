@@ -323,7 +323,7 @@ export function ModelsView({
                   <div className="rank-item" key={`${r.platform}-${r.model}`} title={itemTip}>
                     <div className="rank-top">
                       <span className="rank-name">
-                        <span className="num text-muted" style={{ fontSize: 11.5, width: 20 }}>
+                        <span className="num text-data-muted" style={{ fontSize: 11.5, width: 20 }}>
                           {String(idx + 1).padStart(2, "0")}
                         </span>
                         <ModelLogo model={r.model} platform={r.platform} size={13} color={mColor} />
@@ -438,7 +438,11 @@ export function ModelsView({
                           {fmtTps(decTps, "short")}
                         </td>
                       )}
-                      {showDecodeCols && <td className="num text-muted">{fmtLatency(ttft)}</td>}
+                      {showDecodeCols && (
+                        <td className={`num ${ttft !== null ? "text-data-muted" : "text-muted"}`}>
+                          {fmtLatency(ttft)}
+                        </td>
+                      )}
                       <td className="num text-ink2">{fmtUSD(r.cost)}</td>
                     </tr>
                   );

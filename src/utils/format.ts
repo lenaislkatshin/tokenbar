@@ -32,6 +32,102 @@ export function fmtTok(v: number): string {
   return fmtInt(v);
 }
 
+function stripTrailingZeros(s: string): string {
+  return s.includes(".") ? s.replace(/\.?0+$/, "") : s;
+}
+
+export function fmtTokAxis(v: number): string {
+  if (v <= 0) return "0";
+  if (v >= 1e9) return stripTrailingZeros((v / 1e9).toFixed(2)) + "B";
+  if (v >= 1e6) return stripTrailingZeros((v / 1e6).toFixed(1)) + "M";
+  if (v >= 1e3) return stripTrailingZeros((v / 1e3).toFixed(1)) + "K";
+  return fmtInt(v);
+}
+
+export function fmtUSDAxis(v: number): string {
+  if (v <= 0) return "$0";
+  if (v >= 1000) return "$" + stripTrailingZeros((v / 1000).toFixed(2)) + "K";
+  if (v >= 100) return "$" + Math.round(v);
+  if (v >= 10) return "$" + stripTrailingZeros(v.toFixed(1));
+  if (v >= 1) return "$" + stripTrailingZeros(v.toFixed(2));
+  if (v >= 0.01) return "$" + stripTrailingZeros(v.toFixed(3));
+  return "$" + stripTrailingZeros(v.toFixed(4));
+}
+
+export function fmtDurationAxis(minutes: number): string {
+  if (minutes <= 0) return "0";
+  if (minutes < 60) return `${Math.round(minutes)}m`;
+  return `${stripTrailingZeros((minutes / 60).toFixed(1))}h`;
+}
+
+export type AxisScaleMode = "number" | "integer" | "duration";
+
+export interface NiceAxisScale {
+  max: number;
+  ticks: number[];
+}
+
+const NICE_STEP_MULTS = [1, 1.5, 2, 2.5, 3, 5];
+const DURATION_BASE_STEPS = [5, 10, 15, 20, 30, 60, 120, 180, 240, 300, 360, 480, 600, 720];
+
+function findNiceStep(rawStep: number, integerOnly: boolean): number {
+  if (rawStep <= 0) return 1;
+  const exp = Math.floor(Math.log10(rawStep));
+  for (let e = exp; e <= exp + 1; e++) {
+    const pow = 10 ** e;
+    for (const m of NICE_STEP_MULTS) {
+      const cand = Number((m * pow).toPrecision(12));
+      if (integerOnly && (!Number.isInteger(cand) || cand < 1)) continue;
+      if (cand >= rawStep - 1e-12) return cand;
+    }
+  }
+  return Number((10 ** (exp + 1)).toPrecision(12));
+}
+
+function findNiceDurationStep(rawStep: number): number {
+  for (const step of DURATION_BASE_STEPS) {
+    if (step >= rawStep - 1e-12) return step;
+  }
+  return findNiceStep(rawStep / 60, true) * 60;
+}
+
+/** 计算视觉友好的等差纵轴刻度（优先 3 段，显著减少顶部空白时切 4 段） */
+export function buildNiceAxisTicks(rawMax: number, mode: AxisScaleMode = "number"): NiceAxisScale {
+  if (!Number.isFinite(rawMax) || rawMax <= 0) {
+    return { max: 0, ticks: [0] };
+  }
+  if ((mode === "integer" || mode === "duration") && rawMax <= 4) {
+    const segs = Math.max(1, Math.ceil(rawMax));
+    return {
+      max: segs,
+      ticks: Array.from({ length: segs + 1 }, (_, i) => i),
+    };
+  }
+
+  let bestSegs = 3;
+  let bestStep = 0;
+  let bestTop = Infinity;
+
+  for (const segs of [3, 4]) {
+    const rawStep = rawMax / segs;
+    const step =
+      mode === "duration"
+        ? findNiceDurationStep(rawStep)
+        : findNiceStep(rawStep, mode === "integer");
+    const top = Number((step * segs).toPrecision(12));
+    if (top < bestTop - 1e-12) {
+      bestTop = top;
+      bestStep = step;
+      bestSegs = segs;
+    }
+  }
+
+  const ticks = Array.from({ length: bestSegs + 1 }, (_, i) =>
+    Number((bestStep * i).toPrecision(12))
+  );
+  return { max: bestTop, ticks };
+}
+
 export function fmtPct(v: number): string {
   if (v <= 0) return "0%";
   if (v < 0.1) return "<0.1%";
@@ -240,7 +336,7 @@ export function toggleSeriesSelection(
 
 export const ALL_PLATFORMS: PlatformId[] = ["antigravity", "codex", "claude", "zcode", "dsh"];
 
-export const STACK_ORDER: PlatformId[] = ["claude", "codex", "antigravity", "zcode", "dsh"];
+export const STACK_ORDER: PlatformId[] = ALL_PLATFORMS;
 
 export const PLATFORM_META: Record<
   PlatformId,

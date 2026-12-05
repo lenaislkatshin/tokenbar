@@ -577,7 +577,7 @@ export function TokenBreakdownPane({
       </div>
 
       <div
-        className="num text-muted"
+        className="num text-data-muted"
         style={{
           display: "grid",
           gridTemplateColumns: gridCols,
@@ -615,7 +615,7 @@ export function TokenBreakdownPane({
               {fmtTok(p.tok)}
             </strong>
             <span
-              className="num text-right text-muted"
+              className="num text-right text-data-muted"
               style={{ fontSize: 11.5, whiteSpace: "nowrap" }}
             >
               {fmtPct(p.tokPct)}
@@ -624,7 +624,7 @@ export function TokenBreakdownPane({
               {fmtUSD(p.cost)}
             </span>
             <span
-              className="num text-right text-muted"
+              className="num text-right text-data-muted"
               style={{ fontSize: 11.5, whiteSpace: "nowrap" }}
             >
               {hasCost ? fmtPct(p.costPct) : "—"}
@@ -673,7 +673,7 @@ export function SessionLengthChart({
               height: "100%",
             }}
           >
-            <span className="num text-muted" style={{ fontSize: 11.5, marginBottom: 4 }}>
+            <span className="num text-data-muted" style={{ fontSize: 11.5, marginBottom: 4 }}>
               {b.count > 0 ? b.count : ""}
             </span>
             <div
@@ -685,7 +685,7 @@ export function SessionLengthChart({
                 opacity: b.count > 0 ? 0.88 : 0.14,
               }}
             />
-            <span className="num text-muted" style={{ fontSize: 11, marginTop: 6 }}>
+            <span className="num text-data-muted" style={{ fontSize: 11, marginTop: 6 }}>
               {b.label}
             </span>
           </div>

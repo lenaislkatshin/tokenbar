@@ -3,12 +3,18 @@ import assert from "node:assert/strict";
 import {
   aggregateDailyToMonthly,
   aggregateDailyToWeekly,
+  ALL_PLATFORMS,
+  buildNiceAxisTicks,
   compareNullableNum,
   fmtDuration,
+  fmtDurationAxis,
   fmtPct,
   fmtSessionTime,
+  fmtTokAxis,
+  fmtUSDAxis,
   fmtUSDCompact,
   resolveActiveSeriesKeys,
+  STACK_ORDER,
   toggleSeriesSelection,
 } from "../src/utils/format.ts";
 
@@ -91,5 +97,59 @@ describe("format 工具函数", () => {
     assert.deepEqual(sel, []);
     // 仅有单个有效系列时始终视为全显
     assert.equal(resolveActiveSeriesKeys(["codex"], ["codex"]), null);
+  });
+
+  it("STACK_ORDER 与 ALL_PLATFORMS 保持统一顺序", () => {
+    assert.deepEqual(STACK_ORDER, ALL_PLATFORMS);
+  });
+
+  it("buildNiceAxisTicks 生成等差整洁纵轴刻度", () => {
+    assert.deepEqual(buildNiceAxisTicks(0), { max: 0, ticks: [0] });
+    assert.deepEqual(buildNiceAxisTicks(523_500_000), {
+      max: 600_000_000,
+      ticks: [0, 200_000_000, 400_000_000, 600_000_000],
+    });
+    assert.deepEqual(buildNiceAxisTicks(880_000_000), {
+      max: 900_000_000,
+      ticks: [0, 300_000_000, 600_000_000, 900_000_000],
+    });
+    assert.deepEqual(buildNiceAxisTicks(44_100_000), {
+      max: 45_000_000,
+      ticks: [0, 15_000_000, 30_000_000, 45_000_000],
+    });
+    assert.deepEqual(buildNiceAxisTicks(18.2), {
+      max: 20,
+      ticks: [0, 5, 10, 15, 20],
+    });
+    // 整数模式不出现小数刻度
+    assert.deepEqual(buildNiceAxisTicks(2, "integer"), { max: 2, ticks: [0, 1, 2] });
+    assert.deepEqual(buildNiceAxisTicks(12, "integer"), { max: 12, ticks: [0, 3, 6, 9, 12] });
+    // 时长模式按整分或整小时取整
+    assert.deepEqual(buildNiceAxisTicks(45, "duration"), { max: 45, ticks: [0, 15, 30, 45] });
+    assert.deepEqual(buildNiceAxisTicks(140, "duration"), { max: 180, ticks: [0, 60, 120, 180] });
+    assert.deepEqual(buildNiceAxisTicks(210, "duration"), {
+      max: 240,
+      ticks: [0, 60, 120, 180, 240],
+    });
+  });
+
+  it("轴刻度格式化省略无意义的尾部 .0", () => {
+    assert.equal(fmtTokAxis(0), "0");
+    assert.equal(fmtTokAxis(200_000_000), "200M");
+    assert.equal(fmtTokAxis(1_500_000), "1.5M");
+    assert.equal(fmtTokAxis(1_000_000_000), "1B");
+    assert.equal(fmtTokAxis(1_250_000_000), "1.25B");
+
+    assert.equal(fmtUSDAxis(0), "$0");
+    assert.equal(fmtUSDAxis(0.05), "$0.05");
+    assert.equal(fmtUSDAxis(2.5), "$2.5");
+    assert.equal(fmtUSDAxis(20), "$20");
+    assert.equal(fmtUSDAxis(1500), "$1.5K");
+    assert.equal(fmtUSDAxis(2000), "$2K");
+
+    assert.equal(fmtDurationAxis(0), "0");
+    assert.equal(fmtDurationAxis(30), "30m");
+    assert.equal(fmtDurationAxis(60), "1h");
+    assert.equal(fmtDurationAxis(90), "1.5h");
   });
 });

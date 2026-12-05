@@ -8,9 +8,10 @@ import {
   fmtPct,
   fmtRelative,
   fmtTok,
+  fmtTokAxis,
   fmtTps,
   fmtUSD,
-  fmtUSDCompact,
+  fmtUSDAxis,
   PLATFORM_META,
   shortProject,
   STACK_ORDER,
@@ -294,11 +295,12 @@ export function LiveView({ data, onNavigate }: LiveViewProps) {
           bins={rollingBins}
           series={CHART_SERIES}
           formatAxis={(v) =>
-            metric === "cost" ? fmtUSDCompact(v) : metric === "tok" ? fmtTok(v) : fmtInt(v)
+            metric === "cost" ? fmtUSDAxis(v) : metric === "tok" ? fmtTokAxis(v) : fmtInt(v)
           }
           formatValue={(v) =>
             metric === "cost" ? fmtUSD(v) : metric === "tok" ? fmtTok(v) : fmtInt(v)
           }
+          axisMode={metric === "n" ? "integer" : "number"}
           height={200}
           trimEmptyEdges={false}
           seriesNoun="平台"
@@ -362,7 +364,7 @@ export function LiveView({ data, onNavigate }: LiveViewProps) {
                         <strong>{fmtTok(s.tokens)}</strong>
                       </td>
                       <td className="num text-ink2">{fmtUSD(s.cost)}</td>
-                      <td className="num text-muted">{fmtRelative(s.last_ts_ms, nowMs)}</td>
+                      <td className="num text-data-muted">{fmtRelative(s.last_ts_ms, nowMs)}</td>
                     </tr>
                   );
                 })}
@@ -409,7 +411,7 @@ export function LiveView({ data, onNavigate }: LiveViewProps) {
                 <div key={`${ev.ts_ms}-${ev.platform}-${i}`} className="event-row">
                   <span
                     className="mono"
-                    style={{ fontSize: 12, color: isFresh ? "var(--live)" : "var(--muted)" }}
+                    style={{ fontSize: 12, color: isFresh ? "var(--live)" : "var(--muted-data)" }}
                   >
                     {ev.time_label}
                   </span>
@@ -429,7 +431,7 @@ export function LiveView({ data, onNavigate }: LiveViewProps) {
                     className="truncate text-ink2"
                     title={`${ev.project} · ${ev.session_title}`}
                   >
-                    <span className="text-muted">{shortProject(ev.project)}</span>
+                    <span className="text-data-muted">{shortProject(ev.project)}</span>
                     {ev.session_title ? ` · ${ev.session_title}` : ""}
                   </span>
                   <span className="num text-right" style={{ fontWeight: 600 }}>

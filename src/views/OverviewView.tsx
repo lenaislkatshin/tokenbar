@@ -9,8 +9,9 @@ import {
   fmtInt,
   fmtPct,
   fmtTok,
+  fmtTokAxis,
   fmtUSD,
-  fmtUSDCompact,
+  fmtUSDAxis,
   PLATFORM_META,
   STACK_ORDER,
 } from "../utils/format";
@@ -56,8 +57,10 @@ export function OverviewView({
   const [chartMode, setChartMode] = useState<TrendGrain>("daily");
   const [metric, setMetric] = useState<TrendMetric>("tok");
   const [topModelMetric, setTopModelMetric] = useState<TopModelMetric>("tok");
+  const [hoveredPlat, setHoveredPlat] = useState<PlatformId | null>(null);
 
   const S = data.summary;
+  const activeHoveredPlat = platform === "all" ? hoveredPlat : null;
   const activePids = useMemo<PlatformId[]>(
     () => (platform === "all" ? ALL_PLATFORMS : [platform]),
     [platform]
@@ -172,7 +175,7 @@ export function OverviewView({
   }, [chartMode, metric, filteredDaily, activePids]);
 
   const formatAxis = (v: number) =>
-    metric === "cost" ? fmtUSDCompact(v) : metric === "tok" ? fmtTok(v) : fmtInt(v);
+    metric === "cost" ? fmtUSDAxis(v) : metric === "tok" ? fmtTokAxis(v) : fmtInt(v);
   const formatVal = (v: number) =>
     metric === "cost" ? fmtUSD(v) : metric === "tok" ? fmtTok(v) : fmtInt(v);
 
@@ -271,19 +274,27 @@ export function OverviewView({
         </div>
 
         <div className="proportion-ruler">
-          {STACK_ORDER.filter((pid) => {
+          {ALL_PLATFORMS.filter((pid) => {
             const b = agg.byP[pid];
             return activePids.includes(pid) && b.in + b.cr + b.cw + b.out > 0;
           }).map((pid) => {
             const b = agg.byP[pid];
             const tok = b.in + b.cr + b.cw + b.out;
+            const share = (tok / tokSum) * 100;
+            const interactive = platform === "all";
+            const dimmed = activeHoveredPlat !== null && activeHoveredPlat !== pid;
             return (
               <span
                 key={pid}
+                className={interactive ? `is-interactive ${dimmed ? "is-dimmed" : ""}` : undefined}
                 style={{
-                  width: `${Math.max(0.4, (tok / tokSum) * 100)}%`,
+                  width: `${Math.max(0.4, share)}%`,
                   background: PLATFORM_META[pid].cssVar,
                 }}
+                title={`${PLATFORM_META[pid].name} · ${fmtTok(tok)} (${fmtPct(share)})`}
+                onMouseEnter={interactive ? () => setHoveredPlat(pid) : undefined}
+                onMouseLeave={interactive ? () => setHoveredPlat(null) : undefined}
+                onClick={interactive ? () => onNavigate(pid) : undefined}
               />
             );
           })}
@@ -297,14 +308,19 @@ export function OverviewView({
             const tok = b.in + b.cr + b.cw + b.out;
             const share = selected ? (tok / tokSum) * 100 : 0;
             const sessCnt = S.sessions[pid]?.[range] || 0;
+            const isActive = activeHoveredPlat === pid;
 
             return (
               <div className="lcol" key={pid}>
                 <button
                   type="button"
-                  className="plat-strip-btn"
+                  className={`plat-strip-btn ${isActive ? "is-active" : ""}`}
                   style={{ opacity: selected ? 1 : 0.32 }}
                   onClick={() => onNavigate(pid)}
+                  onMouseEnter={() => {
+                    if (platform === "all" && tok > 0) setHoveredPlat(pid);
+                  }}
+                  onMouseLeave={() => setHoveredPlat(null)}
                   title={`${pm.name} · ${fmtTok(tok)} (${fmtPct(share)}) · ${fmtUSD(b.cost)} · ${fmtInt(b.n)} 次请求 · ${fmtInt(sessCnt)} 会话`}
                 >
                   <div
@@ -320,7 +336,7 @@ export function OverviewView({
                       <PlatformLogo platform={pid} size={14} />
                       {pm.navName}
                     </span>
-                    <span className="num text-muted" style={{ fontSize: 11.5, flexShrink: 0 }}>
+                    <span className="num text-data-muted" style={{ fontSize: 11.5, flexShrink: 0 }}>
                       {fmtPct(share)}
                     </span>
                   </div>
@@ -385,6 +401,7 @@ export function OverviewView({
           series={CHART_SERIES}
           formatAxis={formatAxis}
           formatValue={formatVal}
+          axisMode={metric === "n" ? "integer" : "number"}
           height={224}
           maxVisibleBins={365}
           panMode="scrollbar"

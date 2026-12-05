@@ -7,18 +7,43 @@ interface SparklineProps {
 
 export function Sparkline({ values, color, width = 76, height = 22 }: SparklineProps) {
   if (!values.length) return null;
-  const max = Math.max(1e-9, ...values);
+  const rawMax = Math.max(0, ...values);
   const padX = 2;
   const padY = 2.5;
   const usableW = Math.max(1, width - padX * 2);
   const usableH = height - padY * 2;
+  const baseY = padY + usableH;
+
+  // 窗口内全为 0 时渲染克制虚线基线，避免带末端实心点的平线被误读为稳定消耗
+  if (rawMax <= 0) {
+    return (
+      <svg
+        width={width}
+        height={height}
+        viewBox={`0 0 ${width} ${height}`}
+        style={{ overflow: "visible", flexShrink: 0 }}
+      >
+        <line
+          x1={padX}
+          y1={baseY}
+          x2={width - padX}
+          y2={baseY}
+          stroke="var(--line-strong)"
+          strokeWidth="1"
+          strokeDasharray="2 2.5"
+          opacity="0.72"
+        />
+      </svg>
+    );
+  }
+
   const stepX = values.length > 1 ? usableW / (values.length - 1) : usableW;
 
   const pts = values.map(
     (v, i) =>
       [
         values.length === 1 ? width - padX : padX + i * stepX,
-        padY + usableH * (1 - v / max),
+        padY + usableH * (1 - v / rawMax),
       ] as const
   );
   const linePath = pts

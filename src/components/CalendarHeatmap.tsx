@@ -117,7 +117,7 @@ export function CalendarHeatmap({
             alignItems: "center",
             gap: 4,
             fontSize: 11.5,
-            color: "var(--muted)",
+            color: "var(--muted-data)",
           }}
         >
           <span>少</span>
@@ -160,7 +160,7 @@ export function CalendarHeatmap({
                 x={nearRight ? gridRight : rawX}
                 y={11}
                 textAnchor={nearRight ? "end" : "start"}
-                fill="var(--muted)"
+                fill="var(--muted-data)"
                 style={{ fontSize: 11, fontFamily: "var(--sans)" }}
               >
                 {m.label}
@@ -175,7 +175,7 @@ export function CalendarHeatmap({
                 y={padT + r * step + cell / 2}
                 textAnchor="end"
                 dominantBaseline="middle"
-                fill="var(--muted)"
+                fill="var(--muted-data)"
                 style={{ fontSize: 11 }}
               >
                 {lbl}

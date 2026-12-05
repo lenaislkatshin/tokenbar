@@ -58,7 +58,7 @@ export function WeekdayHourMatrix({
               x={padL + hr * (cellW + gap) + cellW / 2}
               y={10}
               textAnchor="middle"
-              fill="var(--muted)"
+              fill="var(--muted-data)"
               style={{
                 fontSize: 10.5,
                 fontFamily: "var(--sans)",
@@ -72,7 +72,7 @@ export function WeekdayHourMatrix({
             x={svgW}
             y={10}
             textAnchor="end"
-            fill="var(--muted)"
+            fill="var(--muted-data)"
             style={{ fontSize: 10, fontFamily: "var(--sans)" }}
           >
             合计
@@ -87,7 +87,7 @@ export function WeekdayHourMatrix({
                   y={padT + w * (cellH + gap) + cellH / 2}
                   textAnchor="end"
                   dominantBaseline="middle"
-                  fill={isBusiest ? "var(--ink)" : "var(--muted)"}
+                  fill={isBusiest ? "var(--ink)" : "var(--muted-data)"}
                   style={{ fontSize: 10.5, fontWeight: isBusiest ? 500 : 400 }}
                 >
                   {dayLbl}
@@ -140,7 +140,7 @@ export function WeekdayHourMatrix({
                   y={padT + w * (cellH + gap) + cellH / 2}
                   textAnchor="end"
                   dominantBaseline="middle"
-                  fill={isBusiest ? "var(--ink)" : "var(--muted)"}
+                  fill={isBusiest ? "var(--ink)" : "var(--muted-data)"}
                   style={{
                     fontSize: 10,
                     fontFamily: "var(--sans)",

@@ -1,6 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ChevronLeft, ChevronRight } from "lucide-react";
-import { resolveActiveSeriesKeys, toggleSeriesSelection } from "../utils/format";
+import {
+  AxisScaleMode,
+  buildNiceAxisTicks,
+  resolveActiveSeriesKeys,
+  toggleSeriesSelection,
+} from "../utils/format";
 import { BrandGlyph, BrandLogo } from "./PlatformLogo";
 import { FloatingTooltip, TooltipState } from "./Tooltip";
 
@@ -24,6 +29,7 @@ interface StackedBarChartProps {
   series: ChartSeriesDef[];
   formatAxis: (v: number) => string;
   formatValue: (v: number) => string;
+  axisMode?: AxisScaleMode;
   height?: number;
   viewWidth?: number;
   maxLegendItems?: number;
@@ -41,6 +47,7 @@ export function StackedBarChart({
   series,
   formatAxis,
   formatValue,
+  axisMode = "number",
   height = 236,
   viewWidth = 900,
   maxLegendItems = 5,
@@ -182,10 +189,10 @@ export function StackedBarChart({
     return () => el.removeEventListener("wheel", onWheel);
   }, [isWindowed, windowSize, setPan]);
 
-  const maxV = useMemo(() => {
-    const m = visibleBins.reduce((acc, b) => Math.max(acc, binTotalOf(b)), 0);
-    return m > 0 ? m * 1.06 : 0;
-  }, [visibleBins, binTotalOf]);
+  const { max: maxV, ticks } = useMemo(() => {
+    const rawMax = visibleBins.reduce((acc, b) => Math.max(acc, binTotalOf(b)), 0);
+    return buildNiceAxisTicks(rawMax, axisMode);
+  }, [visibleBins, binTotalOf, axisMode]);
 
   const legendSeries = useMemo(() => {
     if (!showLegend || nonZeroSeries.length <= 1) return [];
@@ -288,7 +295,7 @@ export function StackedBarChart({
             {isWindowed && panMode === "scrollbar" && visibleSpanText && (
               <span
                 className="num"
-                style={{ fontSize: 11.5, color: "var(--muted)", flexShrink: 0 }}
+                style={{ fontSize: 11.5, color: "var(--muted-data)", flexShrink: 0 }}
               >
                 {visibleSpanText}
               </span>
@@ -337,7 +344,6 @@ export function StackedBarChart({
   const barW = Math.min(24, Math.max(0.6, stepW * 0.64));
   const maxLabels = viewW <= 640 ? 7 : 10;
   const stride = Math.max(1, Math.ceil(visibleBins.length / maxLabels));
-  const ticks = [0, 0.333, 0.667, 1];
   const highlightSeriesKey =
     hoverSeries && (!activeSet || activeSet.has(hoverSeries)) ? hoverSeries : null;
   const safeMaxV = maxV > 0 ? maxV : 1;
@@ -434,7 +440,8 @@ export function StackedBarChart({
         onPointerCancel={handlePointerEnd}
       >
         {/* Y 轴刻线 */}
-        {ticks.map((r, ti) => {
+        {ticks.map((tickVal, ti) => {
+          const r = maxV > 0 ? tickVal / maxV : 0;
           const y = padT + plotH * (1 - r);
           return (
             <g key={ti}>
@@ -451,14 +458,14 @@ export function StackedBarChart({
                 y={y}
                 textAnchor="end"
                 dominantBaseline="middle"
-                fill="var(--muted)"
+                fill="var(--muted-data)"
                 style={{
                   fontSize: 11,
                   fontFamily: "var(--sans)",
                   fontVariantNumeric: "tabular-nums",
                 }}
               >
-                {maxV > 0 || ti === 0 ? formatAxis(maxV * r) : ""}
+                {maxV > 0 || ti === 0 ? formatAxis(tickVal) : ""}
               </text>
             </g>
           );
@@ -648,7 +655,7 @@ export function StackedBarChart({
                     }
                     y={padT + plotH + 16}
                     textAnchor={isLast && cx + 16 > viewW ? "end" : "middle"}
-                    fill={isHover ? "var(--ink)" : "var(--muted)"}
+                    fill={isHover ? "var(--ink)" : "var(--muted-data)"}
                     style={{
                       fontSize: 11,
                       fontFamily: "var(--sans)",
