@@ -1736,19 +1736,6 @@ tfoot td {
   }
 }
 
-/* 全宽趋势图标题与内联图例同行排布 */
-.chart-head-left {
-  display: flex;
-  align-items: center;
-  gap: 16px;
-  min-width: 0;
-  flex-wrap: wrap;
-}
-.chart-legend-inline {
-  margin-bottom: 0;
-  min-height: 0;
-}
-
 /* 堆叠图交互图例（锁定单行，保持与右侧 Top 6 模型排名等高） */
 .chart-legend {
   display: flex;
@@ -1757,6 +1744,19 @@ tfoot td {
   gap: 8px;
   margin-bottom: 10px;
   min-height: 21px;
+}
+
+/* 全宽趋势图标题与内联图例同行排布（置于 .chart-legend 之后以清零底部外边距） */
+.chart-head-left {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  min-width: 0;
+  flex-wrap: wrap;
+}
+.chart-legend.chart-legend-inline {
+  margin-bottom: 0;
+  min-height: 0;
 }
 .chart-legend-items {
   display: flex;
