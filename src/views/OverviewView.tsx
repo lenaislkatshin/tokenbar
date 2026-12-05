@@ -56,6 +56,7 @@ export function OverviewView({
 }: OverviewViewProps) {
   const [chartMode, setChartMode] = useState<TrendGrain>("daily");
   const [metric, setMetric] = useState<TrendMetric>("tok");
+  const [hideEmptyDays, setHideEmptyDays] = useState(false);
   const [topModelMetric, setTopModelMetric] = useState<TopModelMetric>("tok");
   const [hoveredPlat, setHoveredPlat] = useState<PlatformId | null>(null);
 
@@ -377,6 +378,17 @@ export function OverviewView({
         <div className="band-head">
           <h2 className="band-title">{trendTitleOf(chartMode)}</h2>
           <div className="toolbar-row">
+            <button
+              type="button"
+              aria-pressed={hideEmptyDays}
+              className={`seg-toggle-btn ${hideEmptyDays ? "active" : ""}`}
+              onClick={() => setHideEmptyDays((v) => !v)}
+            >
+              <span className="seg-label" data-label="隐藏空日期">
+                隐藏空日期
+              </span>
+            </button>
+            <span className="seg-sep" />
             <SegmentedControl<TrendGrain>
               value={chartMode}
               onChange={setChartMode}
@@ -405,6 +417,7 @@ export function OverviewView({
           formatAxis={formatAxis}
           formatValue={formatVal}
           axisMode={metric === "n" ? "integer" : "number"}
+          hideEmptyBins={hideEmptyDays}
           height={224}
           maxVisibleBins={365}
           panMode="scrollbar"

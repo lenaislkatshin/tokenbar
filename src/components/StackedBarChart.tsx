@@ -36,6 +36,7 @@ interface StackedBarChartProps {
   maxVisibleBins?: number;
   panMode?: "arrows" | "scrollbar";
   trimEmptyEdges?: boolean;
+  hideEmptyBins?: boolean;
   emptyText?: string;
   showLegend?: boolean;
   seriesNoun?: string;
@@ -54,6 +55,7 @@ export function StackedBarChart({
   maxVisibleBins = 180,
   panMode = "arrows",
   trimEmptyEdges = true,
+  hideEmptyBins = false,
   emptyText = "当前范围暂无记录",
   showLegend = false,
   seriesNoun = "系列",
@@ -114,9 +116,23 @@ export function StackedBarChart({
     [activeSet]
   );
 
-  // 筛选单一平台或组合部分系列时裁掉首尾大段空白日期，保留区间内的空日期，让有效趋势自然铺满
-  const { displayBins, trimOffset } = useMemo(() => {
-    if (!trimEmptyEdges || bins.length === 0) return { displayBins: bins, trimOffset: 0 };
+  // 支持按需隐藏所有零值周期，或在保留中间空日期时裁掉首尾大段空白，让有效趋势自然铺满
+  const { displayBins, origIndices } = useMemo(() => {
+    if (bins.length === 0) return { displayBins: bins, origIndices: [] as number[] };
+    if (hideEmptyBins) {
+      const kept: ChartBin[] = [];
+      const indices: number[] = [];
+      for (let i = 0; i < bins.length; i++) {
+        if (binTotalOf(bins[i]) > 0) {
+          kept.push(bins[i]);
+          indices.push(i);
+        }
+      }
+      return { displayBins: kept, origIndices: indices };
+    }
+    if (!trimEmptyEdges) {
+      return { displayBins: bins, origIndices: bins.map((_, i) => i) };
+    }
     let first = -1;
     let last = -1;
     for (let i = 0; i < bins.length; i++) {
@@ -125,12 +141,15 @@ export function StackedBarChart({
         last = i;
       }
     }
-    if (first === -1) return { displayBins: bins, trimOffset: 0 };
+    if (first === -1) return { displayBins: bins, origIndices: bins.map((_, i) => i) };
     const trailingEmpty = bins.length - 1 - last;
     const end = activeSet !== null || trailingEmpty > 7 ? last + 1 : bins.length;
-    if (first === 0 && end === bins.length) return { displayBins: bins, trimOffset: 0 };
-    return { displayBins: bins.slice(first, end), trimOffset: first };
-  }, [bins, binTotalOf, activeSet, trimEmptyEdges]);
+    const sliced = first === 0 && end === bins.length ? bins : bins.slice(first, end);
+    return {
+      displayBins: sliced,
+      origIndices: sliced.map((_, i) => first + i),
+    };
+  }, [bins, binTotalOf, activeSet, trimEmptyEdges, hideEmptyBins]);
 
   const totalBins = displayBins.length;
   const windowSize = maxVisibleBins > 0 && totalBins > maxVisibleBins ? maxVisibleBins : totalBins;
@@ -534,7 +553,9 @@ export function StackedBarChart({
                 transition: "opacity 0.16s var(--ease-out)",
               }}
               onClick={() => {
-                if (!dragRef.current?.moved) onSelectBin?.(bin, trimOffset + startIdx + idx);
+                if (!dragRef.current?.moved) {
+                  onSelectBin?.(bin, origIndices[startIdx + idx] ?? startIdx + idx);
+                }
               }}
               onMouseMove={(e) => {
                 if (dragRef.current?.moved) return;

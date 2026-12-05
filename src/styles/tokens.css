@@ -676,6 +676,34 @@ select {
   background: var(--surface-2);
 }
 
+/* 与 seg-soft 视觉一致的独立轻量开关按钮 */
+.seg-toggle-btn {
+  border: 0;
+  background: transparent;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 400;
+  padding: 4px 8px;
+  border-radius: var(--r-sm);
+  line-height: 1.35;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  white-space: nowrap;
+  transition:
+    background 0.16s var(--ease-out),
+    color 0.16s var(--ease-out);
+}
+.seg-toggle-btn:hover:not(.active) {
+  background: var(--surface-2);
+  color: var(--ink);
+}
+.seg-toggle-btn.active {
+  background: var(--surface-hover);
+  color: var(--ink);
+  font-weight: 600;
+}
+
 .seg-tabs .seg-btn {
   font-size: 13px;
   padding: 11px 8px;
