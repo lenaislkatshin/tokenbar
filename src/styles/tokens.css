@@ -329,10 +329,10 @@ select {
 /* 侧栏底部极简贴底实时摘要（无卡片框，与上方导航同距对齐） */
 .sidebar-foot {
   border-top: 1px solid var(--line);
-  padding: 14px 18px 17px;
+  padding: 16px 18px 18px;
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 10px;
   background: transparent;
   border-left: 0;
   border-right: 0;
@@ -351,6 +351,7 @@ select {
   justify-content: space-between;
   align-items: center;
   font-size: 12px;
+  line-height: 1;
   color: var(--ink-2);
 }
 .sf-amount {
@@ -359,7 +360,7 @@ select {
   font-weight: 600;
   letter-spacing: -0.025em;
   color: var(--ink);
-  line-height: 1.15;
+  line-height: 1;
   font-variant-numeric: tabular-nums;
 }
 .sf-amount .num {
@@ -371,7 +372,6 @@ select {
   display: flex;
   gap: 1px;
   overflow: hidden;
-  margin-top: 8px;
 }
 .sf-meter > span {
   height: 100%;
