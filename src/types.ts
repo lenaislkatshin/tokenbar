@@ -27,6 +27,7 @@ export interface PricingTable {
   claude: Record<string, ClaudeRate>;
   zcode: Record<string, StandardRate>;
   deepseek: Record<string, StandardRate>;
+  kimi: Record<string, StandardRate>;
   minimax: Record<string, StandardRate>;
 }
 
@@ -37,7 +38,7 @@ export interface AppPreferences {
   enabled_platforms: PlatformId[];
 }
 
-export type PlatformId = "antigravity" | "claude" | "codex" | "dsh" | "minimax" | "zcode";
+export type PlatformId = "antigravity" | "claude" | "codex" | "dsh" | "kimi" | "minimax" | "zcode";
 export type PlatformFilter = "all" | PlatformId;
 export type RangeKey = "all" | "d90" | "d30" | "week" | "today";
 export type PlatformMap<T> = Record<PlatformId, T>;
@@ -114,6 +115,7 @@ export interface SummaryDailyRow {
   claude: PlatformDayBucket;
   codex: PlatformDayBucket;
   dsh: PlatformDayBucket;
+  kimi: PlatformDayBucket;
   minimax: PlatformDayBucket;
   zcode: PlatformDayBucket;
 }
@@ -488,6 +490,59 @@ export interface MinimaxDetail {
   sessions: MinimaxSessionRow[];
 }
 
+export interface KimiSessionRow extends BaseSessionRow {
+  reqs: number;
+  tools: number;
+  in: number;
+  cr: number;
+  cw: number;
+  out: number;
+  top_model_idx: number;
+  top_think_idx: number;
+}
+
+export type KimiUsageRow = readonly [
+  dayIdx: number,
+  hour: number,
+  projIdx: number,
+  modelIdx: number,
+  thinkIdx: number,
+  n: number,
+  inp: number,
+  cr: number,
+  cw: number,
+  out: number,
+  cost: number,
+  ci: number,
+  ccr: number,
+  ccw: number,
+  co: number,
+  cacheSaved: number,
+  tpsOut: number,
+  tpsMs: number,
+  decOut: number,
+  decMs: number,
+  ttftMs: number,
+  ttftN: number,
+];
+
+export interface KimiDetail {
+  first_day: string;
+  today: string;
+  day_count: number;
+  projects: string[];
+  models: string[];
+  thinkings: string[];
+  tools: [string, string][];
+  usage: KimiUsageRow[];
+  prompts: [dayIdx: number, hour: number, projIdx: number, cnt: number][];
+  active: [dayIdx: number, hour: number, projIdx: number, mins: number][];
+  tool_calls: [dayIdx: number, projIdx: number, toolIdx: number, cnt: number][];
+  events: [dayIdx: number, compactions: number, aborts: number, errors: number][];
+  session_days: [dayIdx: number, sessIdx: number][];
+  sessions: KimiSessionRow[];
+}
+
 export interface DashboardSnapshot {
   generated_at: string;
   pricing: PricingTable;
@@ -498,6 +553,7 @@ export interface DashboardSnapshot {
   claude: ClaudeDetail;
   codex: CodexDetail;
   dsh: DshDetail;
+  kimi: KimiDetail;
   minimax: MinimaxDetail;
   zcode: ZcodeDetail;
 }

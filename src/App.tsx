@@ -26,11 +26,21 @@ import { CodexView } from "./views/CodexView";
 import { ClaudeView } from "./views/ClaudeView";
 import { ZcodeView } from "./views/ZcodeView";
 import { DshView } from "./views/DshView";
+import { KimiView } from "./views/KimiView";
 import { MinimaxView } from "./views/MinimaxView";
 import { SettingsModal, ThemeChoice } from "./views/SettingsModal";
 
 type NavView =
-  "overview" | "live" | "models" | "antigravity" | "claude" | "codex" | "dsh" | "minimax" | "zcode";
+  | "overview"
+  | "live"
+  | "models"
+  | "antigravity"
+  | "claude"
+  | "codex"
+  | "dsh"
+  | "kimi"
+  | "minimax"
+  | "zcode";
 
 const BASE_SHORTCUTS: Record<string, NavView> = {
   "1": "overview",
@@ -46,6 +56,7 @@ const VIEW_TITLES: Record<NavView, string> = {
   claude: PLATFORM_META.claude.name,
   codex: PLATFORM_META.codex.name,
   dsh: PLATFORM_META.dsh.name,
+  kimi: PLATFORM_META.kimi.name,
   minimax: PLATFORM_META.minimax.name,
   zcode: PLATFORM_META.zcode.name,
 };
@@ -182,8 +193,9 @@ export function App() {
       if (BASE_SHORTCUTS[e.key]) {
         e.preventDefault();
         setView(BASE_SHORTCUTS[e.key]);
-      } else if (e.key >= "4" && e.key <= "9") {
-        const target = enabledPlatforms[Number(e.key) - 4];
+      } else if ((e.key >= "4" && e.key <= "9") || e.key === "0") {
+        const idx = e.key === "0" ? 6 : Number(e.key) - 4;
+        const target = enabledPlatforms[idx];
         if (target) {
           e.preventDefault();
           setView(target);
@@ -469,6 +481,9 @@ export function App() {
               )}
               {effectiveView === "dsh" && (
                 <DshView data={data} onOpenModels={(r) => openModelsFor("dsh", r)} />
+              )}
+              {effectiveView === "kimi" && (
+                <KimiView data={data} onOpenModels={(r) => openModelsFor("kimi", r)} />
               )}
               {effectiveView === "minimax" && (
                 <MinimaxView data={data} onOpenModels={(r) => openModelsFor("minimax", r)} />

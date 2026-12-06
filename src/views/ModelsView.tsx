@@ -99,6 +99,7 @@ export function ModelsView({
   const showDecodeCols =
     singleActivePlat === "antigravity" ||
     singleActivePlat === "dsh" ||
+    singleActivePlat === "kimi" ||
     singleActivePlat === "minimax";
 
   // 切离支持解码/TTFT 列的平台后，自动回落排序键，避免按隐藏列排序

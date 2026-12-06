@@ -20,13 +20,14 @@ interface SettingsModalProps {
   onResetPricing: () => Promise<PricingTable>;
 }
 
-type PriceTab = "gemini" | "claude" | "openai" | "deepseek" | "minimax" | "zcode";
+type PriceTab = "gemini" | "claude" | "openai" | "deepseek" | "kimi" | "minimax" | "zcode";
 
 const PLATFORM_TO_PRICE_TAB: Record<PlatformId, PriceTab> = {
   antigravity: "gemini",
   claude: "claude",
   codex: "openai",
   dsh: "deepseek",
+  kimi: "kimi",
   minimax: "minimax",
   zcode: "zcode",
 };
@@ -202,6 +203,9 @@ export function SettingsModal({
         const key = name.toLowerCase();
         if (!next.deepseek[key])
           next.deepseek[key] = { input: 0.3, cache_read: 0.006, output: 1.2 };
+      } else if (tab === "kimi") {
+        const key = name.toLowerCase();
+        if (!next.kimi[key]) next.kimi[key] = { input: 2.0, cache_read: 0.2, output: 10.0 };
       } else if (tab === "minimax") {
         const key = name.toLowerCase();
         if (!next.minimax[key]) next.minimax[key] = { input: 0.3, cache_read: 0.05, output: 1.2 };
@@ -220,7 +224,7 @@ export function SettingsModal({
     });
   };
 
-  const renderSimpleTable = (group: "gemini" | "zcode" | "deepseek" | "minimax") => (
+  const renderSimpleTable = (group: "gemini" | "zcode" | "deepseek" | "kimi" | "minimax") => (
     <div className="table-wrap">
       <table>
         <thead>
@@ -441,6 +445,7 @@ export function SettingsModal({
 
             {activePriceTab === "gemini" && renderSimpleTable("gemini")}
             {activePriceTab === "deepseek" && renderSimpleTable("deepseek")}
+            {activePriceTab === "kimi" && renderSimpleTable("kimi")}
             {activePriceTab === "minimax" && renderSimpleTable("minimax")}
             {activePriceTab === "zcode" && renderSimpleTable("zcode")}
 

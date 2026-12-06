@@ -339,6 +339,7 @@ export const ALL_PLATFORMS: PlatformId[] = [
   "claude",
   "codex",
   "dsh",
+  "kimi",
   "minimax",
   "zcode",
 ];
@@ -381,6 +382,12 @@ export const PLATFORM_META: Record<
     short: "DeepSeek",
     cssVar: "var(--dsh)",
   },
+  kimi: {
+    name: "Kimi Code",
+    navName: "Kimi Code",
+    short: "Kimi",
+    cssVar: "var(--km)",
+  },
   minimax: {
     name: "MiniMax Code",
     navName: "MiniMax Code",
@@ -402,6 +409,7 @@ const FAMILY_SHADE_VARS: Record<PlatformId, string[]> = {
   claude: ["var(--cl-1)", "var(--cl-2)", "var(--cl-3)", "var(--cl-4)", "var(--cl-5)"],
   codex: ["var(--cx-1)", "var(--cx-2)", "var(--cx-3)", "var(--cx-4)", "var(--cx-5)"],
   dsh: ["var(--dsh-1)", "var(--dsh-2)", "var(--dsh-3)", "var(--dsh-4)", "var(--dsh-5)"],
+  kimi: ["var(--km-1)", "var(--km-2)", "var(--km-3)", "var(--km-4)", "var(--km-5)"],
   minimax: ["var(--mm-1)", "var(--mm-2)", "var(--mm-3)", "var(--mm-4)", "var(--mm-5)"],
   zcode: ["var(--zc-1)", "var(--zc-2)", "var(--zc-3)", "var(--zc-4)", "var(--zc-5)"],
 };
@@ -420,6 +428,13 @@ export function detectModelFamily(modelName: string, fallback: PlatformId): Plat
     return "claude";
   }
   if (m.includes("deepseek")) return "dsh";
+  if (
+    m.includes("kimi") ||
+    m.includes("moonshot") ||
+    /(^|[\s/_-])k[23](\.\d+)?($|[\s/_-])/.test(m)
+  ) {
+    return "kimi";
+  }
   if (m.includes("minimax") || m.includes("abab")) return "minimax";
   if (m.includes("glm") || m.includes("chatglm") || m.includes("zhipu")) return "zcode";
   if (

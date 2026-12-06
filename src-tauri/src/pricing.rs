@@ -98,6 +98,8 @@ pub struct PricingTable {
     #[serde(default)]
     pub deepseek: BTreeMap<String, StandardRate>,
     #[serde(default)]
+    pub kimi: BTreeMap<String, StandardRate>,
+    #[serde(default)]
     pub minimax: BTreeMap<String, StandardRate>,
 }
 
@@ -264,6 +266,29 @@ fn default_minimax_pricing() -> BTreeMap<String, StandardRate> {
     minimax
 }
 
+fn default_kimi_pricing() -> BTreeMap<String, StandardRate> {
+    let mut kimi = BTreeMap::new();
+    // Moonshot / Kimi 官方国际站公开 API 美元单价
+    for (id, input, cache_read, output) in [
+        ("kimi-k3.1-pro", 2.00, 0.20, 10.00),
+        ("kimi-k3.1-pro-highspeed", 4.00, 0.20, 20.00),
+        ("kimi-k3", 3.00, 0.30, 15.00),
+        ("kimi-k2.7-code", 0.95, 0.19, 4.00),
+        ("kimi-k2.7-code-highspeed", 1.90, 0.38, 8.00),
+        ("kimi-k2.6", 0.95, 0.16, 4.00),
+    ] {
+        kimi.insert(
+            id.into(),
+            StandardRate {
+                input,
+                cache_read,
+                output,
+            },
+        );
+    }
+    kimi
+}
+
 /// DeepSeek 官方非高峰时段判定（UTC）：
 /// 周一至周五 UTC 01:00–04:00 与 06:00–10:00 为高峰（1x），其余时段及全天周末为非高峰（0.5x）
 pub fn is_deepseek_off_peak(ts_ms: i64) -> bool {
@@ -391,6 +416,7 @@ impl PricingTable {
             claude,
             zcode: default_zcode_pricing(),
             deepseek: default_deepseek_pricing(),
+            kimi: default_kimi_pricing(),
             minimax: default_minimax_pricing(),
         }
     }
@@ -419,6 +445,9 @@ impl PricingTable {
                     for (k, v) in saved.deepseek {
                         base.deepseek.insert(k.to_lowercase(), sanitize_standard(v));
                     }
+                    for (k, v) in saved.kimi {
+                        base.kimi.insert(k.to_lowercase(), sanitize_standard(v));
+                    }
                     for (k, v) in saved.minimax {
                         base.minimax.insert(k.to_lowercase(), sanitize_standard(v));
                     }
@@ -438,6 +467,7 @@ impl PricingTable {
             claude: BTreeMap::new(),
             zcode: BTreeMap::new(),
             deepseek: BTreeMap::new(),
+            kimi: BTreeMap::new(),
             minimax: BTreeMap::new(),
         };
 
@@ -477,6 +507,13 @@ impl PricingTable {
                 diff.deepseek.insert(lk, clean);
             }
         }
+        for (k, v) in &self.kimi {
+            let lk = k.to_lowercase();
+            let clean = sanitize_standard(v.clone());
+            if defaults.kimi.get(&lk).is_none_or(|d| !d.approx_eq(&clean)) {
+                diff.kimi.insert(lk, clean);
+            }
+        }
         for (k, v) in &self.minimax {
             let lk = k.to_lowercase();
             let clean = sanitize_standard(v.clone());
@@ -497,6 +534,7 @@ impl PricingTable {
             && self.claude.is_empty()
             && self.zcode.is_empty()
             && self.deepseek.is_empty()
+            && self.kimi.is_empty()
             && self.minimax.is_empty()
     }
 
@@ -524,6 +562,7 @@ impl PricingTable {
         out.claude.extend(diff.claude);
         out.zcode.extend(diff.zcode);
         out.deepseek.extend(diff.deepseek);
+        out.kimi.extend(diff.kimi);
         out.minimax.extend(diff.minimax);
         out
     }
@@ -650,7 +689,7 @@ impl PricingTable {
         ))
     }
 
-    /// Zcode 支持原生 GLM 以及配置的第三方模型（DeepSeek / MiniMax / OpenAI / Claude）
+    /// Zcode 支持原生 GLM 以及配置的第三方模型（DeepSeek / Kimi / MiniMax / OpenAI / Claude）
     pub fn zcode_cost(
         &self,
         model: &str,
@@ -668,6 +707,9 @@ impl PricingTable {
         if self.deepseek.contains_key(&lower) {
             return self.deepseek_cost(&lower, ts_ms, inp, cache_read, cache_write, out);
         }
+        if let Some(rates) = self.kimi.get(&lower) {
+            return Some(standard_cost(rates, 1.0, inp, cache_read, cache_write, out));
+        }
         if let Some(rates) = self.minimax.get(&lower) {
             return Some(standard_cost(rates, 1.0, inp, cache_read, cache_write, out));
         }
@@ -676,6 +718,47 @@ impl PricingTable {
             .iter()
             .find(|(k, _)| k.eq_ignore_ascii_case(&lower))
         {
+            return self.openai_cost(key, raw_in, cache_read, cache_write, out);
+        }
+        if let Some((key, _)) = self
+            .claude
+            .iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case(&lower))
+        {
+            return self.claude_cost(key, inp, cache_write, 0, cache_read, out);
+        }
+        None
+    }
+
+    /// Kimi Code 默认使用原生 Kimi 模型，也兼容配置的其他主流模型单价回退
+    pub fn kimi_cost(
+        &self,
+        model: &str,
+        ts_ms: i64,
+        inp: u64,
+        cache_read: u64,
+        cache_write: u64,
+        out: u64,
+    ) -> Option<CostBreakdown> {
+        let lower = model.to_lowercase();
+        if let Some(rates) = self.kimi.get(&lower) {
+            return Some(standard_cost(rates, 1.0, inp, cache_read, cache_write, out));
+        }
+        if self.deepseek.contains_key(&lower) {
+            return self.deepseek_cost(&lower, ts_ms, inp, cache_read, cache_write, out);
+        }
+        if let Some(rates) = self.minimax.get(&lower) {
+            return Some(standard_cost(rates, 1.0, inp, cache_read, cache_write, out));
+        }
+        if let Some(rates) = self.zcode.get(&lower) {
+            return Some(standard_cost(rates, 1.0, inp, cache_read, cache_write, out));
+        }
+        if let Some((key, _)) = self
+            .openai
+            .iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case(&lower))
+        {
+            let raw_in = inp.saturating_add(cache_read).saturating_add(cache_write);
             return self.openai_cost(key, raw_in, cache_read, cache_write, out);
         }
         if let Some((key, _)) = self
@@ -700,6 +783,9 @@ impl PricingTable {
     ) -> Option<CostBreakdown> {
         let lower = model.to_lowercase();
         if let Some(rates) = self.minimax.get(&lower) {
+            return Some(standard_cost(rates, 1.0, inp, cache_read, cache_write, out));
+        }
+        if let Some(rates) = self.kimi.get(&lower) {
             return Some(standard_cost(rates, 1.0, inp, cache_read, cache_write, out));
         }
         if self.deepseek.contains_key(&lower) {

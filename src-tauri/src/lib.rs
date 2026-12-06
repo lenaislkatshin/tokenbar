@@ -211,6 +211,13 @@ fn enabled_today_rows(snap: &DashboardSnapshot) -> Vec<(&'static str, &'static s
             snap.live.today_by_platform.dsh,
         ),
         (
+            "kimi",
+            "stat_km",
+            "Kimi Code",
+            snap.live.today_tokens_by_platform.kimi,
+            snap.live.today_by_platform.kimi,
+        ),
+        (
             "minimax",
             "stat_mm",
             "MiniMax Code",
@@ -614,7 +621,7 @@ mod tests {
     fn verify_pricing_preferences_and_deepseek_off_peak() {
         let p_icon: AppPreferences = serde_json::from_str(r#"{"tray_mode":"icon_only"}"#).unwrap();
         assert_eq!(p_icon.tray_mode, TrayMode::IconOnly);
-        assert_eq!(p_icon.enabled_platforms.len(), 6);
+        assert_eq!(p_icon.enabled_platforms.len(), 7);
         // 兼容历史遗留 today_cost 配置，平稳回落至 Today
         let p_legacy = serde_json::from_str::<AppPreferences>(
             r#"{"tray_mode":"today_cost","enabled_platforms":["minimax","codex","invalid"]}"#,
@@ -627,7 +634,7 @@ mod tests {
         let p_empty = serde_json::from_str::<AppPreferences>(r#"{"enabled_platforms":[]}"#)
             .unwrap()
             .sanitized();
-        assert_eq!(p_empty.enabled_platforms.len(), 6);
+        assert_eq!(p_empty.enabled_platforms.len(), 7);
 
         let tbl = PricingTable::default_table();
         let carbon = tbl
@@ -685,6 +692,15 @@ mod tests {
         assert!((d_peak.total() - 1.50).abs() < 1e-9);
         assert!((d_off.total() - 0.75).abs() < 1e-9);
 
+        // Kimi K3.1 Pro：$2.00 输入 / $0.20 缓存读 / $10.00 输出
+        let km = tbl
+            .kimi_cost("kimi-k3.1-pro", peak_ms, 1_000_000, 1_000_000, 0, 1_000_000)
+            .unwrap();
+        assert!((km.c_in - 2.00).abs() < 1e-9);
+        assert!((km.c_cr - 0.20).abs() < 1e-9);
+        assert!((km.c_out - 10.00).abs() < 1e-9);
+        assert!((km.cache_saved - 1.80).abs() < 1e-9);
+
         // MiniMax-M4：$0.80 输入 / $0.05 缓存读 / $3.10 输出
         let mm = tbl
             .minimax_cost("MiniMax-M4", peak_ms, 1_000_000, 1_000_000, 0, 1_000_000)
@@ -707,9 +723,10 @@ mod tests {
         let cl_tot: f64 = snap1.summary.daily.iter().map(|r| r.claude.cost).sum();
         let zc_tot: f64 = snap1.summary.daily.iter().map(|r| r.zcode.cost).sum();
         let dsh_tot: f64 = snap1.summary.daily.iter().map(|r| r.dsh.cost).sum();
+        let km_tot: f64 = snap1.summary.daily.iter().map(|r| r.kimi.cost).sum();
         let mm_tot: f64 = snap1.summary.daily.iter().map(|r| r.minimax.cost).sum();
 
-        // 校验总览按日 Token 汇总与模型账单 all 以及六端专项页严格一致
+        // 校验总览按日 Token 汇总与模型账单 all 以及七端专项页严格一致
         let daily_tok = |pick: fn(
             &super::models::SummaryDailyRow,
         ) -> &super::models::PlatformDayBucket|
@@ -726,6 +743,7 @@ mod tests {
         let cl_tok_d = daily_tok(|r| &r.claude);
         let zc_tok_d = daily_tok(|r| &r.zcode);
         let dsh_tok_d = daily_tok(|r| &r.dsh);
+        let km_tok_d = daily_tok(|r| &r.kimi);
         let mm_tok_d = daily_tok(|r| &r.minimax);
 
         let ag_tok_u: u64 = snap1
@@ -738,6 +756,7 @@ mod tests {
         let cl_tok_u: u64 = snap1.claude.usage.iter().map(|u| u.total_tokens()).sum();
         let zc_tok_u: u64 = snap1.zcode.usage.iter().map(|u| u.total_tokens()).sum();
         let dsh_tok_u: u64 = snap1.dsh.usage.iter().map(|u| u.total_tokens()).sum();
+        let km_tok_u: u64 = snap1.kimi.usage.iter().map(|u| u.total_tokens()).sum();
         let mm_tok_u: u64 = snap1.minimax.usage.iter().map(|u| u.total_tokens()).sum();
 
         assert_eq!(ag_tok_d, ag_tok_u, "AG daily vs detail tokens mismatch");
@@ -745,6 +764,7 @@ mod tests {
         assert_eq!(cl_tok_d, cl_tok_u, "CL daily vs detail tokens mismatch");
         assert_eq!(zc_tok_d, zc_tok_u, "ZC daily vs detail tokens mismatch");
         assert_eq!(dsh_tok_d, dsh_tok_u, "DSH daily vs detail tokens mismatch");
+        assert_eq!(km_tok_d, km_tok_u, "KM daily vs detail tokens mismatch");
         assert_eq!(mm_tok_d, mm_tok_u, "MM daily vs detail tokens mismatch");
 
         let model_all_tok: u64 = snap1.summary.models["all"]
@@ -753,11 +773,11 @@ mod tests {
             .sum();
         assert_eq!(
             model_all_tok,
-            ag_tok_d + cx_tok_d + cl_tok_d + zc_tok_d + dsh_tok_d + mm_tok_d,
+            ag_tok_d + cx_tok_d + cl_tok_d + zc_tok_d + dsh_tok_d + km_tok_d + mm_tok_d,
             "summary models[all] vs daily tokens mismatch"
         );
 
-        // 校验六端速度分子分母在专项 usage 与总览 models[all] 之间严格一致
+        // 校验七端速度分子分母在专项 usage 与总览 models[all] 之间严格一致
         let sum_model_tps = |plat: &str| -> (u64, u64) {
             snap1.summary.models["all"]
                 .iter()
@@ -805,6 +825,14 @@ mod tests {
             "DSH tps mismatch"
         );
         assert_eq!(
+            sum_model_tps("kimi"),
+            snap1.kimi.usage.iter().fold((0, 0), |a, u| {
+                let s = u.tps_sample();
+                (a.0 + s.0, a.1 + s.1)
+            }),
+            "KM tps mismatch"
+        );
+        assert_eq!(
             sum_model_tps("minimax"),
             snap1.minimax.usage.iter().fold((0, 0), |a, u| {
                 let s = u.tps_sample();
@@ -816,7 +844,7 @@ mod tests {
         let t_warm = Instant::now();
         let _snap2 = engine.refresh(RefreshScope::All);
         println!(
-            "[COLD {}ms | WARM {}ms] range={}..{} | AG=${:.2} | CL=${:.2} | CX=${:.2} | DSH=${:.2} ({} reqs) | MM=${:.2} ({} reqs) | ZC=${:.2} ({} reqs) | TOTAL=${:.2}",
+            "[COLD {}ms | WARM {}ms] range={}..{} | AG=${:.2} | CL=${:.2} | CX=${:.2} | DSH=${:.2} ({} reqs) | KM=${:.2} ({} reqs) | MM=${:.2} ({} reqs) | ZC=${:.2} ({} reqs) | TOTAL=${:.2}",
             cold_ms,
             t_warm.elapsed().as_millis(),
             snap1.summary.range_start,
@@ -826,11 +854,13 @@ mod tests {
             cx_tot,
             dsh_tot,
             snap1.dsh.usage.iter().map(|u| u.reqs()).sum::<u64>(),
+            km_tot,
+            snap1.kimi.usage.iter().map(|u| u.reqs()).sum::<u64>(),
             mm_tot,
             snap1.minimax.usage.iter().map(|u| u.reqs()).sum::<u64>(),
             zc_tot,
             snap1.zcode.usage.iter().map(|u| u.reqs()).sum::<u64>(),
-            ag_tot + cl_tot + cx_tot + dsh_tot + mm_tot + zc_tot
+            ag_tot + cl_tot + cx_tot + dsh_tot + km_tot + mm_tot + zc_tot
         );
         assert!(snap1.summary.days >= 1);
     }

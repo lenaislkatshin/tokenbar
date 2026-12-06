@@ -104,7 +104,15 @@ describe("format 工具函数", () => {
 
   it("STACK_ORDER 与 ALL_PLATFORMS 保持统一字母顺序且紧凑名称无缩写代号", () => {
     assert.deepEqual(STACK_ORDER, ALL_PLATFORMS);
-    assert.deepEqual(ALL_PLATFORMS, ["antigravity", "claude", "codex", "dsh", "minimax", "zcode"]);
+    assert.deepEqual(ALL_PLATFORMS, [
+      "antigravity",
+      "claude",
+      "codex",
+      "dsh",
+      "kimi",
+      "minimax",
+      "zcode",
+    ]);
     const navNames = ALL_PLATFORMS.map((p) => PLATFORM_META[p].navName);
     const sortedNavNames = [...navNames].sort((a, b) => a.localeCompare(b, "en"));
     assert.deepEqual(navNames, sortedNavNames);
@@ -112,13 +120,20 @@ describe("format 工具函数", () => {
     assert.equal(PLATFORM_META.claude.short, "Claude");
     assert.equal(PLATFORM_META.codex.short, "Codex");
     assert.equal(PLATFORM_META.dsh.short, "DeepSeek");
+    assert.equal(PLATFORM_META.kimi.navName, "Kimi Code");
+    assert.equal(PLATFORM_META.kimi.short, "Kimi");
     assert.equal(PLATFORM_META.minimax.navName, "MiniMax Code");
     assert.equal(PLATFORM_META.minimax.short, "MiniMax");
     assert.equal(PLATFORM_META.zcode.short, "Zcode");
+    assert.equal(detectModelFamily("kimi-k3.1-pro", "zcode"), "kimi");
     assert.equal(detectModelFamily("MiniMax-M4", "zcode"), "minimax");
     assert.deepEqual(resolveEnabledPlatforms(undefined), ALL_PLATFORMS);
     assert.deepEqual(resolveEnabledPlatforms([]), ALL_PLATFORMS);
-    assert.deepEqual(resolveEnabledPlatforms(["zcode", "minimax", "zcode"]), ["minimax", "zcode"]);
+    assert.deepEqual(resolveEnabledPlatforms(["zcode", "kimi", "minimax", "zcode"]), [
+      "kimi",
+      "minimax",
+      "zcode",
+    ]);
   });
 
   it("buildNiceAxisTicks 生成等差整洁纵轴刻度", () => {

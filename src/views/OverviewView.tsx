@@ -104,6 +104,7 @@ export function OverviewView({
       claude: zero(),
       codex: zero(),
       dsh: zero(),
+      kimi: zero(),
       minimax: zero(),
       zcode: zero(),
     };
@@ -156,6 +157,7 @@ export function OverviewView({
       claude: tail.map((r) => tokOf(r.claude)),
       codex: tail.map((r) => tokOf(r.codex)),
       dsh: tail.map((r) => tokOf(r.dsh)),
+      kimi: tail.map((r) => tokOf(r.kimi)),
       minimax: tail.map((r) => tokOf(r.minimax)),
       zcode: tail.map((r) => tokOf(r.zcode)),
     };
@@ -388,7 +390,12 @@ export function OverviewView({
                     >
                       {fmtTok(tok)}
                     </span>
-                    <Sparkline values={sparklines[pid]} color={pm.cssVar} width={52} height={18} />
+                    <Sparkline
+                      values={sparklines[pid]}
+                      color={pm.cssVar}
+                      width={enabledPlatforms.length >= 7 ? 42 : 52}
+                      height={18}
+                    />
                   </div>
                 </button>
               </div>

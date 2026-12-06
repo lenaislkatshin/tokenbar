@@ -2,13 +2,14 @@ use crate::pricing::{AppPreferences, PricingTable};
 use serde::Serialize;
 use std::collections::BTreeMap;
 
-/// 六端按平台名索引的统一映射结构
+/// 七端按平台名索引的统一映射结构
 #[derive(Debug, Clone, Serialize, Default)]
 pub struct PlatformMap<T> {
     pub antigravity: T,
     pub claude: T,
     pub codex: T,
     pub dsh: T,
+    pub kimi: T,
     pub minimax: T,
     pub zcode: T,
 }
@@ -20,13 +21,14 @@ impl<T> PlatformMap<T> {
             "claude" => &mut self.claude,
             "codex" => &mut self.codex,
             "dsh" => &mut self.dsh,
+            "kimi" => &mut self.kimi,
             "minimax" => &mut self.minimax,
             _ => &mut self.zcode,
         }
     }
 }
 
-/// 应用全量快照：六端统一通信载体
+/// 应用全量快照：七端统一通信载体
 #[derive(Debug, Clone, Serialize)]
 pub struct DashboardSnapshot {
     pub generated_at: String,
@@ -38,6 +40,7 @@ pub struct DashboardSnapshot {
     pub claude: ClaudeDetail,
     pub codex: CodexDetail,
     pub dsh: DshDetail,
+    pub kimi: KimiDetail,
     pub minimax: MinimaxDetail,
     pub zcode: ZcodeDetail,
 }
@@ -88,9 +91,9 @@ pub struct LiveEventItem {
     pub e2e_ms: Option<u64>,
     /// 单次调用端到端输出速度（tok/s）
     pub tps: Option<f64>,
-    /// 单次调用纯解码速度（tok/s，Antigravity、DSH 与 MiniMax Code）
+    /// 单次调用纯解码速度（tok/s，Antigravity、DSH、Kimi Code 与 MiniMax Code）
     pub decode_tps: Option<f64>,
-    /// 单次调用首字延迟（毫秒，Antigravity、DSH 与 MiniMax Code）
+    /// 单次调用首字延迟（毫秒，Antigravity、DSH、Kimi Code 与 MiniMax Code）
     pub ttft_ms: Option<u64>,
 }
 
@@ -107,7 +110,7 @@ pub struct LiveSessionItem {
     pub tokens: u64,
 }
 
-/// 六家统一总览数据
+/// 七家统一总览数据
 #[derive(Debug, Clone, Serialize)]
 pub struct SummaryData {
     pub days: usize,
@@ -159,6 +162,7 @@ pub struct SummaryDailyRow {
     pub claude: PlatformDayBucket,
     pub codex: PlatformDayBucket,
     pub dsh: PlatformDayBucket,
+    pub kimi: PlatformDayBucket,
     pub minimax: PlatformDayBucket,
     pub zcode: PlatformDayBucket,
 }
@@ -177,10 +181,10 @@ pub struct SummaryModelRow {
     /// 有效速度样本的累计输出 Token 与端到端耗时（毫秒）
     pub tps_out: u64,
     pub tps_ms: u64,
-    /// 有效纯解码样本的累计输出 Token 与解码耗时（毫秒，AG/DSH/MiniMax）
+    /// 有效纯解码样本的累计输出 Token 与解码耗时（毫秒，AG/DSH/Kimi/MiniMax）
     pub dec_out: u64,
     pub dec_ms: u64,
-    /// 有效首字延迟累计毫秒与样本数（AG/DSH/MiniMax）
+    /// 有效首字延迟累计毫秒与样本数（AG/DSH/Kimi/MiniMax）
     pub ttft_ms: u64,
     pub ttft_n: u64,
 }
@@ -620,6 +624,86 @@ pub struct MinimaxDetail {
 
 #[derive(Debug, Clone, Serialize)]
 pub struct MinimaxSessionRow {
+    pub id: String,
+    pub proj_idx: usize,
+    pub day_idx: i64,
+    pub hour: u32,
+    pub minute: u32,
+    pub prompts: u64,
+    pub active_min: f64,
+    pub reqs: u64,
+    pub tools: u64,
+    pub r#in: u64,
+    pub cr: u64,
+    pub cw: u64,
+    pub out: u64,
+    pub cost: f64,
+    pub top_model_idx: i64,
+    pub top_think_idx: usize,
+    pub title: String,
+}
+
+/// Kimi Code 用量明细行：[dayIdx, hour, projIdx, modelIdx, thinkIdx, n, in, cr, cw, out, cost, ci, ccr, ccw, co, cacheSaved, tpsOut, tpsMs, decOut, decMs, ttftMs, ttftN]
+#[derive(Debug, Clone, Serialize)]
+pub struct KimiUsageRow(
+    pub i64,
+    pub u32,
+    pub usize,
+    pub usize,
+    pub usize,
+    pub u64,
+    pub u64,
+    pub u64,
+    pub u64,
+    pub u64,
+    pub f64,
+    pub f64,
+    pub f64,
+    pub f64,
+    pub f64,
+    pub f64,
+    pub u64,
+    pub u64,
+    pub u64,
+    pub u64,
+    pub u64,
+    pub u64,
+);
+
+impl KimiUsageRow {
+    pub fn reqs(&self) -> u64 {
+        self.5
+    }
+    pub fn total_tokens(&self) -> u64 {
+        self.6 + self.7 + self.8 + self.9
+    }
+    pub fn tps_sample(&self) -> (u64, u64) {
+        (self.16, self.17)
+    }
+}
+
+/// Kimi Code 深度专项数据
+#[derive(Debug, Clone, Serialize)]
+pub struct KimiDetail {
+    pub first_day: String,
+    pub today: String,
+    pub day_count: i64,
+    pub projects: Vec<String>,
+    pub models: Vec<String>,
+    pub thinkings: Vec<String>,
+    pub tools: Vec<(String, String)>,
+    pub usage: Vec<KimiUsageRow>,
+    pub prompts: Vec<(i64, u32, usize, u64)>,
+    pub active: Vec<(i64, u32, usize, f64)>,
+    pub tool_calls: Vec<(i64, usize, usize, u64)>,
+    /// [dayIdx, compactions, aborts, errors]
+    pub events: Vec<(i64, u64, u64, u64)>,
+    pub session_days: Vec<(i64, usize)>,
+    pub sessions: Vec<KimiSessionRow>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct KimiSessionRow {
     pub id: String,
     pub proj_idx: usize,
     pub day_idx: i64,
