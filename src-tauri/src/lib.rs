@@ -3,7 +3,7 @@ pub mod models;
 pub mod pricing;
 pub mod watcher;
 
-use collectors::{RefreshScope, UsageEngine};
+use collectors::{RefreshScope, UsageEngine, PLATFORMS};
 use models::DashboardSnapshot;
 use pricing::{AppPreferences, PricingTable, TrayMode};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -184,61 +184,19 @@ fn show_main_window(app: &AppHandle) {
     }
 }
 
-fn enabled_today_rows(snap: &DashboardSnapshot) -> Vec<(&'static str, &'static str, u64, f64)> {
-    let all = [
-        (
-            "antigravity",
-            "stat_ag",
-            "Antigravity",
-            snap.live.today_tokens_by_platform.antigravity,
-            snap.live.today_by_platform.antigravity,
-        ),
-        (
-            "claude",
-            "stat_cl",
-            "Claude Code",
-            snap.live.today_tokens_by_platform.claude,
-            snap.live.today_by_platform.claude,
-        ),
-        (
-            "codex",
-            "stat_cx",
-            "Codex",
-            snap.live.today_tokens_by_platform.codex,
-            snap.live.today_by_platform.codex,
-        ),
-        (
-            "dsh",
-            "stat_dsh",
-            "DeepSeek",
-            snap.live.today_tokens_by_platform.dsh,
-            snap.live.today_by_platform.dsh,
-        ),
-        (
-            "kimi",
-            "stat_km",
-            "Kimi Code",
-            snap.live.today_tokens_by_platform.kimi,
-            snap.live.today_by_platform.kimi,
-        ),
-        (
-            "minimax",
-            "stat_mm",
-            "MiniMax Code",
-            snap.live.today_tokens_by_platform.minimax,
-            snap.live.today_by_platform.minimax,
-        ),
-        (
-            "zcode",
-            "stat_zc",
-            "Zcode",
-            snap.live.today_tokens_by_platform.zcode,
-            snap.live.today_by_platform.zcode,
-        ),
-    ];
-    all.into_iter()
-        .filter(|(pid, ..)| snap.preferences.is_platform_enabled(pid))
-        .map(|(_, id, name, tok, cost)| (id, name, tok, cost))
+/// 已启用平台的今日 `(菜单项 ID, 显示名, Token, 费用)`，按平台清单顺序排列
+fn enabled_today_rows(snap: &DashboardSnapshot) -> Vec<(String, &'static str, u64, f64)> {
+    PLATFORMS
+        .iter()
+        .filter(|p| snap.preferences.is_platform_enabled(p.id))
+        .map(|p| {
+            (
+                format!("stat_{}", p.id),
+                p.name,
+                *snap.live.today_tokens_by_platform.get(p.id),
+                *snap.live.today_by_platform.get(p.id),
+            )
+        })
         .collect()
 }
 

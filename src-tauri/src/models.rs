@@ -15,6 +15,19 @@ pub struct PlatformMap<T> {
 }
 
 impl<T> PlatformMap<T> {
+    pub fn get(&self, platform: &str) -> &T {
+        match platform {
+            "antigravity" => &self.antigravity,
+            "claude" => &self.claude,
+            "codex" => &self.codex,
+            "dsh" => &self.dsh,
+            "kimi" => &self.kimi,
+            "minimax" => &self.minimax,
+            "zcode" => &self.zcode,
+            _ => unreachable!("未知平台 ID：{platform}"),
+        }
+    }
+
     pub fn get_mut(&mut self, platform: &str) -> &mut T {
         match platform {
             "antigravity" => &mut self.antigravity,
@@ -23,8 +36,21 @@ impl<T> PlatformMap<T> {
             "dsh" => &mut self.dsh,
             "kimi" => &mut self.kimi,
             "minimax" => &mut self.minimax,
-            _ => &mut self.zcode,
+            "zcode" => &mut self.zcode,
+            _ => unreachable!("未知平台 ID：{platform}"),
         }
+    }
+
+    pub fn values_mut(&mut self) -> [&mut T; 7] {
+        [
+            &mut self.antigravity,
+            &mut self.claude,
+            &mut self.codex,
+            &mut self.dsh,
+            &mut self.kimi,
+            &mut self.minimax,
+            &mut self.zcode,
+        ]
     }
 }
 

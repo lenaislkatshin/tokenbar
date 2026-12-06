@@ -755,11 +755,7 @@ pub fn sync_and_aggregate(
     for s in &valid_sessions {
         proj_score.entry(s.project.clone()).or_insert(0);
     }
-    for (_, _, proj) in prompts_map
-        .keys()
-        .chain(active_stats.by_slot.keys())
-        .map(|(d, h, p)| (d, h, p))
-    {
+    for (_, _, proj) in prompts_map.keys().chain(active_stats.by_slot.keys()) {
         proj_score.entry(proj.clone()).or_insert(0);
     }
     for (_, proj, _) in tools_map.keys() {

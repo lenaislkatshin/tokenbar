@@ -126,9 +126,9 @@ impl<'de> Deserialize<'de> for TrayMode {
 }
 
 pub fn default_enabled_platforms() -> Vec<String> {
-    crate::collectors::ALL_PLATFORMS
+    crate::collectors::PLATFORMS
         .iter()
-        .map(|s| (*s).to_string())
+        .map(|p| p.id.to_string())
         .collect()
 }
 
@@ -155,10 +155,10 @@ impl AppPreferences {
     }
 
     pub fn sanitized(mut self) -> Self {
-        let mut cleaned: Vec<String> = crate::collectors::ALL_PLATFORMS
+        let mut cleaned: Vec<String> = crate::collectors::PLATFORMS
             .iter()
-            .filter(|pid| self.enabled_platforms.iter().any(|p| p == **pid))
-            .map(|pid| (*pid).to_string())
+            .filter(|info| self.enabled_platforms.iter().any(|p| p == info.id))
+            .map(|info| info.id.to_string())
             .collect();
         if cleaned.is_empty() {
             cleaned = default_enabled_platforms();

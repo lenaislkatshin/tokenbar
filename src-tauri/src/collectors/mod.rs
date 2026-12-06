@@ -19,14 +19,42 @@ use common::{
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::PathBuf;
 
-pub const ALL_PLATFORMS: [&str; 7] = [
-    "antigravity",
-    "claude",
-    "codex",
-    "dsh",
-    "kimi",
-    "minimax",
-    "zcode",
+pub struct PlatformInfo {
+    pub id: &'static str,
+    /// 菜单栏显示名，与前端 `PLATFORM_META` 的 `navName` 一致
+    pub name: &'static str,
+}
+
+/// 平台唯一清单，顺序即界面排列顺序（按平台名字母序）
+pub const PLATFORMS: [PlatformInfo; 7] = [
+    PlatformInfo {
+        id: "antigravity",
+        name: "Antigravity",
+    },
+    PlatformInfo {
+        id: "claude",
+        name: "Claude Code",
+    },
+    PlatformInfo {
+        id: "codex",
+        name: "Codex",
+    },
+    PlatformInfo {
+        id: "dsh",
+        name: "DeepSeek",
+    },
+    PlatformInfo {
+        id: "kimi",
+        name: "Kimi Code",
+    },
+    PlatformInfo {
+        id: "minimax",
+        name: "MiniMax Code",
+    },
+    PlatformInfo {
+        id: "zcode",
+        name: "Zcode",
+    },
 ];
 const RANGE_KEYS: [&str; 5] = ["today", "week", "d30", "d90", "all"];
 
@@ -243,25 +271,18 @@ impl UsageEngine {
             })
             .collect();
 
-        let mut daily_map: HashMap<&str, [PlatformDayBucket; 7]> = dates_all
+        let mut daily_map: HashMap<&str, PlatformMap<PlatformDayBucket>> = dates_all
             .iter()
-            .map(|d| {
-                (
-                    d.as_str(),
-                    std::array::from_fn(|_| PlatformDayBucket::default()),
-                )
-            })
+            .map(|d| (d.as_str(), PlatformMap::default()))
             .collect();
 
         let mut model_buckets: [HashMap<(&'static str, &str), ModelAcc<'_>>; 5] =
             std::array::from_fn(|_| HashMap::new());
-        let mut sess_sets: [[HashSet<&str>; 5]; 7] =
-            std::array::from_fn(|_| std::array::from_fn(|_| HashSet::new()));
+        let mut sess_sets: PlatformMap<[HashSet<&str>; 5]> = PlatformMap::default();
 
         for &e in &all_events {
-            let p_idx = platform_idx(e.platform);
-            if let Some(arr) = daily_map.get_mut(e.date.as_str()) {
-                let b = &mut arr[p_idx];
+            if let Some(buckets) = daily_map.get_mut(e.date.as_str()) {
+                let b = buckets.get_mut(e.platform);
                 b.n += 1;
                 b.r#in += e.input;
                 b.cr += e.cache_read;
@@ -285,7 +306,7 @@ impl UsageEngine {
                 if !matched {
                     continue;
                 }
-                sess_sets[p_idx][r_idx].insert(e.session.as_str());
+                sess_sets.get_mut(e.platform)[r_idx].insert(e.session.as_str());
                 accumulate_model(&mut model_buckets[r_idx], e);
             }
         }
@@ -293,18 +314,16 @@ impl UsageEngine {
         let daily_rows: Vec<SummaryDailyRow> = dates_all
             .iter()
             .map(|d| {
-                let [b0, b1, b2, b3, b4, b5, b6] = daily_map
-                    .remove(d.as_str())
-                    .unwrap_or_else(|| std::array::from_fn(|_| PlatformDayBucket::default()));
+                let b = daily_map.remove(d.as_str()).unwrap_or_default();
                 SummaryDailyRow {
                     d: d.clone(),
-                    antigravity: round_bucket(b0),
-                    claude: round_bucket(b1),
-                    codex: round_bucket(b2),
-                    dsh: round_bucket(b3),
-                    kimi: round_bucket(b4),
-                    minimax: round_bucket(b5),
-                    zcode: round_bucket(b6),
+                    antigravity: round_bucket(b.antigravity),
+                    claude: round_bucket(b.claude),
+                    codex: round_bucket(b.codex),
+                    dsh: round_bucket(b.dsh),
+                    kimi: round_bucket(b.kimi),
+                    minimax: round_bucket(b.minimax),
+                    zcode: round_bucket(b.zcode),
                 }
             })
             .collect();
@@ -315,13 +334,12 @@ impl UsageEngine {
             .map(|(key, map)| (key.into(), finalize_model_rows(map)))
             .collect();
 
-        let sessions_map: BTreeMap<String, RangeCountMap> = ALL_PLATFORMS
-            .into_iter()
-            .enumerate()
-            .map(|(p_idx, pname)| {
-                let sets = &sess_sets[p_idx];
+        let sessions_map: BTreeMap<String, RangeCountMap> = PLATFORMS
+            .iter()
+            .map(|p| {
+                let sets = sess_sets.get(p.id);
                 (
-                    pname.into(),
+                    p.id.into(),
                     RangeCountMap {
                         today: sets[0].len(),
                         week: sets[1].len(),
@@ -604,13 +622,7 @@ fn build_live_telemetry(
         .collect();
     active_sessions.sort_by(|a, b| b.last_ts_ms.cmp(&a.last_ts_ms));
 
-    let today_cost = today_by.antigravity
-        + today_by.claude
-        + today_by.codex
-        + today_by.dsh
-        + today_by.kimi
-        + today_by.minimax
-        + today_by.zcode;
+    let today_cost: f64 = PLATFORMS.iter().map(|p| *today_by.get(p.id)).sum();
     round_platform_costs(&mut today_by);
 
     LiveTelemetry {
@@ -628,26 +640,10 @@ fn build_live_telemetry(
     }
 }
 
-fn platform_idx(p: &str) -> usize {
-    match p {
-        "antigravity" => 0,
-        "claude" => 1,
-        "codex" => 2,
-        "dsh" => 3,
-        "kimi" => 4,
-        "minimax" => 5,
-        _ => 6,
-    }
-}
-
 fn round_platform_costs(m: &mut PlatformMap<f64>) {
-    m.antigravity = round4(m.antigravity);
-    m.claude = round4(m.claude);
-    m.codex = round4(m.codex);
-    m.dsh = round4(m.dsh);
-    m.kimi = round4(m.kimi);
-    m.minimax = round4(m.minimax);
-    m.zcode = round4(m.zcode);
+    for v in m.values_mut() {
+        *v = round4(*v);
+    }
 }
 
 fn round_bucket(mut b: PlatformDayBucket) -> PlatformDayBucket {
