@@ -8,10 +8,10 @@ import {
 } from "@tauri-apps/plugin-autostart";
 import { Moon, RefreshCw, Settings, Sun } from "lucide-react";
 import {
-  AppPreferences,
   DashboardSnapshot,
   PlatformFilter,
   PlatformId,
+  PreferencesPatch,
   PricingTable,
   RangeKey,
 } from "./types";
@@ -97,6 +97,12 @@ export function App() {
   });
 
   const isDark = theme === "dark" || (theme === "system" && systemDark);
+
+  // 命令返回与实时推送可能乱序到达，只接受版本号不低于当前的快照；收到新快照说明刷新已恢复
+  const acceptSnapshot = useCallback((snap: DashboardSnapshot) => {
+    setData((prev) => (prev && prev.revision > snap.revision ? prev : snap));
+    setError("");
+  }, []);
   const enabledPlatforms = useMemo(
     () => resolveEnabledPlatforms(data?.preferences.enabled_platforms),
     [data?.preferences.enabled_platforms]
@@ -151,7 +157,7 @@ export function App() {
     let active = true;
     invoke<DashboardSnapshot>("get_snapshot")
       .then((snap) => {
-        if (active) setData(snap);
+        if (active) acceptSnapshot(snap);
       })
       .catch((err) => {
         if (active) setError(String(err));
@@ -165,27 +171,27 @@ export function App() {
 
     const unlistenPromise = listen<DashboardSnapshot>("usage-updated", (event) => {
       if (!active) return;
-      setData(event.payload);
+      acceptSnapshot(event.payload);
     });
 
     return () => {
       active = false;
       unlistenPromise.then((fn) => fn());
     };
-  }, []);
+  }, [acceptSnapshot]);
 
   const handleManualRefresh = useCallback(async () => {
     if (refreshing) return;
     setRefreshing(true);
     try {
       const snap = await invoke<DashboardSnapshot>("refresh_now");
-      setData(snap);
+      acceptSnapshot(snap);
     } catch (e) {
       setError(String(e));
     } finally {
       setRefreshing(false);
     }
-  }, [refreshing]);
+  }, [refreshing, acceptSnapshot]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -232,20 +238,20 @@ export function App() {
     }
   };
 
-  const handleSavePreferences = async (prefs: AppPreferences) => {
-    const snap = await invoke<DashboardSnapshot>("save_preferences", { preferences: prefs });
-    setData(snap);
+  const handleSavePreferences = async (patch: PreferencesPatch) => {
+    const snap = await invoke<DashboardSnapshot>("save_preferences", { patch });
+    acceptSnapshot(snap);
   };
 
   const handleSavePricing = async (pricing: PricingTable) => {
     const snap = await invoke<DashboardSnapshot>("save_pricing", { pricing });
-    setData(snap);
+    acceptSnapshot(snap);
     return snap.pricing;
   };
 
   const handleResetPricing = async () => {
     const snap = await invoke<DashboardSnapshot>("reset_pricing");
-    setData(snap);
+    acceptSnapshot(snap);
     return snap.pricing;
   };
 
@@ -371,6 +377,17 @@ export function App() {
             </div>
 
             <div className="topbar-actions">
+              {data && error && (
+                <button
+                  type="button"
+                  className="topbar-alert"
+                  onClick={handleManualRefresh}
+                  title={`${error}（点击重试）`}
+                >
+                  <span className="warn-dot" />
+                  刷新失败
+                </button>
+              )}
               {data && unpricedCount > 0 && (
                 <button
                   type="button"

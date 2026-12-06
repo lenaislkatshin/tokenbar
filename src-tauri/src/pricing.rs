@@ -140,6 +140,13 @@ pub struct AppPreferences {
     pub enabled_platforms: Vec<String>,
 }
 
+/// 前端只提交改动的偏好字段，后端在持锁状态下合并，避免用过期的完整偏好覆盖其他入口的修改
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct PreferencesPatch {
+    pub tray_mode: Option<TrayMode>,
+    pub enabled_platforms: Option<Vec<String>>,
+}
+
 impl Default for AppPreferences {
     fn default() -> Self {
         Self {
@@ -165,6 +172,15 @@ impl AppPreferences {
         }
         self.enabled_platforms = cleaned;
         self
+    }
+
+    pub fn with_patch(&self, patch: PreferencesPatch) -> Self {
+        Self {
+            tray_mode: patch.tray_mode.unwrap_or(self.tray_mode),
+            enabled_platforms: patch
+                .enabled_platforms
+                .unwrap_or_else(|| self.enabled_platforms.clone()),
+        }
     }
 
     pub fn is_platform_enabled(&self, platform: &str) -> bool {

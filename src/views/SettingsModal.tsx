@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { Plus, RotateCcw, Save, Trash2, X } from "lucide-react";
-import { AppPreferences, DashboardSnapshot, PlatformId, PricingTable, TrayMode } from "../types";
+import { DashboardSnapshot, PlatformId, PreferencesPatch, PricingTable, TrayMode } from "../types";
 import { ALL_PLATFORMS, PLATFORM_META, resolveEnabledPlatforms } from "../utils/format";
 import { SegmentedControl } from "../components/SegmentedControl";
 import { PlatformLogo } from "../components/PlatformLogo";
@@ -15,7 +15,7 @@ interface SettingsModalProps {
   onThemeChange: (t: ThemeChoice) => void;
   autostartEnabled: boolean;
   onToggleAutostart: () => Promise<void>;
-  onSavePreferences: (prefs: AppPreferences) => Promise<void>;
+  onSavePreferences: (patch: PreferencesPatch) => Promise<void>;
   onSavePricing: (pricing: PricingTable) => Promise<PricingTable>;
   onResetPricing: () => Promise<PricingTable>;
 }
@@ -133,7 +133,7 @@ export function SettingsModal({
 
   const handleTrayModeChange = async (mode: TrayMode) => {
     try {
-      await onSavePreferences({ ...data.preferences, tray_mode: mode });
+      await onSavePreferences({ tray_mode: mode });
     } catch (e) {
       showToast(`顶栏设置失败：${String(e)}`, true);
     }
@@ -146,7 +146,7 @@ export function SettingsModal({
       ? enabledPlatforms.filter((p) => p !== pid)
       : ALL_PLATFORMS.filter((p) => enabledSet.has(p) || p === pid);
     try {
-      await onSavePreferences({ ...data.preferences, enabled_platforms: next });
+      await onSavePreferences({ enabled_platforms: next });
     } catch (e) {
       showToast(`平台设置失败：${String(e)}`, true);
     }

@@ -38,6 +38,9 @@ export interface AppPreferences {
   enabled_platforms: PlatformId[];
 }
 
+/** 只提交改动的偏好字段，由后端在持锁状态下合并 */
+export type PreferencesPatch = Partial<AppPreferences>;
+
 export type PlatformId = "antigravity" | "claude" | "codex" | "dsh" | "kimi" | "minimax" | "zcode";
 export type PlatformFilter = "all" | PlatformId;
 export type RangeKey = "all" | "d90" | "d30" | "week" | "today";
@@ -544,6 +547,7 @@ export interface KimiDetail {
 }
 
 export interface DashboardSnapshot {
+  revision: number;
   generated_at: string;
   pricing: PricingTable;
   preferences: AppPreferences;

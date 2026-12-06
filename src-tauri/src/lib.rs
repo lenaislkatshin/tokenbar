@@ -5,7 +5,7 @@ pub mod watcher;
 
 use collectors::{RefreshScope, UsageEngine, PLATFORMS};
 use models::DashboardSnapshot;
-use pricing::{AppPreferences, PricingTable, TrayMode};
+use pricing::{AppPreferences, PreferencesPatch, PricingTable, TrayMode};
 use std::sync::{Arc, Mutex, MutexGuard};
 use tauri::image::Image;
 use tauri::menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem};
@@ -113,14 +113,10 @@ fn update_preferences(
     let mut guard = lock_engine(engine);
     let clean = edit(&guard.preferences).sanitized();
     clean.save()?;
-    guard.preferences = clean.clone();
-    let snap = if let Some(ref mut existing) = guard.last_snapshot {
-        existing.preferences = clean.clone();
-        Some(existing.clone())
-    } else if refresh_if_missing {
-        Some(guard.refresh(RefreshScope::All))
-    } else {
-        None
+    let snap = match guard.set_preferences(clean.clone()) {
+        Some(snap) => Some(snap),
+        None if refresh_if_missing => Some(guard.refresh(RefreshScope::All)),
+        None => None,
     };
     Ok((clean, snap))
 }
@@ -129,11 +125,11 @@ fn update_preferences(
 async fn save_preferences(
     app: AppHandle,
     state: State<'_, AppState>,
-    preferences: AppPreferences,
+    patch: PreferencesPatch,
 ) -> Result<DashboardSnapshot, String> {
     let engine = Arc::clone(&state.engine);
     let snap = tauri::async_runtime::spawn_blocking(move || {
-        update_preferences(&engine, |_| preferences, true)?
+        update_preferences(&engine, |p| p.with_patch(patch), true)?
             .1
             .ok_or_else(|| "快照初始化失败".to_string())
     })
@@ -452,7 +448,9 @@ mod tests {
     };
     use super::collectors::{RefreshScope, UsageEngine};
     use super::format_usd;
-    use super::pricing::{is_deepseek_off_peak, AppPreferences, PricingTable, TrayMode};
+    use super::pricing::{
+        is_deepseek_off_peak, AppPreferences, PreferencesPatch, PricingTable, TrayMode,
+    };
     use chrono::{TimeZone, Utc};
     use std::collections::HashMap;
     use std::path::Path;
@@ -599,6 +597,13 @@ mod tests {
             .unwrap()
             .sanitized();
         assert_eq!(p_empty.enabled_platforms.len(), 7);
+        // 补丁只覆盖提交的字段
+        let patched = p_legacy.with_patch(PreferencesPatch {
+            tray_mode: Some(TrayMode::IconOnly),
+            enabled_platforms: None,
+        });
+        assert_eq!(patched.tray_mode, TrayMode::IconOnly);
+        assert_eq!(patched.enabled_platforms, vec!["codex", "minimax"]);
 
         let tbl = PricingTable::default_table();
         let carbon = tbl
@@ -811,6 +816,11 @@ mod tests {
 
         // 时间槽切换只重新汇总，不重新扫描，Token 总量与上一次快照一致
         let snap_slot = engine.refresh(RefreshScope::SlotRollover);
+        assert!(snap_slot.revision > snap2.revision);
+        let prefs_snap = engine
+            .set_preferences(AppPreferences::default())
+            .expect("snapshot exists");
+        assert!(prefs_snap.revision > snap_slot.revision);
         assert_eq!(
             snap_slot.summary.daily.len(),
             snap2.summary.daily.len(),

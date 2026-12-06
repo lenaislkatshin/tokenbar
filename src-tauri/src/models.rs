@@ -57,6 +57,8 @@ impl<T> PlatformMap<T> {
 /// 应用全量快照：七端统一通信载体
 #[derive(Debug, Clone, Serialize)]
 pub struct DashboardSnapshot {
+    /// 快照版本号，每次重新汇总或修改偏好时递增；前端据此丢弃晚到的旧快照
+    pub revision: u64,
     pub generated_at: String,
     pub pricing: PricingTable,
     pub preferences: AppPreferences,

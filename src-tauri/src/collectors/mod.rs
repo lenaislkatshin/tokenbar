@@ -113,6 +113,7 @@ pub struct UsageEngine {
     pub pricing: PricingTable,
     pub preferences: AppPreferences,
     pub last_snapshot: Option<DashboardSnapshot>,
+    revision: u64,
 }
 
 impl Default for UsageEngine {
@@ -142,7 +143,23 @@ impl UsageEngine {
             pricing: PricingTable::load_or_default(),
             preferences: AppPreferences::load(),
             last_snapshot: None,
+            revision: 0,
         }
+    }
+
+    fn next_revision(&mut self) -> u64 {
+        self.revision += 1;
+        self.revision
+    }
+
+    /// 替换偏好并同步到最近一次快照；尚无快照时返回 `None`
+    pub fn set_preferences(&mut self, preferences: AppPreferences) -> Option<DashboardSnapshot> {
+        self.preferences = preferences.clone();
+        let revision = self.next_revision();
+        let snap = self.last_snapshot.as_mut()?;
+        snap.preferences = preferences;
+        snap.revision = revision;
+        Some(snap.clone())
     }
 
     /// 缓存中含降级读取（可能缺少 WAL 中最新写入）数据、需要稍后重读的平台
@@ -246,6 +263,7 @@ impl UsageEngine {
             }
         }
         self.last_day = Some(today);
+        let revision = self.next_revision();
 
         let ag = self.ag_agg.as_ref().expect("antigravity agg initialized");
         let cx = self.cx_agg.as_ref().expect("codex agg initialized");
@@ -391,6 +409,7 @@ impl UsageEngine {
         };
 
         let snapshot = DashboardSnapshot {
+            revision,
             generated_at: now.format("%Y-%m-%d %H:%M:%S").to_string(),
             pricing: self.pricing.clone(),
             preferences: self.preferences.clone(),
