@@ -1,5 +1,6 @@
-//! 引擎级测试：在隔离的夹具家目录中验证各端汇总口径一致与缓存保留，并对本机真实数据做一致性与耗时检查
+//! 引擎级测试：在隔离的夹具家目录中验证七端汇总口径一致与缓存保留，并对本机真实数据做一致性与耗时检查
 
+use super::antigravity::fixture::{write_conv, Gen};
 use super::{minimax, zcode, RefreshScope, UsageEngine, PLATFORMS};
 use crate::models::{DashboardSnapshot, PlatformDayBucket, SummaryDailyRow};
 use crate::pricing::{AppPreferences, PricingTable};
@@ -95,6 +96,51 @@ fn write_jsonl(path: &Path, lines: &[serde_json::Value]) {
     fs::create_dir_all(path.parent().unwrap()).unwrap();
     let body: String = lines.iter().map(|l| format!("{l}\n")).collect();
     fs::write(path, body).unwrap();
+}
+
+fn write_antigravity(home: &Path) {
+    let conv_dir = home.join(".gemini/antigravity/conversations");
+    let workspace = format!("file://{}", home.join("work/app").display());
+    let ts = T0 / 1000 + 3_600;
+    let shared = Gen {
+        step: 0,
+        packed_step: true,
+        model: "Gemini 4 Carbon (High)",
+        input: 1000,
+        cache_read: 4000,
+        output: 300,
+        mid: Some(&[0xab, 0xcd]),
+        ttft_ms: Some(1500),
+        decode_ms: Some(2000),
+    };
+    write_conv(&conv_dir.join("c1.db"), &workspace, &[(0, ts)], &[shared]);
+    // 分叉出的会话会带上父会话已有的生成记录，按消息 ID 只计一次
+    write_conv(
+        &conv_dir.join("c2.db"),
+        &workspace,
+        &[(0, ts), (1, ts + 60)],
+        &[
+            shared,
+            Gen {
+                step: 1,
+                packed_step: false,
+                model: "Claude Opus 5.5",
+                input: 100,
+                cache_read: 0,
+                output: 50,
+                mid: None,
+                ttft_ms: None,
+                decode_ms: None,
+            },
+        ],
+    );
+    write_jsonl(
+        &home.join(".gemini/antigravity/brain/c1/.system_generated/logs/transcript.jsonl"),
+        &[json!({
+            "created_at": iso(T0 + 3_600_000), "source": "USER_EXPLICIT", "type": "USER_INPUT",
+            "content": "<USER_REQUEST>改样式</USER_REQUEST>"
+        })],
+    );
 }
 
 fn write_claude(home: &Path) -> PathBuf {
@@ -287,6 +333,7 @@ fn write_zcode(home: &Path) {
 fn verify_fixture_home_consistency_and_cache_retention() {
     let home = std::env::temp_dir().join(format!("tokenbar_engine_{}", std::process::id()));
     let _ = fs::remove_dir_all(&home);
+    write_antigravity(&home);
     let claude_dir = write_claude(&home);
     write_codex(&home);
     write_dsh(&home);
@@ -303,7 +350,7 @@ fn verify_fixture_home_consistency_and_cache_retention() {
     assert_snapshot_consistent(&snap);
 
     let expected_tokens = [
-        ("antigravity", 0),
+        ("antigravity", 1000 + 4000 + 300 + 100 + 50),
         ("claude", 1000 + 5000 + 2000 + 300),
         ("codex", 500 + 1500 + 600),
         ("dsh", 800 + 3200 + 200),
@@ -319,6 +366,7 @@ fn verify_fixture_home_consistency_and_cache_retention() {
         );
     }
     for unpriced in [
+        &snap.summary.unpriced.antigravity,
         &snap.summary.unpriced.claude,
         &snap.summary.unpriced.codex,
         &snap.summary.unpriced.dsh,
@@ -335,7 +383,9 @@ fn verify_fixture_home_consistency_and_cache_retention() {
     assert_eq!(snap.dsh.projects, vec!["~/work/api"]);
     assert_eq!(snap.minimax.projects, vec!["~/work/web"]);
     assert_eq!(snap.zcode.sessions.len(), 1);
-    assert!(snap.antigravity.usage.is_empty());
+    assert_eq!(snap.antigravity.projects, vec!["~/work/app"]);
+    assert_eq!(snap.antigravity.sessions.len(), 2);
+    assert_eq!(snap.antigravity.prompts.len(), 1);
 
     // 目录列举失败属于瞬态错误，强制重算时沿用缓存，不得清空数据
     fs::set_permissions(&claude_dir, fs::Permissions::from_mode(0o000)).unwrap();

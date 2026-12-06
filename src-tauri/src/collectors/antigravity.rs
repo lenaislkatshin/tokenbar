@@ -930,3 +930,234 @@ pub fn sync_and_aggregate(
         unpriced,
     })
 }
+
+/// 按 Antigravity 本地数据库的 protobuf 布局构造会话库，供解析测试与引擎夹具测试使用
+#[cfg(test)]
+pub(crate) mod fixture {
+    use rusqlite::{params, Connection};
+    use std::path::Path;
+
+    fn varint(mut v: u64, out: &mut Vec<u8>) {
+        while v >= 0x80 {
+            out.push((v as u8) | 0x80);
+            v >>= 7;
+        }
+        out.push(v as u8);
+    }
+
+    fn field_varint(num: u32, v: u64) -> Vec<u8> {
+        let mut out = Vec::new();
+        varint(u64::from(num) << 3, &mut out);
+        varint(v, &mut out);
+        out
+    }
+
+    fn field_bytes(num: u32, b: &[u8]) -> Vec<u8> {
+        let mut out = Vec::new();
+        varint((u64::from(num) << 3) | 2, &mut out);
+        varint(b.len() as u64, &mut out);
+        out.extend_from_slice(b);
+        out
+    }
+
+    fn duration(ms: u64) -> Vec<u8> {
+        [
+            field_varint(1, ms / 1000),
+            field_varint(2, (ms % 1000) * 1_000_000),
+        ]
+        .concat()
+    }
+
+    #[derive(Clone, Copy)]
+    pub struct Gen<'a> {
+        pub step: u64,
+        /// true 时步骤号按 packed 字节写入，false 时按单个 varint 写入
+        pub packed_step: bool,
+        pub model: &'a str,
+        pub input: u64,
+        pub cache_read: u64,
+        pub output: u64,
+        pub mid: Option<&'a [u8]>,
+        pub ttft_ms: Option<u64>,
+        pub decode_ms: Option<u64>,
+    }
+
+    /// `steps` 为（步骤号, 创建时刻秒）
+    pub fn write_conv(db_path: &Path, workspace: &str, steps: &[(i64, i64)], gens: &[Gen]) {
+        std::fs::create_dir_all(db_path.parent().unwrap()).unwrap();
+        let conn = Connection::open(db_path).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE trajectory_metadata_blob (data BLOB);
+             CREATE TABLE steps (idx INTEGER PRIMARY KEY, metadata BLOB);
+             CREATE TABLE gen_metadata (idx INTEGER PRIMARY KEY, data BLOB NOT NULL);",
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO trajectory_metadata_blob VALUES (?1)",
+            [field_bytes(7, workspace.as_bytes())],
+        )
+        .unwrap();
+        for (idx, ts_sec) in steps {
+            let created = field_varint(1, *ts_sec as u64);
+            conn.execute(
+                "INSERT INTO steps VALUES (?1, ?2)",
+                params![idx, field_bytes(1, &created)],
+            )
+            .unwrap();
+        }
+        for (idx, g) in gens.iter().enumerate() {
+            let mut usage = [
+                field_varint(2, g.input),
+                field_varint(3, g.output),
+                field_varint(5, g.cache_read),
+            ]
+            .concat();
+            if let Some(mid) = g.mid {
+                usage.extend(field_bytes(7, mid));
+            }
+            let mut chat = [field_bytes(4, &usage), field_bytes(21, g.model.as_bytes())].concat();
+            if let Some(ms) = g.ttft_ms {
+                chat.extend(field_bytes(11, &duration(ms)));
+            }
+            if let Some(ms) = g.decode_ms {
+                chat.extend(field_bytes(12, &duration(ms)));
+            }
+            let step = if g.packed_step {
+                let mut packed = Vec::new();
+                varint(g.step, &mut packed);
+                field_bytes(2, &packed)
+            } else {
+                field_varint(2, g.step)
+            };
+            let data = [field_bytes(1, &chat), step].concat();
+            conn.execute(
+                "INSERT INTO gen_metadata VALUES (?1, ?2)",
+                params![idx as i64, data],
+            )
+            .unwrap();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::fixture::{write_conv, Gen};
+    use super::*;
+
+    #[test]
+    fn verify_antigravity_parse_proto_gens_and_transcript() {
+        let dir = std::env::temp_dir().join(format!("tokenbar_ag_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let home = Path::new("/Users/alice");
+        let ts = 1_796_443_200;
+
+        let db_path = dir.join("conversations/c1.db");
+        write_conv(
+            &db_path,
+            "file:///Users/alice/work/app",
+            &[(0, ts), (1, ts + 30)],
+            &[
+                Gen {
+                    step: 0,
+                    packed_step: true,
+                    model: "Gemini 4 Carbon (High)",
+                    input: 1000,
+                    cache_read: 4000,
+                    output: 300,
+                    mid: Some(&[0xab, 0xcd]),
+                    ttft_ms: Some(1500),
+                    decode_ms: Some(2000),
+                },
+                Gen {
+                    step: 1,
+                    packed_step: false,
+                    model: "Claude Opus 5.5 (Thinking)",
+                    input: 200,
+                    cache_read: 0,
+                    output: 80,
+                    mid: None,
+                    ttft_ms: None,
+                    decode_ms: None,
+                },
+                // 无用量也无消息 ID 的占位记录跳过
+                Gen {
+                    step: 1,
+                    packed_step: false,
+                    model: "Gemini 4 Neon",
+                    input: 0,
+                    cache_read: 0,
+                    output: 0,
+                    mid: None,
+                    ttft_ms: None,
+                    decode_ms: None,
+                },
+            ],
+        );
+        let tx_path = dir.join("brain/c1/transcript.jsonl");
+        fs::create_dir_all(tx_path.parent().unwrap()).unwrap();
+        let tx = [
+            r#"{"created_at":"2026-12-05T04:00:00Z","source":"USER_EXPLICIT","type":"USER_INPUT","content":"<USER_REQUEST>\n  修复\n  登录 </USER_REQUEST><ADDITIONAL_METADATA>x</ADDITIONAL_METADATA>"}"#,
+            r#"{"created_at":"2026-12-05T04:00:10Z","source":"MODEL","type":"PLANNER_RESPONSE","tool_calls":[{"name":"view_file"},{"name":""}]}"#,
+            r#"{"type":"ERROR_MESSAGE"}"#,
+            r#"{"created_at":"2026-12-05T04:00:40Z","type":"CHECKPOINT"}"#,
+            r#"{"type":"SYSTEM_NOTE"}"#,
+        ];
+        fs::write(&tx_path, tx.join("\n")).unwrap();
+
+        let sig = AgFileSig {
+            db_mtime_ms: 1,
+            db_size: 1,
+            wal_mtime_ms: 0,
+            wal_size: 0,
+            tx_mtime_ms: 1,
+            tx_size: 1,
+        };
+        let conv = parse_single_conv(&db_path, &tx_path, sig.clone(), home).unwrap();
+
+        let outside_db = dir.join("conversations/c2.db");
+        write_conv(&outside_db, "outside-of-project", &[], &[]);
+        let outside =
+            parse_single_conv(&outside_db, &dir.join("missing.jsonl"), sig, home).unwrap();
+        let _ = fs::remove_dir_all(&dir);
+
+        assert_eq!(conv.cid, "c1");
+        assert!(!conv.stale);
+        assert_eq!(conv.project, "~/work/app");
+        assert_eq!(conv.gens.len(), 2);
+
+        let a = &conv.gens[0];
+        assert_eq!(a.mid.as_deref(), Some("abcd"));
+        assert_eq!(a.ts_sec, Some(ts));
+        assert_eq!(
+            (a.model.as_str(), a.thinking.as_str()),
+            ("Gemini 4 Carbon", "High")
+        );
+        assert_eq!((a.input, a.cache_read, a.output), (1000, 4000, 300));
+        assert_eq!(
+            (a.ttft_ms, a.decode_ms, a.e2e_ms),
+            (Some(1500), Some(2000), Some(3500))
+        );
+
+        // 括号内不是已知思考档位时归为未记录
+        let b = &conv.gens[1];
+        assert_eq!(b.mid, None);
+        assert_eq!(b.ts_sec, Some(ts + 30));
+        assert_eq!(
+            (b.model.as_str(), b.thinking.as_str()),
+            ("Claude Opus 5.5", "未记录")
+        );
+        assert_eq!(b.e2e_ms, None);
+
+        // 无时间戳且非提问、报错、检查点或工具调用的记录不保留
+        assert_eq!(conv.transcript.len(), 4);
+        let t = &conv.transcript;
+        assert!(t[0].is_user_prompt);
+        assert_eq!(t[0].prompt_text.as_deref(), Some("修复 登录"));
+        assert_eq!(t[1].tool_names, ["view_file"]);
+        assert!(t[2].is_error && t[2].ts_sec.is_none());
+        assert!(t[3].is_checkpoint);
+
+        assert_eq!(outside.project, "独立对话");
+        assert!(outside.gens.is_empty() && outside.transcript.is_empty());
+    }
+}
