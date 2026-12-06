@@ -3,6 +3,7 @@ pub mod claude;
 pub mod codex;
 pub mod common;
 pub mod dsh;
+pub mod minimax;
 pub mod zcode;
 
 use crate::models::{
@@ -17,7 +18,7 @@ use common::{
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::PathBuf;
 
-pub const ALL_PLATFORMS: [&str; 5] = ["antigravity", "codex", "claude", "zcode", "dsh"];
+pub const ALL_PLATFORMS: [&str; 6] = ["antigravity", "claude", "codex", "dsh", "minimax", "zcode"];
 const RANGE_KEYS: [&str; 5] = ["today", "week", "d30", "d90", "all"];
 
 /// 显式刷新触发范围，替代字符串魔法值
@@ -29,7 +30,7 @@ pub enum RefreshScope {
     Platforms(Vec<String>),
 }
 
-/// 五端采集器统一产出的标准化单次模型调用事件
+/// 六端采集器统一产出的标准化单次模型调用事件
 #[derive(Debug, Clone)]
 pub struct UnifiedEvent {
     pub platform: &'static str,
@@ -60,11 +61,13 @@ pub struct UsageEngine {
     cl_cache: HashMap<PathBuf, claude::ParsedClaudeFile>,
     zc_cache: Option<zcode::ParsedZcodeDb>,
     dsh_cache: HashMap<PathBuf, dsh::ParsedDshFile>,
+    mm_cache: Option<minimax::ParsedMinimaxDb>,
     ag_agg: Option<antigravity::AgAggregateResult>,
     cx_agg: Option<codex::CodexAggregateResult>,
     cl_agg: Option<claude::ClaudeAggregateResult>,
     zc_agg: Option<zcode::ZcodeAggregateResult>,
     dsh_agg: Option<dsh::DshAggregateResult>,
+    mm_agg: Option<minimax::MinimaxAggregateResult>,
     last_day: Option<NaiveDate>,
     pub pricing: PricingTable,
     pub preferences: AppPreferences,
@@ -85,11 +88,13 @@ impl UsageEngine {
             cl_cache: HashMap::new(),
             zc_cache: None,
             dsh_cache: HashMap::new(),
+            mm_cache: None,
             ag_agg: None,
             cx_agg: None,
             cl_agg: None,
             zc_agg: None,
             dsh_agg: None,
+            mm_agg: None,
             last_day: None,
             pricing: PricingTable::load_or_default(),
             preferences: AppPreferences::load(),
@@ -162,6 +167,16 @@ impl UsageEngine {
                 self.dsh_agg = Some(res);
             }
         }
+        if check_all || self.mm_agg.is_none() || targeted("minimax") {
+            if let Some(res) = minimax::sync_and_aggregate(
+                &mut self.mm_cache,
+                &self.pricing,
+                today,
+                force_all || self.mm_agg.is_none(),
+            ) {
+                self.mm_agg = Some(res);
+            }
+        }
         self.last_day = Some(today);
 
         let ag = self.ag_agg.as_ref().expect("antigravity agg initialized");
@@ -169,14 +184,16 @@ impl UsageEngine {
         let cl = self.cl_agg.as_ref().expect("claude agg initialized");
         let zc = self.zc_agg.as_ref().expect("zcode agg initialized");
         let dsh_res = self.dsh_agg.as_ref().expect("dsh agg initialized");
+        let mm = self.mm_agg.as_ref().expect("minimax agg initialized");
 
         let all_events: Vec<&UnifiedEvent> = ag
             .events
             .iter()
-            .chain(cx.events.iter())
             .chain(cl.events.iter())
-            .chain(zc.events.iter())
+            .chain(cx.events.iter())
             .chain(dsh_res.events.iter())
+            .chain(mm.events.iter())
+            .chain(zc.events.iter())
             .collect();
 
         let d90_start_str = (today - Duration::days(89)).format("%Y-%m-%d").to_string();
@@ -199,7 +216,7 @@ impl UsageEngine {
             })
             .collect();
 
-        let mut daily_map: HashMap<&str, [PlatformDayBucket; 5]> = dates_all
+        let mut daily_map: HashMap<&str, [PlatformDayBucket; 6]> = dates_all
             .iter()
             .map(|d| {
                 (
@@ -211,7 +228,7 @@ impl UsageEngine {
 
         let mut model_buckets: [HashMap<(&'static str, &str), ModelAcc<'_>>; 5] =
             std::array::from_fn(|_| HashMap::new());
-        let mut sess_sets: [[HashSet<&str>; 5]; 5] =
+        let mut sess_sets: [[HashSet<&str>; 5]; 6] =
             std::array::from_fn(|_| std::array::from_fn(|_| HashSet::new()));
 
         for &e in &all_events {
@@ -249,16 +266,17 @@ impl UsageEngine {
         let daily_rows: Vec<SummaryDailyRow> = dates_all
             .iter()
             .map(|d| {
-                let [b0, b1, b2, b3, b4] = daily_map
+                let [b0, b1, b2, b3, b4, b5] = daily_map
                     .remove(d.as_str())
                     .unwrap_or_else(|| std::array::from_fn(|_| PlatformDayBucket::default()));
                 SummaryDailyRow {
                     d: d.clone(),
                     antigravity: round_bucket(b0),
-                    codex: round_bucket(b1),
-                    claude: round_bucket(b2),
-                    zcode: round_bucket(b3),
-                    dsh: round_bucket(b4),
+                    claude: round_bucket(b1),
+                    codex: round_bucket(b2),
+                    dsh: round_bucket(b3),
+                    minimax: round_bucket(b4),
+                    zcode: round_bucket(b5),
                 }
             })
             .collect();
@@ -299,10 +317,11 @@ impl UsageEngine {
             today_date: today_str,
             unpriced: PlatformMap {
                 antigravity: ag.unpriced.clone(),
-                codex: cx.unpriced.clone(),
                 claude: cl.unpriced.clone(),
-                zcode: zc.unpriced.clone(),
+                codex: cx.unpriced.clone(),
                 dsh: dsh_res.unpriced.clone(),
+                minimax: mm.unpriced.clone(),
+                zcode: zc.unpriced.clone(),
             },
             sessions: sessions_map,
             daily: daily_rows,
@@ -316,10 +335,11 @@ impl UsageEngine {
             live,
             summary,
             antigravity: ag.detail.clone(),
-            codex: cx.detail.clone(),
             claude: cl.detail.clone(),
-            zcode: zc.detail.clone(),
+            codex: cx.detail.clone(),
             dsh: dsh_res.detail.clone(),
+            minimax: mm.detail.clone(),
+            zcode: zc.detail.clone(),
         };
 
         self.last_snapshot = Some(snapshot.clone());
@@ -554,8 +574,12 @@ fn build_live_telemetry(
         .collect();
     active_sessions.sort_by(|a, b| b.last_ts_ms.cmp(&a.last_ts_ms));
 
-    let today_cost =
-        today_by.antigravity + today_by.codex + today_by.claude + today_by.zcode + today_by.dsh;
+    let today_cost = today_by.antigravity
+        + today_by.claude
+        + today_by.codex
+        + today_by.dsh
+        + today_by.minimax
+        + today_by.zcode;
     round_platform_costs(&mut today_by);
 
     LiveTelemetry {
@@ -576,19 +600,21 @@ fn build_live_telemetry(
 fn platform_idx(p: &str) -> usize {
     match p {
         "antigravity" => 0,
-        "codex" => 1,
-        "claude" => 2,
-        "zcode" => 3,
-        _ => 4,
+        "claude" => 1,
+        "codex" => 2,
+        "dsh" => 3,
+        "minimax" => 4,
+        _ => 5,
     }
 }
 
 fn round_platform_costs(m: &mut PlatformMap<f64>) {
     m.antigravity = round4(m.antigravity);
-    m.codex = round4(m.codex);
     m.claude = round4(m.claude);
-    m.zcode = round4(m.zcode);
+    m.codex = round4(m.codex);
     m.dsh = round4(m.dsh);
+    m.minimax = round4(m.minimax);
+    m.zcode = round4(m.zcode);
 }
 
 fn round_bucket(mut b: PlatformDayBucket) -> PlatformDayBucket {

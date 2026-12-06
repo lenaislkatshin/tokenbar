@@ -82,7 +82,7 @@ export function ModelsView({
 
   const S = data.summary;
   const showPlatformCol = platform === "all";
-  const showDecodeCols = platform === "antigravity" || platform === "dsh";
+  const showDecodeCols = platform === "antigravity" || platform === "dsh" || platform === "minimax";
 
   // 切离支持解码/TTFT 列的平台后，自动回落排序键，避免按隐藏列排序
   const effectiveSortKey: SortKey =

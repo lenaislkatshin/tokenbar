@@ -41,7 +41,7 @@ interface OverviewViewProps {
 
 const CHART_SERIES = STACK_ORDER.map((p) => ({
   key: p,
-  label: PLATFORM_META[p].navName,
+  label: PLATFORM_META[p].short,
   color: PLATFORM_META[p].cssVar,
   glyph: p,
 }));
@@ -90,10 +90,11 @@ export function OverviewView({
     });
     const byP: Record<PlatformId, ReturnType<typeof zero>> = {
       antigravity: zero(),
-      codex: zero(),
       claude: zero(),
-      zcode: zero(),
+      codex: zero(),
       dsh: zero(),
+      minimax: zero(),
+      zcode: zero(),
     };
     const tot = zero();
     let activeDays = 0;
@@ -141,10 +142,11 @@ export function OverviewView({
       b.in + b.cr + b.cw + b.out;
     return {
       antigravity: tail.map((r) => tokOf(r.antigravity)),
-      codex: tail.map((r) => tokOf(r.codex)),
       claude: tail.map((r) => tokOf(r.claude)),
-      zcode: tail.map((r) => tokOf(r.zcode)),
+      codex: tail.map((r) => tokOf(r.codex)),
       dsh: tail.map((r) => tokOf(r.dsh)),
+      minimax: tail.map((r) => tokOf(r.minimax)),
+      zcode: tail.map((r) => tokOf(r.zcode)),
     };
   }, [S.daily]);
 
@@ -301,7 +303,7 @@ export function OverviewView({
           })}
         </div>
 
-        <div className="ledger-cols-5">
+        <div className="ledger-cols-6">
           {ALL_PLATFORMS.map((pid) => {
             const pm = PLATFORM_META[pid];
             const b = agg.byP[pid];
@@ -334,11 +336,11 @@ export function OverviewView({
                     }}
                   >
                     <span
-                      className="inline-row truncate text-ink2"
-                      style={{ fontSize: 13, fontWeight: 500 }}
+                      className="inline-row-sm text-ink2"
+                      style={{ fontSize: 13, fontWeight: 500, minWidth: 0 }}
                     >
-                      <PlatformLogo platform={pid} size={14} />
-                      {pm.navName}
+                      <PlatformLogo platform={pid} size={13} />
+                      <span className="truncate">{pm.short}</span>
                     </span>
                     <span className="num text-data-muted" style={{ fontSize: 12, flexShrink: 0 }}>
                       {fmtPct(share)}
@@ -419,6 +421,7 @@ export function OverviewView({
           axisMode={metric === "n" ? "integer" : "number"}
           hideEmptyBins={hideEmptyDays}
           height={224}
+          maxLegendItems={ALL_PLATFORMS.length}
           maxVisibleBins={365}
           panMode="scrollbar"
           seriesNoun="平台"

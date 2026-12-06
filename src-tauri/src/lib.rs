@@ -218,28 +218,34 @@ fn build_tray_menu(
                 s.live.today_by_platform.antigravity,
             ),
             (
-                "stat_cx",
-                "Codex",
-                s.live.today_tokens_by_platform.codex,
-                s.live.today_by_platform.codex,
-            ),
-            (
                 "stat_cl",
                 "Claude Code",
                 s.live.today_tokens_by_platform.claude,
                 s.live.today_by_platform.claude,
             ),
             (
-                "stat_zc",
-                "Zcode",
-                s.live.today_tokens_by_platform.zcode,
-                s.live.today_by_platform.zcode,
+                "stat_cx",
+                "Codex",
+                s.live.today_tokens_by_platform.codex,
+                s.live.today_by_platform.codex,
             ),
             (
                 "stat_dsh",
                 "DeepSeek Harness",
                 s.live.today_tokens_by_platform.dsh,
                 s.live.today_by_platform.dsh,
+            ),
+            (
+                "stat_mm",
+                "MiniMax Code",
+                s.live.today_tokens_by_platform.minimax,
+                s.live.today_by_platform.minimax,
+            ),
+            (
+                "stat_zc",
+                "Zcode",
+                s.live.today_tokens_by_platform.zcode,
+                s.live.today_by_platform.zcode,
             ),
         ];
         for (id, name, tok, cost) in rows {
@@ -670,6 +676,15 @@ mod tests {
             .unwrap();
         assert!((d_peak.total() - 1.50).abs() < 1e-9);
         assert!((d_off.total() - 0.75).abs() < 1e-9);
+
+        // MiniMax-M4：$0.80 输入 / $0.05 缓存读 / $3.10 输出
+        let mm = tbl
+            .minimax_cost("MiniMax-M4", peak_ms, 1_000_000, 1_000_000, 0, 1_000_000)
+            .unwrap();
+        assert!((mm.c_in - 0.80).abs() < 1e-9);
+        assert!((mm.c_cr - 0.05).abs() < 1e-9);
+        assert!((mm.c_out - 3.10).abs() < 1e-9);
+        assert!((mm.cache_saved - 0.75).abs() < 1e-9);
     }
 
     #[test]
@@ -684,8 +699,9 @@ mod tests {
         let cl_tot: f64 = snap1.summary.daily.iter().map(|r| r.claude.cost).sum();
         let zc_tot: f64 = snap1.summary.daily.iter().map(|r| r.zcode.cost).sum();
         let dsh_tot: f64 = snap1.summary.daily.iter().map(|r| r.dsh.cost).sum();
+        let mm_tot: f64 = snap1.summary.daily.iter().map(|r| r.minimax.cost).sum();
 
-        // 校验总览按日 Token 汇总与模型账单 all 以及五端专项页严格一致
+        // 校验总览按日 Token 汇总与模型账单 all 以及六端专项页严格一致
         let daily_tok = |pick: fn(
             &super::models::SummaryDailyRow,
         ) -> &super::models::PlatformDayBucket|
@@ -702,6 +718,7 @@ mod tests {
         let cl_tok_d = daily_tok(|r| &r.claude);
         let zc_tok_d = daily_tok(|r| &r.zcode);
         let dsh_tok_d = daily_tok(|r| &r.dsh);
+        let mm_tok_d = daily_tok(|r| &r.minimax);
 
         let ag_tok_u: u64 = snap1
             .antigravity
@@ -713,12 +730,14 @@ mod tests {
         let cl_tok_u: u64 = snap1.claude.usage.iter().map(|u| u.total_tokens()).sum();
         let zc_tok_u: u64 = snap1.zcode.usage.iter().map(|u| u.total_tokens()).sum();
         let dsh_tok_u: u64 = snap1.dsh.usage.iter().map(|u| u.total_tokens()).sum();
+        let mm_tok_u: u64 = snap1.minimax.usage.iter().map(|u| u.total_tokens()).sum();
 
         assert_eq!(ag_tok_d, ag_tok_u, "AG daily vs detail tokens mismatch");
         assert_eq!(cx_tok_d, cx_tok_u, "CX daily vs detail tokens mismatch");
         assert_eq!(cl_tok_d, cl_tok_u, "CL daily vs detail tokens mismatch");
         assert_eq!(zc_tok_d, zc_tok_u, "ZC daily vs detail tokens mismatch");
         assert_eq!(dsh_tok_d, dsh_tok_u, "DSH daily vs detail tokens mismatch");
+        assert_eq!(mm_tok_d, mm_tok_u, "MM daily vs detail tokens mismatch");
 
         let model_all_tok: u64 = snap1.summary.models["all"]
             .iter()
@@ -726,11 +745,11 @@ mod tests {
             .sum();
         assert_eq!(
             model_all_tok,
-            ag_tok_d + cx_tok_d + cl_tok_d + zc_tok_d + dsh_tok_d,
+            ag_tok_d + cx_tok_d + cl_tok_d + zc_tok_d + dsh_tok_d + mm_tok_d,
             "summary models[all] vs daily tokens mismatch"
         );
 
-        // 校验五端速度分子分母在专项 usage 与总览 models[all] 之间严格一致
+        // 校验六端速度分子分母在专项 usage 与总览 models[all] 之间严格一致
         let sum_model_tps = |plat: &str| -> (u64, u64) {
             snap1.summary.models["all"]
                 .iter()
@@ -777,23 +796,33 @@ mod tests {
             }),
             "DSH tps mismatch"
         );
+        assert_eq!(
+            sum_model_tps("minimax"),
+            snap1.minimax.usage.iter().fold((0, 0), |a, u| {
+                let s = u.tps_sample();
+                (a.0 + s.0, a.1 + s.1)
+            }),
+            "MM tps mismatch"
+        );
 
         let t_warm = Instant::now();
         let _snap2 = engine.refresh(RefreshScope::All);
         println!(
-            "[COLD {}ms | WARM {}ms] range={}..{} | AG=${:.2} | CX=${:.2} | CL=${:.2} | ZC=${:.2} ({} reqs) | DSH=${:.2} ({} reqs) | TOTAL=${:.2}",
+            "[COLD {}ms | WARM {}ms] range={}..{} | AG=${:.2} | CL=${:.2} | CX=${:.2} | DSH=${:.2} ({} reqs) | MM=${:.2} ({} reqs) | ZC=${:.2} ({} reqs) | TOTAL=${:.2}",
             cold_ms,
             t_warm.elapsed().as_millis(),
             snap1.summary.range_start,
             snap1.summary.range_end,
             ag_tot,
-            cx_tot,
             cl_tot,
-            zc_tot,
-            snap1.zcode.usage.iter().map(|u| u.reqs()).sum::<u64>(),
+            cx_tot,
             dsh_tot,
             snap1.dsh.usage.iter().map(|u| u.reqs()).sum::<u64>(),
-            ag_tot + cx_tot + cl_tot + zc_tot + dsh_tot
+            mm_tot,
+            snap1.minimax.usage.iter().map(|u| u.reqs()).sum::<u64>(),
+            zc_tot,
+            snap1.zcode.usage.iter().map(|u| u.reqs()).sum::<u64>(),
+            ag_tot + cl_tot + cx_tot + dsh_tot + mm_tot + zc_tot
         );
         assert!(snap1.summary.days >= 1);
     }

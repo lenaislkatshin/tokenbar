@@ -12,7 +12,7 @@ const DEBOUNCE_DELAY: Duration = Duration::from_millis(450);
 const MAX_DEBOUNCE_WAIT: Duration = Duration::from_millis(1500);
 const HOUSEKEEPING_INTERVAL: Duration = Duration::from_secs(30);
 
-/// 后台监听本机五家 AI 工具的日志目录，合并 450ms 内的密集写入后回调刷新
+/// 后台监听本机六家 AI 工具的日志目录，合并 450ms 内的密集写入后回调刷新
 pub fn start_watcher<F>(on_change: F)
 where
     F: Fn(RefreshScope) + Send + 'static,
@@ -32,6 +32,7 @@ where
             (home.join(".claude/projects"), "claude"),
             (home.join(".zcode/cli/db"), "zcode"),
             (home.join(".dsh/sessions"), "dsh"),
+            (home.join(".minimax/v2/sqlite"), "minimax"),
         ];
 
         let (tx, rx) = mpsc::channel::<notify::Result<Event>>();

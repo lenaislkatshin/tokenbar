@@ -355,10 +355,11 @@ export interface TokenBreakdownPart {
 
 const PLATFORM_VAR_PREFIX: Record<PlatformId | "neutral", string> = {
   antigravity: "ag",
-  codex: "cx",
   claude: "cl",
-  zcode: "zc",
+  codex: "cx",
   dsh: "dsh",
+  minimax: "mm",
+  zcode: "zc",
   neutral: "neu",
 };
 

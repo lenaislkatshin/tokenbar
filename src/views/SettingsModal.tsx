@@ -20,14 +20,15 @@ interface SettingsModalProps {
   onResetPricing: () => Promise<PricingTable>;
 }
 
-type PriceTab = "gemini" | "openai" | "claude" | "zcode" | "deepseek";
+type PriceTab = "gemini" | "claude" | "openai" | "deepseek" | "minimax" | "zcode";
 
 const PLATFORM_TO_PRICE_TAB: Record<PlatformId, PriceTab> = {
   antigravity: "gemini",
-  codex: "openai",
   claude: "claude",
-  zcode: "zcode",
+  codex: "openai",
   dsh: "deepseek",
+  minimax: "minimax",
+  zcode: "zcode",
 };
 
 function safeNonNeg(raw: string): number {
@@ -183,6 +184,9 @@ export function SettingsModal({
         const key = name.toLowerCase();
         if (!next.deepseek[key])
           next.deepseek[key] = { input: 0.3, cache_read: 0.006, output: 1.2 };
+      } else if (tab === "minimax") {
+        const key = name.toLowerCase();
+        if (!next.minimax[key]) next.minimax[key] = { input: 0.3, cache_read: 0.05, output: 1.2 };
       }
       return next;
     });
@@ -198,7 +202,7 @@ export function SettingsModal({
     });
   };
 
-  const renderSimpleTable = (group: "gemini" | "zcode" | "deepseek") => (
+  const renderSimpleTable = (group: "gemini" | "zcode" | "deepseek" | "minimax") => (
     <div className="table-wrap">
       <table>
         <thead>
@@ -380,7 +384,7 @@ export function SettingsModal({
                   onChange={setPriceTab}
                   options={ALL_PLATFORMS.map((pid) => ({
                     value: PLATFORM_TO_PRICE_TAB[pid],
-                    label: PLATFORM_META[pid].tabName,
+                    label: PLATFORM_META[pid].short,
                     accentColor: PLATFORM_META[pid].cssVar,
                     icon: <PlatformLogo platform={pid} size={12} />,
                   }))}
@@ -389,8 +393,9 @@ export function SettingsModal({
             </div>
 
             {priceTab === "gemini" && renderSimpleTable("gemini")}
-            {priceTab === "zcode" && renderSimpleTable("zcode")}
             {priceTab === "deepseek" && renderSimpleTable("deepseek")}
+            {priceTab === "minimax" && renderSimpleTable("minimax")}
+            {priceTab === "zcode" && renderSimpleTable("zcode")}
 
             {priceTab === "openai" && (
               <div className="table-wrap">

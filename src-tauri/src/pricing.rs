@@ -6,7 +6,7 @@ use std::fs;
 use std::path::PathBuf;
 
 pub const APP_IDENTIFIER: &str = "com.tokenbar.desktop";
-pub const PRICING_CHECKED_ON: &str = "2026-12-03";
+pub const PRICING_CHECKED_ON: &str = "2026-12-06";
 pub const CLAUDE_HAIKU_LONG_CTX: u64 = 100_000;
 
 /// 通用三项单价（美元 / 百万 token）：输入、缓存读、输出
@@ -97,6 +97,8 @@ pub struct PricingTable {
     pub zcode: BTreeMap<String, StandardRate>,
     #[serde(default)]
     pub deepseek: BTreeMap<String, StandardRate>,
+    #[serde(default)]
+    pub minimax: BTreeMap<String, StandardRate>,
 }
 
 /// 顶栏显示模式
@@ -203,6 +205,30 @@ fn default_deepseek_pricing() -> BTreeMap<String, StandardRate> {
         );
     }
     deepseek
+}
+
+fn default_minimax_pricing() -> BTreeMap<String, StandardRate> {
+    let mut minimax = BTreeMap::new();
+    // MiniMax 官方国际站公开 API 美元单价
+    for (id, input, cache_read, output) in [
+        ("minimax-m4", 0.80, 0.05, 3.10),
+        ("minimax-m3.1-flash", 0.15, 0.015, 0.60),
+        ("minimax-m3", 0.30, 0.06, 1.20),
+        ("minimax-m2.7", 0.30, 0.06, 1.20),
+        ("minimax-m2.7-highspeed", 0.60, 0.06, 2.40),
+        ("minimax-m2.5", 0.30, 0.03, 1.20),
+        ("minimax-m2.5-highspeed", 0.60, 0.03, 2.40),
+    ] {
+        minimax.insert(
+            id.into(),
+            StandardRate {
+                input,
+                cache_read,
+                output,
+            },
+        );
+    }
+    minimax
 }
 
 /// DeepSeek 官方非高峰时段判定（UTC）：
@@ -332,6 +358,7 @@ impl PricingTable {
             claude,
             zcode: default_zcode_pricing(),
             deepseek: default_deepseek_pricing(),
+            minimax: default_minimax_pricing(),
         }
     }
 
@@ -359,6 +386,9 @@ impl PricingTable {
                     for (k, v) in saved.deepseek {
                         base.deepseek.insert(k.to_lowercase(), sanitize_standard(v));
                     }
+                    for (k, v) in saved.minimax {
+                        base.minimax.insert(k.to_lowercase(), sanitize_standard(v));
+                    }
                 }
             }
         }
@@ -375,6 +405,7 @@ impl PricingTable {
             claude: BTreeMap::new(),
             zcode: BTreeMap::new(),
             deepseek: BTreeMap::new(),
+            minimax: BTreeMap::new(),
         };
 
         for (k, v) in &self.gemini {
@@ -413,6 +444,17 @@ impl PricingTable {
                 diff.deepseek.insert(lk, clean);
             }
         }
+        for (k, v) in &self.minimax {
+            let lk = k.to_lowercase();
+            let clean = sanitize_standard(v.clone());
+            if defaults
+                .minimax
+                .get(&lk)
+                .is_none_or(|d| !d.approx_eq(&clean))
+            {
+                diff.minimax.insert(lk, clean);
+            }
+        }
         diff
     }
 
@@ -422,6 +464,7 @@ impl PricingTable {
             && self.claude.is_empty()
             && self.zcode.is_empty()
             && self.deepseek.is_empty()
+            && self.minimax.is_empty()
     }
 
     pub fn save(&self) -> Result<(), String> {
@@ -448,6 +491,7 @@ impl PricingTable {
         out.claude.extend(diff.claude);
         out.zcode.extend(diff.zcode);
         out.deepseek.extend(diff.deepseek);
+        out.minimax.extend(diff.minimax);
         out
     }
 
@@ -573,7 +617,7 @@ impl PricingTable {
         ))
     }
 
-    /// Zcode 支持原生 GLM 以及配置的第三方模型（DeepSeek / OpenAI / Claude）
+    /// Zcode 支持原生 GLM 以及配置的第三方模型（DeepSeek / MiniMax / OpenAI / Claude）
     pub fn zcode_cost(
         &self,
         model: &str,
@@ -591,11 +635,52 @@ impl PricingTable {
         if self.deepseek.contains_key(&lower) {
             return self.deepseek_cost(&lower, ts_ms, inp, cache_read, cache_write, out);
         }
+        if let Some(rates) = self.minimax.get(&lower) {
+            return Some(standard_cost(rates, 1.0, inp, cache_read, cache_write, out));
+        }
         if let Some((key, _)) = self
             .openai
             .iter()
             .find(|(k, _)| k.eq_ignore_ascii_case(&lower))
         {
+            return self.openai_cost(key, raw_in, cache_read, cache_write, out);
+        }
+        if let Some((key, _)) = self
+            .claude
+            .iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case(&lower))
+        {
+            return self.claude_cost(key, inp, cache_write, 0, cache_read, out);
+        }
+        None
+    }
+
+    /// MiniMax Code 默认使用原生 MiniMax 模型，也兼容配置的其他主流模型单价回退
+    pub fn minimax_cost(
+        &self,
+        model: &str,
+        ts_ms: i64,
+        inp: u64,
+        cache_read: u64,
+        cache_write: u64,
+        out: u64,
+    ) -> Option<CostBreakdown> {
+        let lower = model.to_lowercase();
+        if let Some(rates) = self.minimax.get(&lower) {
+            return Some(standard_cost(rates, 1.0, inp, cache_read, cache_write, out));
+        }
+        if self.deepseek.contains_key(&lower) {
+            return self.deepseek_cost(&lower, ts_ms, inp, cache_read, cache_write, out);
+        }
+        if let Some(rates) = self.zcode.get(&lower) {
+            return Some(standard_cost(rates, 1.0, inp, cache_read, cache_write, out));
+        }
+        if let Some((key, _)) = self
+            .openai
+            .iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case(&lower))
+        {
+            let raw_in = inp.saturating_add(cache_read).saturating_add(cache_write);
             return self.openai_cost(key, raw_in, cache_read, cache_write, out);
         }
         if let Some((key, _)) = self

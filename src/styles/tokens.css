@@ -18,12 +18,13 @@
   --accent-ink: #141414;
   --accent-ink-fg: #fafafa;
 
-  /* 五端语义色（低饱和度区分，适配高密度图表） */
+  /* 六端语义色（低饱和度区分，适配高密度图表） */
   --ag: #9b90d0; /* Antigravity：柔丁香紫 */
-  --cx: #3a7e6c; /* Codex：薄荷绿 */
   --cl: #b56542; /* Claude Code：陶土橘 */
-  --zc: #4e5563; /* Zcode：石板灰 */
+  --cx: #3a7e6c; /* Codex：薄荷绿 */
   --dsh: #3d699e; /* DeepSeek Harness：深海蓝 */
+  --mm: #b04c6f; /* MiniMax Code：莓果玫红 */
+  --zc: #4e5563; /* Zcode：石板灰 */
 
   /* 模型家族五阶色板（1=最深主力 → 5=最浅次级，同家族统一色相） */
   --ag-1: #8679c4;
@@ -51,6 +52,11 @@
   --dsh-3: #618bbb;
   --dsh-4: #82a7d0;
   --dsh-5: #a4c1e1;
+  --mm-1: #963c5c;
+  --mm-2: #b04c6f;
+  --mm-3: #c66889;
+  --mm-4: #d98ba6;
+  --mm-5: #eab5c7;
   --neu-1: #232529;
   --neu-2: #525760;
   --neu-3: #838994;
@@ -95,10 +101,11 @@
   --accent-ink-fg: #111214;
 
   --ag: #b6ade0; /* Antigravity：浅丁香紫 */
-  --cx: #68b39d; /* Codex：浅薄荷绿 */
   --cl: #cc8563; /* Claude Code：暖杏陶橘 */
-  --zc: #a2acb9; /* Zcode：银石板灰 */
+  --cx: #68b39d; /* Codex：浅薄荷绿 */
   --dsh: #6894c9; /* DeepSeek Harness：柔雾蓝 */
+  --mm: #d47a9a; /* MiniMax Code：雾莓粉红 */
+  --zc: #a2acb9; /* Zcode：银石板灰 */
 
   /* 模型家族五阶色板（深色模式：1=最明晰主力 → 5=最沉静次级） */
   --ag-1: #c0b8e6;
@@ -126,6 +133,11 @@
   --dsh-3: #466d9c;
   --dsh-4: #355780;
   --dsh-5: #284364;
+  --mm-1: #dc87a5;
+  --mm-2: #c46c8b;
+  --mm-3: #a85573;
+  --mm-4: #89415b;
+  --mm-5: #6c3147;
   --neu-1: #e4e2dc;
   --neu-2: #a8a6a0;
   --neu-3: #75746f;
@@ -196,7 +208,7 @@ select {
 /* 原生 macOS 窗口双栏布局：侧边栏通顶，右侧顶栏极简 */
 .app-shell {
   display: grid;
-  grid-template-columns: 188px 1fr;
+  grid-template-columns: 196px 1fr;
   height: 100vh;
   width: 100vw;
   background: var(--bg);
@@ -772,16 +784,16 @@ select {
   color: var(--muted-data);
 }
 
-/* 头版数字舞台：与下方五端分栏共用五列网格轨线，上下竖线严丝合缝 */
+/* 头版数字舞台：与下方六端分栏共用六列网格轨线，上下竖线严丝合缝 */
 .hero-ledger {
   display: grid;
-  grid-template-columns: repeat(5, minmax(0, 1fr));
-  column-gap: 24px;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  column-gap: 20px;
   align-items: stretch;
 }
 
 .hero-lead {
-  grid-column: span 2;
+  grid-column: span 3;
   display: grid;
   grid-template-rows: 18px 40px;
   align-items: center;
@@ -828,7 +840,7 @@ select {
 .kpi-col::before {
   content: "";
   position: absolute;
-  left: -12px;
+  left: -10px;
   top: 0;
   bottom: 0;
   width: 1px;
@@ -844,7 +856,7 @@ select {
 }
 .kpi-val {
   font-family: var(--display);
-  font-size: 28px;
+  font-size: clamp(22px, 2vw, 27px);
   font-weight: 600;
   letter-spacing: -0.024em;
   color: var(--ink);
@@ -883,11 +895,11 @@ select {
   opacity: 0.26;
 }
 
-/* 实时动态页：全宽五端紧凑分栏（紧贴比例直尺下方，与上方五列轨线完全对齐） */
+/* 实时动态页：全宽六端紧凑分栏（紧贴比例直尺下方，与上方六列轨线完全对齐） */
 .live-plat-strip {
   display: grid;
-  grid-template-columns: repeat(5, minmax(0, 1fr));
-  column-gap: 24px;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  column-gap: 20px;
   margin-top: 8px;
 }
 .live-plat-cell {
@@ -898,7 +910,7 @@ select {
 .live-plat-cell + .live-plat-cell::before {
   content: "";
   position: absolute;
-  left: -12px;
+  left: -10px;
   top: 2px;
   bottom: 2px;
   width: 1px;
@@ -985,7 +997,51 @@ select {
   font-weight: 600;
 }
 
-@media (max-width: 920px) {
+.ledger-cols-6 {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  column-gap: 20px;
+}
+.ledger-cols-6 > .lcol {
+  position: relative;
+  padding: 6px 0;
+  min-width: 0;
+}
+.ledger-cols-6 > .lcol + .lcol::before {
+  content: "";
+  position: absolute;
+  left: -10px;
+  top: 6px;
+  bottom: 6px;
+  width: 1px;
+  background: var(--line);
+}
+
+@media (max-width: 1220px) {
+  .hero-ledger {
+    grid-template-columns: 1fr;
+    row-gap: 14px;
+  }
+  .hero-lead {
+    grid-column: auto;
+    grid-template-rows: 18px auto;
+  }
+  .kpi-columns {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    border-top: 1px solid var(--line);
+    padding-top: 14px;
+    column-gap: 20px;
+  }
+  .kpi-col {
+    grid-template-rows: 18px 32px;
+  }
+  .kpi-col:first-child::before {
+    display: none;
+  }
+  .kpi-col + .kpi-col::before {
+    left: -10px;
+  }
   .live-plat-strip {
     grid-template-columns: repeat(3, minmax(0, 1fr));
     row-gap: 10px;
@@ -993,34 +1049,11 @@ select {
   .live-plat-cell:nth-child(4)::before {
     display: none;
   }
-}
-
-.ledger-cols-5 {
-  display: grid;
-  grid-template-columns: repeat(5, minmax(0, 1fr));
-  column-gap: 24px;
-}
-.ledger-cols-5 > .lcol {
-  position: relative;
-  padding: 6px 0;
-  min-width: 0;
-}
-.ledger-cols-5 > .lcol + .lcol::before {
-  content: "";
-  position: absolute;
-  left: -12px;
-  top: 6px;
-  bottom: 6px;
-  width: 1px;
-  background: var(--line);
-}
-
-@media (max-width: 1180px) {
-  .ledger-cols-5 {
+  .ledger-cols-6 {
     grid-template-columns: repeat(3, minmax(0, 1fr));
     row-gap: 14px;
   }
-  .ledger-cols-5 > .lcol:nth-child(4)::before {
+  .ledger-cols-6 > .lcol:nth-child(4)::before {
     display: none;
   }
 }
@@ -1525,7 +1558,7 @@ tfoot td {
 /* 实时事件流 */
 .event-row {
   display: grid;
-  grid-template-columns: 72px 74px minmax(110px, 1fr) minmax(130px, 1.3fr) 82px 78px 76px;
+  grid-template-columns: 72px 104px minmax(110px, 1fr) minmax(130px, 1.3fr) 82px 78px 76px;
   align-items: center;
   gap: 12px;
   padding: 8px 2px;
@@ -1930,34 +1963,11 @@ tfoot td {
   .main-canvas {
     padding: 0 14px 40px 20px;
   }
-  .hero-ledger,
   .split-main,
   .split-2,
   .split-3,
-  .ledger-cols-5 {
+  .ledger-cols-6 {
     grid-template-columns: 1fr;
-  }
-  .kpi-columns {
-    display: grid;
-    grid-template-columns: repeat(3, minmax(0, 1fr));
-    border-left: 0;
-    border-top: 1px solid var(--line);
-    padding-left: 0;
-    padding-top: 16px;
-    column-gap: 24px;
-  }
-  .kpi-col:first-child::before {
-    display: none;
-  }
-  .kpi-col + .kpi-col::before {
-    left: -12px;
-  }
-  .hero-lead {
-    grid-column: auto;
-    grid-template-rows: 18px auto;
-  }
-  .kpi-col {
-    grid-template-rows: 18px 32px;
   }
   .ribbon-cols {
     grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -1979,7 +1989,7 @@ tfoot td {
     padding-right: 0;
   }
   .split-3 > .pane + .pane::before,
-  .ledger-cols-5 > .lcol + .lcol::before {
+  .ledger-cols-6 > .lcol + .lcol::before {
     display: none;
   }
   .split-2 > .pane + .pane,
@@ -1989,7 +1999,7 @@ tfoot td {
     padding-top: 20px;
     margin-top: 20px;
   }
-  .ledger-cols-5 > .lcol + .lcol {
+  .ledger-cols-6 > .lcol + .lcol {
     border-top: 1px solid var(--line);
     padding-top: 10px;
     margin-top: 6px;

@@ -6,6 +6,7 @@ import {
   ALL_PLATFORMS,
   buildNiceAxisTicks,
   compareNullableNum,
+  detectModelFamily,
   fmtDuration,
   fmtDurationAxis,
   fmtPct,
@@ -13,6 +14,7 @@ import {
   fmtTokAxis,
   fmtUSDAxis,
   fmtUSDCompact,
+  PLATFORM_META,
   resolveActiveSeriesKeys,
   STACK_ORDER,
   toggleSeriesSelection,
@@ -99,8 +101,20 @@ describe("format 工具函数", () => {
     assert.equal(resolveActiveSeriesKeys(["codex"], ["codex"]), null);
   });
 
-  it("STACK_ORDER 与 ALL_PLATFORMS 保持统一顺序", () => {
+  it("STACK_ORDER 与 ALL_PLATFORMS 保持统一字母顺序且紧凑名称无缩写代号", () => {
     assert.deepEqual(STACK_ORDER, ALL_PLATFORMS);
+    assert.deepEqual(ALL_PLATFORMS, ["antigravity", "claude", "codex", "dsh", "minimax", "zcode"]);
+    const navNames = ALL_PLATFORMS.map((p) => PLATFORM_META[p].navName);
+    const sortedNavNames = [...navNames].sort((a, b) => a.localeCompare(b, "en"));
+    assert.deepEqual(navNames, sortedNavNames);
+    assert.equal(PLATFORM_META.antigravity.short, "Antigravity");
+    assert.equal(PLATFORM_META.claude.short, "Claude");
+    assert.equal(PLATFORM_META.codex.short, "Codex");
+    assert.equal(PLATFORM_META.dsh.short, "DeepSeek");
+    assert.equal(PLATFORM_META.minimax.navName, "MiniMax Code");
+    assert.equal(PLATFORM_META.minimax.short, "MiniMax");
+    assert.equal(PLATFORM_META.zcode.short, "Zcode");
+    assert.equal(detectModelFamily("MiniMax-M4", "zcode"), "minimax");
   });
 
   it("buildNiceAxisTicks 生成等差整洁纵轴刻度", () => {

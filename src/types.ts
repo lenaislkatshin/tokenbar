@@ -27,6 +27,7 @@ export interface PricingTable {
   claude: Record<string, ClaudeRate>;
   zcode: Record<string, StandardRate>;
   deepseek: Record<string, StandardRate>;
+  minimax: Record<string, StandardRate>;
 }
 
 export type TrayMode = "today" | "today_cost" | "icon_only";
@@ -35,7 +36,7 @@ export interface AppPreferences {
   tray_mode: TrayMode;
 }
 
-export type PlatformId = "antigravity" | "codex" | "claude" | "zcode" | "dsh";
+export type PlatformId = "antigravity" | "claude" | "codex" | "dsh" | "minimax" | "zcode";
 export type PlatformFilter = "all" | PlatformId;
 export type RangeKey = "all" | "d90" | "d30" | "week" | "today";
 export type PlatformMap<T> = Record<PlatformId, T>;
@@ -109,10 +110,11 @@ export interface PlatformDayBucket {
 export interface SummaryDailyRow {
   d: string;
   antigravity: PlatformDayBucket;
-  codex: PlatformDayBucket;
   claude: PlatformDayBucket;
-  zcode: PlatformDayBucket;
+  codex: PlatformDayBucket;
   dsh: PlatformDayBucket;
+  minimax: PlatformDayBucket;
+  zcode: PlatformDayBucket;
 }
 
 export interface SummaryModelRow {
@@ -432,6 +434,59 @@ export interface DshDetail {
   sessions: DshSessionRow[];
 }
 
+export interface MinimaxSessionRow extends BaseSessionRow {
+  reqs: number;
+  tools: number;
+  in: number;
+  cr: number;
+  cw: number;
+  out: number;
+  top_model_idx: number;
+  top_think_idx: number;
+}
+
+export type MinimaxUsageRow = readonly [
+  dayIdx: number,
+  hour: number,
+  projIdx: number,
+  modelIdx: number,
+  thinkIdx: number,
+  n: number,
+  inp: number,
+  cr: number,
+  cw: number,
+  out: number,
+  cost: number,
+  ci: number,
+  ccr: number,
+  ccw: number,
+  co: number,
+  cacheSaved: number,
+  tpsOut: number,
+  tpsMs: number,
+  decOut: number,
+  decMs: number,
+  ttftMs: number,
+  ttftN: number,
+];
+
+export interface MinimaxDetail {
+  first_day: string;
+  today: string;
+  day_count: number;
+  projects: string[];
+  models: string[];
+  thinkings: string[];
+  tools: [string, string][];
+  usage: MinimaxUsageRow[];
+  prompts: [dayIdx: number, hour: number, projIdx: number, cnt: number][];
+  active: [dayIdx: number, hour: number, projIdx: number, mins: number][];
+  tool_calls: [dayIdx: number, projIdx: number, toolIdx: number, cnt: number][];
+  events: [dayIdx: number, compactions: number, aborts: number, errors: number][];
+  session_days: [dayIdx: number, sessIdx: number][];
+  sessions: MinimaxSessionRow[];
+}
+
 export interface DashboardSnapshot {
   generated_at: string;
   pricing: PricingTable;
@@ -439,8 +494,9 @@ export interface DashboardSnapshot {
   live: LiveTelemetry;
   summary: SummaryData;
   antigravity: AntigravityDetail;
-  codex: CodexDetail;
   claude: ClaudeDetail;
-  zcode: ZcodeDetail;
+  codex: CodexDetail;
   dsh: DshDetail;
+  minimax: MinimaxDetail;
+  zcode: ZcodeDetail;
 }

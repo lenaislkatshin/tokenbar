@@ -25,7 +25,7 @@ type Metric = "tok" | "cost" | "n";
 
 const CHART_SERIES = STACK_ORDER.map((p) => ({
   key: p,
-  label: PLATFORM_META[p].navName,
+  label: PLATFORM_META[p].short,
   color: PLATFORM_META[p].cssVar,
   glyph: p,
 }));
@@ -245,7 +245,7 @@ export function LiveView({ data, onNavigate }: LiveViewProps) {
                     <div className="live-plat-top">
                       <span className="live-plat-name">
                         <PlatformLogo platform={p} size={13} />
-                        <span className="truncate">{pm.navName}</span>
+                        <span className="truncate">{pm.short}</span>
                       </span>
                       {!isIdle && <span className="live-plat-share num">{fmtPct(share)}</span>}
                     </div>
@@ -302,6 +302,7 @@ export function LiveView({ data, onNavigate }: LiveViewProps) {
           }
           axisMode={metric === "n" ? "integer" : "number"}
           height={200}
+          maxLegendItems={ALL_PLATFORMS.length}
           trimEmptyEdges={false}
           seriesNoun="平台"
           showLegend
@@ -415,9 +416,9 @@ export function LiveView({ data, onNavigate }: LiveViewProps) {
                   >
                     {ev.time_label}
                   </span>
-                  <span className="inline-row text-ink2" style={{ fontSize: 12 }}>
+                  <span className="inline-row text-ink2" style={{ fontSize: 12, minWidth: 0 }}>
                     <PlatformLogo platform={ev.platform} size={12} />
-                    {pm.short}
+                    <span className="truncate">{pm.short}</span>
                   </span>
                   <span
                     className="truncate text-ink2"

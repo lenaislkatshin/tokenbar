@@ -334,48 +334,56 @@ export function toggleSeriesSelection(
   return next;
 }
 
-export const ALL_PLATFORMS: PlatformId[] = ["antigravity", "codex", "claude", "zcode", "dsh"];
+export const ALL_PLATFORMS: PlatformId[] = [
+  "antigravity",
+  "claude",
+  "codex",
+  "dsh",
+  "minimax",
+  "zcode",
+];
 
 export const STACK_ORDER: PlatformId[] = ALL_PLATFORMS;
 
 export const PLATFORM_META: Record<
   PlatformId,
-  { name: string; navName: string; tabName: string; short: string; cssVar: string }
+  { name: string; navName: string; short: string; cssVar: string }
 > = {
   antigravity: {
     name: "Antigravity",
     navName: "Antigravity",
-    tabName: "AGY",
-    short: "AGY",
+    short: "Antigravity",
     cssVar: "var(--ag)",
-  },
-  codex: {
-    name: "Codex",
-    navName: "Codex",
-    tabName: "Codex",
-    short: "CX",
-    cssVar: "var(--cx)",
   },
   claude: {
     name: "Claude Code",
     navName: "Claude Code",
-    tabName: "Claude",
-    short: "CL",
+    short: "Claude",
     cssVar: "var(--cl)",
   },
-  zcode: {
-    name: "Zcode",
-    navName: "Zcode",
-    tabName: "Zcode",
-    short: "ZC",
-    cssVar: "var(--zc)",
+  codex: {
+    name: "Codex",
+    navName: "Codex",
+    short: "Codex",
+    cssVar: "var(--cx)",
   },
   dsh: {
     name: "DeepSeek Harness",
     navName: "DeepSeek",
-    tabName: "DeepSeek",
-    short: "DSH",
+    short: "DeepSeek",
     cssVar: "var(--dsh)",
+  },
+  minimax: {
+    name: "MiniMax Code",
+    navName: "MiniMax Code",
+    short: "MiniMax",
+    cssVar: "var(--mm)",
+  },
+  zcode: {
+    name: "Zcode",
+    navName: "Zcode",
+    short: "Zcode",
+    cssVar: "var(--zc)",
   },
 };
 
@@ -383,10 +391,11 @@ export const WEEKDAY_LABELS = ["周一", "周二", "周三", "周四", "周五",
 
 const FAMILY_SHADE_VARS: Record<PlatformId, string[]> = {
   antigravity: ["var(--ag-1)", "var(--ag-2)", "var(--ag-3)", "var(--ag-4)", "var(--ag-5)"],
-  codex: ["var(--cx-1)", "var(--cx-2)", "var(--cx-3)", "var(--cx-4)", "var(--cx-5)"],
   claude: ["var(--cl-1)", "var(--cl-2)", "var(--cl-3)", "var(--cl-4)", "var(--cl-5)"],
-  zcode: ["var(--zc-1)", "var(--zc-2)", "var(--zc-3)", "var(--zc-4)", "var(--zc-5)"],
+  codex: ["var(--cx-1)", "var(--cx-2)", "var(--cx-3)", "var(--cx-4)", "var(--cx-5)"],
   dsh: ["var(--dsh-1)", "var(--dsh-2)", "var(--dsh-3)", "var(--dsh-4)", "var(--dsh-5)"],
+  minimax: ["var(--mm-1)", "var(--mm-2)", "var(--mm-3)", "var(--mm-4)", "var(--mm-5)"],
+  zcode: ["var(--zc-1)", "var(--zc-2)", "var(--zc-3)", "var(--zc-4)", "var(--zc-5)"],
 };
 
 /** 依据模型名称识别其所属模型家族，无法识别时回退到所在平台 */
@@ -403,6 +412,7 @@ export function detectModelFamily(modelName: string, fallback: PlatformId): Plat
     return "claude";
   }
   if (m.includes("deepseek")) return "dsh";
+  if (m.includes("minimax") || m.includes("abab")) return "minimax";
   if (m.includes("glm") || m.includes("chatglm") || m.includes("zhipu")) return "zcode";
   if (
     m.includes("gpt") ||

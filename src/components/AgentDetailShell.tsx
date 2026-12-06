@@ -31,7 +31,7 @@ export type AgentSessSort = "tokens" | "cost" | "recent" | "reqs" | "active";
 
 const DEFAULT_SESSION_LIMIT = 80;
 
-/** 五端专项页统一筛选与排序状态 Hook */
+/** 六端专项页统一筛选与排序状态 Hook */
 export function useAgentDetailState<TTokMode extends string>(
   dayCount: number,
   defaultTokMode: TTokMode
@@ -97,7 +97,7 @@ export function useAgentDetailState<TTokMode extends string>(
   };
 }
 
-/** 五端专项页顶部吸顶筛选栏 */
+/** 六端专项页顶部吸顶筛选栏 */
 export function AgentFilterBar<TTokMode extends string>({
   accentVar,
   range,
@@ -262,7 +262,7 @@ export interface AgentToolRow {
   cnt: number;
 }
 
-/** 五端完全一致的前五个标准分析区块（摘要条、趋势+模型排名、活动日历、习惯矩阵+轮次分布、项目+工具） */
+/** 六端完全一致的前五个标准分析区块（摘要条、趋势+模型排名、活动日历、习惯矩阵+轮次分布、项目+工具） */
 export function AgentCoreSections({
   platform,
   accentVar,

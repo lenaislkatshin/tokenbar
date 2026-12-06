@@ -26,31 +26,34 @@ import { CodexView } from "./views/CodexView";
 import { ClaudeView } from "./views/ClaudeView";
 import { ZcodeView } from "./views/ZcodeView";
 import { DshView } from "./views/DshView";
+import { MinimaxView } from "./views/MinimaxView";
 import { SettingsModal, ThemeChoice } from "./views/SettingsModal";
 
 type NavView =
-  "overview" | "live" | "models" | "antigravity" | "codex" | "claude" | "zcode" | "dsh";
+  "overview" | "live" | "models" | "antigravity" | "claude" | "codex" | "dsh" | "minimax" | "zcode";
 
 const VIEW_SHORTCUTS: Record<string, NavView> = {
   "1": "overview",
   "2": "live",
   "3": "models",
   "4": "antigravity",
-  "5": "codex",
-  "6": "claude",
-  "7": "zcode",
-  "8": "dsh",
+  "5": "claude",
+  "6": "codex",
+  "7": "dsh",
+  "8": "minimax",
+  "9": "zcode",
 };
 
 const VIEW_TITLES: Record<NavView, string> = {
   overview: "总览",
   live: "实时动态",
   models: "模型账单",
-  antigravity: "Antigravity",
-  codex: "Codex",
-  claude: "Claude Code",
-  zcode: "Zcode",
-  dsh: "DeepSeek Harness",
+  antigravity: PLATFORM_META.antigravity.name,
+  claude: PLATFORM_META.claude.name,
+  codex: PLATFORM_META.codex.name,
+  dsh: PLATFORM_META.dsh.name,
+  minimax: PLATFORM_META.minimax.name,
+  zcode: PLATFORM_META.zcode.name,
 };
 
 export function App() {
@@ -438,17 +441,20 @@ export function App() {
                   onOpenModels={(r) => openModelsFor("antigravity", r)}
                 />
               )}
-              {view === "codex" && (
-                <CodexView data={data} onOpenModels={(r) => openModelsFor("codex", r)} />
-              )}
               {view === "claude" && (
                 <ClaudeView data={data} onOpenModels={(r) => openModelsFor("claude", r)} />
               )}
-              {view === "zcode" && (
-                <ZcodeView data={data} onOpenModels={(r) => openModelsFor("zcode", r)} />
+              {view === "codex" && (
+                <CodexView data={data} onOpenModels={(r) => openModelsFor("codex", r)} />
               )}
               {view === "dsh" && (
                 <DshView data={data} onOpenModels={(r) => openModelsFor("dsh", r)} />
+              )}
+              {view === "minimax" && (
+                <MinimaxView data={data} onOpenModels={(r) => openModelsFor("minimax", r)} />
+              )}
+              {view === "zcode" && (
+                <ZcodeView data={data} onOpenModels={(r) => openModelsFor("zcode", r)} />
               )}
             </div>
           )}
