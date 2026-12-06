@@ -1,6 +1,6 @@
 use super::common::{
     build_ranked_index, compute_active_minutes, day_offset, fallback_session_title, file_meta_sig,
-    find_first_day, home_dir, open_sqlite_readonly, resolve_project_root, round1, round2, round4,
+    find_first_day, open_sqlite_readonly, resolve_project_root, round1, round2, round4,
     top_key_stable, valid_agg_duration_ms, ReadonlyDb,
 };
 use super::UnifiedEvent;
@@ -335,11 +335,11 @@ fn parse_db(db_path: &Path, sig: ZcodeDbSig, home: &Path) -> Option<ParsedZcodeD
 
 pub fn sync_and_aggregate(
     cache: &mut Option<ParsedZcodeDb>,
+    home: &Path,
     pricing: &PricingTable,
     today: NaiveDate,
     force_reaggregate: bool,
 ) -> Option<ZcodeAggregateResult> {
-    let home = home_dir().unwrap_or_default();
     let db_path = home.join(".zcode/cli/db/db.sqlite");
 
     if home.as_os_str().is_empty() || !db_path.exists() {
@@ -367,7 +367,7 @@ pub fn sync_and_aggregate(
     }
     if changed {
         // 瞬态读取失败（如 SQLite checkpoint 写锁）时保留旧缓存，避免界面数据闪空
-        if let Some(parsed) = parse_db(&db_path, sig, &home) {
+        if let Some(parsed) = parse_db(&db_path, sig, home) {
             *cache = Some(parsed);
         } else if !force_reaggregate {
             return None;
@@ -769,9 +769,33 @@ fn empty_result(today: NaiveDate) -> ZcodeAggregateResult {
     }
 }
 
+/// Zcode 本地数据库中采集器读取的表结构，供解析测试与引擎夹具测试建库
+#[cfg(test)]
+pub(crate) const FIXTURE_SCHEMA: &str = "CREATE TABLE session (
+        id TEXT PRIMARY KEY,
+        directory TEXT,
+        title TEXT,
+        time_created INTEGER NOT NULL
+    );
+    CREATE TABLE message (
+        id TEXT PRIMARY KEY,
+        session_id TEXT NOT NULL,
+        time_created INTEGER NOT NULL,
+        data TEXT NOT NULL
+    );
+    CREATE TABLE part (
+        id TEXT PRIMARY KEY,
+        message_id TEXT NOT NULL,
+        session_id TEXT NOT NULL,
+        time_created INTEGER NOT NULL,
+        time_updated INTEGER NOT NULL,
+        data TEXT NOT NULL
+    );";
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rusqlite::{params, Connection};
     use std::fs;
 
     #[test]
@@ -788,6 +812,84 @@ mod tests {
             wal_size: 0,
         };
         assert!(parse_db(&bad_db, sig, Path::new("/Users/alice")).is_none());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn verify_zcode_parse_db_strips_tool_execution_and_filters_prompts() {
+        let dir = std::env::temp_dir().join(format!("tokenbar_zcode_ok_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let db_path = dir.join("db.sqlite");
+        let conn = Connection::open(&db_path).unwrap();
+        conn.execute_batch(FIXTURE_SCHEMA).unwrap();
+        conn.execute(
+            "INSERT INTO session VALUES ('s1', '/Users/alice/work/app', '整理配置', 1000)",
+            [],
+        )
+        .unwrap();
+        let messages = [
+            ("m1", 1_000, r#"{"role":"user","time":{"created":1000}}"#),
+            // 系统自动注入的提问不计入用户提问
+            (
+                "m2",
+                1_500,
+                r#"{"role":"user","semantics":{"origin":"system"},"time":{"created":1500}}"#,
+            ),
+            (
+                "m3",
+                2_000,
+                r#"{"role":"assistant","modelID":"GLM-5.3","tokens":{"total":3400,"input":3000,"output":400,"cache":{"read":2000,"write":0}},"time":{"created":2000,"completed":20000}}"#,
+            ),
+            // Token 全为 0 的回复只记活跃，不计请求
+            (
+                "m4",
+                30_000,
+                r#"{"role":"assistant","tokens":{"total":0,"input":0,"output":0},"time":{"created":30000}}"#,
+            ),
+        ];
+        for (id, tc, data) in messages {
+            conn.execute(
+                "INSERT INTO message VALUES (?1, 's1', ?2, ?3)",
+                params![id, tc, data],
+            )
+            .unwrap();
+        }
+        // 文本生成于 7000 结束，工具调用于 9000 生成；之后到 20000 的时间为本地工具执行，不计入端到端耗时
+        conn.execute(
+            "INSERT INTO part VALUES ('p1', 'm3', 's1', 3000, 7000, ?1)",
+            [r#"{"type":"text","time":{"end":7000}}"#],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO part VALUES ('p2', 'm3', 's1', 9000, 19000, ?1)",
+            [r#"{"type":"tool","tool":"Read"}"#],
+        )
+        .unwrap();
+        drop(conn);
+
+        let sig = ZcodeDbSig {
+            db_mtime_ms: 1,
+            db_size: 1,
+            wal_mtime_ms: 0,
+            wal_size: 0,
+        };
+        let parsed = parse_db(&db_path, sig, Path::new("/Users/alice")).unwrap();
+        assert!(!parsed.stale);
+        assert_eq!(parsed.sessions["s1"].project, "~/work/app");
+        assert_eq!(parsed.prompts.len(), 1);
+        assert_eq!(parsed.tools.len(), 1);
+        assert_eq!(parsed.tools[0].name, "Read");
+        assert_eq!(parsed.activities.len(), 3);
+        assert_eq!(parsed.assistants.len(), 1);
+        let a = &parsed.assistants[0];
+        assert_eq!(a.model, "GLM-5.3");
+        assert_eq!(a.mode, "default");
+        assert_eq!(a.project, "~/work/app");
+        assert_eq!((a.raw_in, a.cache_read, a.output), (3000, 2000, 400));
+        assert_eq!(a.ts_ms, 20_000);
+        assert_eq!(a.e2e_ms, Some(7_000));
 
         let _ = fs::remove_dir_all(&dir);
     }

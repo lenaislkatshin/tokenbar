@@ -1,7 +1,7 @@
 use super::common::{
     build_ranked_index, compute_active_minutes, day_offset, fallback_session_title, file_meta_sig,
-    find_first_day, home_dir, list_files, open_sqlite_readonly, round1, round2, round4,
-    shorten_home, top_key_stable, valid_agg_duration_ms, valid_ttft_ms, ReadonlyDb,
+    find_first_day, list_files, open_sqlite_readonly, round1, round2, round4, shorten_home,
+    top_key_stable, valid_agg_duration_ms, valid_ttft_ms, ReadonlyDb,
 };
 use super::UnifiedEvent;
 use crate::models::{AgSessionRow, AgUsageRow, AntigravityDetail};
@@ -448,11 +448,11 @@ fn parse_single_conv(
 
 pub fn sync_and_aggregate(
     cache: &mut HashMap<PathBuf, ParsedAgConv>,
+    home: &Path,
     pricing: &PricingTable,
     today: NaiveDate,
     force_reaggregate: bool,
 ) -> Option<AgAggregateResult> {
-    let home = home_dir().unwrap_or_default();
     let conv_dir = home.join(".gemini/antigravity/conversations");
     let brain_dir = home.join(".gemini/antigravity/brain");
 
@@ -509,7 +509,7 @@ pub fn sync_and_aggregate(
         let parsed: Vec<(PathBuf, Option<ParsedAgConv>)> = to_parse
             .into_par_iter()
             .map(|(db_path, tx_path, sig)| {
-                let res = parse_single_conv(&db_path, &tx_path, sig, &home);
+                let res = parse_single_conv(&db_path, &tx_path, sig, home);
                 (db_path, res)
             })
             .collect();

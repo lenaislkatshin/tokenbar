@@ -3,6 +3,8 @@ pub mod claude;
 pub mod codex;
 pub mod common;
 pub mod dsh;
+#[cfg(test)]
+mod engine_tests;
 pub mod kimi;
 pub mod minimax;
 pub mod thinking_agent;
@@ -15,7 +17,8 @@ use crate::models::{
 use crate::pricing::{AppPreferences, PricingTable};
 use chrono::{Duration, Local, NaiveDate, TimeZone};
 use common::{
-    calc_live_tps, round4, valid_agg_duration_ms, valid_ttft_ms, MAX_DURATION_MS, MIN_DURATION_MS,
+    calc_live_tps, home_dir, round4, valid_agg_duration_ms, valid_ttft_ms, MAX_DURATION_MS,
+    MIN_DURATION_MS,
 };
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::PathBuf;
@@ -115,6 +118,8 @@ pub struct UsageEngine {
     pub preferences: AppPreferences,
     pub last_snapshot: Option<DashboardSnapshot>,
     revision: u64,
+    /// 用户主目录，各采集器在其下查找本地记录；测试时指向夹具目录
+    home: PathBuf,
 }
 
 impl Default for UsageEngine {
@@ -125,6 +130,14 @@ impl Default for UsageEngine {
 
 impl UsageEngine {
     pub fn new() -> Self {
+        Self::with_config(
+            home_dir().unwrap_or_default(),
+            PricingTable::load_or_default(),
+            AppPreferences::load(),
+        )
+    }
+
+    pub fn with_config(home: PathBuf, pricing: PricingTable, preferences: AppPreferences) -> Self {
         Self {
             ag_cache: HashMap::new(),
             cx_cache: HashMap::new(),
@@ -141,10 +154,11 @@ impl UsageEngine {
             km_agg: None,
             mm_agg: None,
             last_day: None,
-            pricing: PricingTable::load_or_default(),
-            preferences: AppPreferences::load(),
+            pricing,
+            preferences,
             last_snapshot: None,
             revision: 0,
+            home,
         }
     }
 
@@ -196,6 +210,7 @@ impl UsageEngine {
         if check_all || self.ag_agg.is_none() || targeted("antigravity") {
             if let Some(res) = antigravity::sync_and_aggregate(
                 &mut self.ag_cache,
+                &self.home,
                 &self.pricing,
                 today,
                 force_all || self.ag_agg.is_none(),
@@ -206,6 +221,7 @@ impl UsageEngine {
         if check_all || self.cx_agg.is_none() || targeted("codex") {
             if let Some(res) = codex::sync_and_aggregate(
                 &mut self.cx_cache,
+                &self.home,
                 &self.pricing,
                 today,
                 force_all || self.cx_agg.is_none(),
@@ -216,6 +232,7 @@ impl UsageEngine {
         if check_all || self.cl_agg.is_none() || targeted("claude") {
             if let Some(res) = claude::sync_and_aggregate(
                 &mut self.cl_cache,
+                &self.home,
                 &self.pricing,
                 today,
                 force_all || self.cl_agg.is_none(),
@@ -226,6 +243,7 @@ impl UsageEngine {
         if check_all || self.zc_agg.is_none() || targeted("zcode") {
             if let Some(res) = zcode::sync_and_aggregate(
                 &mut self.zc_cache,
+                &self.home,
                 &self.pricing,
                 today,
                 force_all || self.zc_agg.is_none(),
@@ -236,6 +254,7 @@ impl UsageEngine {
         if check_all || self.dsh_agg.is_none() || targeted("dsh") {
             if let Some(res) = dsh::sync_and_aggregate(
                 &mut self.dsh_cache,
+                &self.home,
                 &self.pricing,
                 today,
                 force_all || self.dsh_agg.is_none(),
@@ -246,6 +265,7 @@ impl UsageEngine {
         if check_all || self.km_agg.is_none() || targeted("kimi") {
             if let Some(res) = kimi::sync_and_aggregate(
                 &mut self.km_cache,
+                &self.home,
                 &self.pricing,
                 today,
                 force_all || self.km_agg.is_none(),
@@ -256,6 +276,7 @@ impl UsageEngine {
         if check_all || self.mm_agg.is_none() || targeted("minimax") {
             if let Some(res) = minimax::sync_and_aggregate(
                 &mut self.mm_cache,
+                &self.home,
                 &self.pricing,
                 today,
                 force_all || self.mm_agg.is_none(),

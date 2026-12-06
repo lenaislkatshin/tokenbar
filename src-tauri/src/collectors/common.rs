@@ -387,4 +387,40 @@ mod tests {
 
         let _ = fs::remove_dir_all(&root);
     }
+
+    #[test]
+    fn verify_common_helpers_and_edge_cases() {
+        // shorten_home 不应误匹配同前缀平级目录
+        let home = Path::new("/Users/alice");
+        assert_eq!(shorten_home(Path::new("/Users/alice"), home), "~");
+        assert_eq!(shorten_home(Path::new("/Users/alice/proj"), home), "~/proj");
+        assert_eq!(
+            shorten_home(Path::new("/Users/alice2/proj"), home),
+            "/Users/alice2/proj"
+        );
+
+        // top_key_stable 平票时按字典序稳定选出
+        let mut counts = HashMap::new();
+        counts.insert("model-b".into(), 5);
+        counts.insert("model-a".into(), 5);
+        assert_eq!(top_key_stable(&counts), Some("model-a"));
+
+        // build_ranked_index 降序 + 字典序稳定
+        let mut scores = HashMap::new();
+        scores.insert("b".into(), 100);
+        scores.insert("a".into(), 100);
+        scores.insert("c".into(), 200);
+        let (list, idx) = build_ranked_index(scores);
+        assert_eq!(list, vec!["c", "a", "b"]);
+        assert_eq!(idx["a"], 1);
+
+        // compute_active_minutes 过滤 >600s 间隔
+        let mut activity = vec![
+            (1_700_000_000, "~/p".into(), "s1".into()),
+            (1_700_000_120, "~/p".into(), "s1".into()),
+            (1_700_002_000, "~/p".into(), "s1".into()),
+        ];
+        let stats = compute_active_minutes(&mut activity);
+        assert!((stats.by_session["s1"] - 2.0).abs() < 1e-6);
+    }
 }

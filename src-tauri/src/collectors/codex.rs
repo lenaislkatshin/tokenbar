@@ -1,7 +1,7 @@
 use super::common::{
     build_ranked_index, compute_active_minutes, day_offset, fallback_session_title, file_sig,
-    find_first_day, home_dir, list_files, resolve_project_root, round1, round2, round4,
-    top_key_stable, valid_agg_duration_ms, FileSig,
+    find_first_day, list_files, resolve_project_root, round1, round2, round4, top_key_stable,
+    valid_agg_duration_ms, FileSig,
 };
 use super::UnifiedEvent;
 use crate::models::{CodexDetail, CodexSessionRow, CodexUsageRow};
@@ -597,12 +597,11 @@ fn list_session_files(codex_root: &Path) -> Option<Vec<PathBuf>> {
 
 pub fn sync_and_aggregate(
     cache: &mut HashMap<PathBuf, ParsedCodexFile>,
+    home: &Path,
     pricing: &PricingTable,
     today: NaiveDate,
     force_reaggregate: bool,
 ) -> Option<CodexAggregateResult> {
-    let home = home_dir().unwrap_or_default();
-
     let mut candidates: Vec<PathBuf> = if home.as_os_str().is_empty() {
         Vec::new()
     } else {
@@ -632,7 +631,7 @@ pub fn sync_and_aggregate(
         let parsed: Vec<(PathBuf, Option<ParsedCodexFile>)> = to_parse
             .into_par_iter()
             .map(|(p, sig)| {
-                let res = parse_single_file(&p, sig, &home);
+                let res = parse_single_file(&p, sig, home);
                 (p, res)
             })
             .collect();
@@ -1083,4 +1082,87 @@ pub fn sync_and_aggregate(
         detail,
         unpriced,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn verify_codex_project_backfill_without_model() {
+        let log = concat!(
+            r#"{"timestamp":"2026-12-03T10:00:00Z","type":"token_usage_record","payload":{"usage":{"input_tokens":100,"output_tokens":50}}}"#,
+            "\n",
+            r#"{"timestamp":"2026-12-03T10:00:01Z","type":"session_meta","payload":{"cwd":"/Users/alice/work/app"}}"#,
+            "\n"
+        );
+        let parsed = parse_codex_text(
+            log,
+            "sid-test".into(),
+            FileSig {
+                mtime_ms: 1,
+                size: 10,
+            },
+            Path::new("/Users/alice"),
+        );
+        assert_eq!(parsed.token_events.len(), 1);
+        assert_eq!(parsed.token_events[0].model, "unknown");
+        assert_eq!(parsed.token_events[0].project, "~/work/app");
+    }
+
+    #[test]
+    fn verify_codex_token_count_fallback_ignores_stale_snapshots() {
+        let sig = FileSig {
+            mtime_ms: 1,
+            size: 10,
+        };
+        let home = Path::new("/Users/alice");
+
+        // 1. 分页续传文件在额度超限时无模型输出，仅回显父会话历史 token_count，不应入账
+        let failed_turn = concat!(
+            r#"{"timestamp":"2026-12-05T19:24:44.042Z","type":"session_meta","payload":{"cwd":"/Users/alice/work/app","history_mode":"paginated"}}"#,
+            "\n",
+            r#"{"timestamp":"2026-12-05T19:24:47.639Z","type":"turn_context","payload":{"model":"gpt-6.2-sol"}}"#,
+            "\n",
+            r#"{"timestamp":"2026-12-05T19:24:47.643Z","type":"response_item","payload":{"type":"message","role":"user","content":[]}}"#,
+            "\n",
+            r#"{"timestamp":"2026-12-05T19:24:48.953Z","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"total_tokens":7289801},"last_token_usage":{"input_tokens":181470,"cached_input_tokens":181248,"output_tokens":1038,"reasoning_output_tokens":29}}}}"#,
+            "\n"
+        );
+        let parsed_failed = parse_codex_text(failed_turn, "sid-failed".into(), sig.clone(), home);
+        assert!(parsed_failed.token_events.is_empty());
+
+        // 2. 启动时回显的历史 token_count 应仅更新基线 prev_total，后续同累计值中止也不重复入账
+        let aborted_turn = concat!(
+            r#"{"timestamp":"2026-11-18T06:25:46.952Z","type":"turn_context","payload":{"model":"codex-auto-review"}}"#,
+            "\n",
+            r#"{"timestamp":"2026-11-18T06:25:46.953Z","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"total_tokens":360937},"last_token_usage":{"input_tokens":56093,"output_tokens":123}}}}"#,
+            "\n",
+            r#"{"timestamp":"2026-11-18T06:25:46.979Z","type":"event_msg","payload":{"type":"task_started"}}"#,
+            "\n",
+            r#"{"timestamp":"2026-11-18T06:25:49.000Z","type":"response_item","payload":{"type":"reasoning"}}"#,
+            "\n",
+            r#"{"timestamp":"2026-11-18T06:25:50.770Z","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"total_tokens":360937},"last_token_usage":{"input_tokens":56093,"output_tokens":123}}}}"#,
+            "\n"
+        );
+        let parsed_aborted =
+            parse_codex_text(aborted_turn, "sid-aborted".into(), sig.clone(), home);
+        assert!(parsed_aborted.token_events.is_empty());
+
+        // 3. 旧版日志中确有模型输出时的 token_count 仍正常记录并计算端到端耗时
+        let legacy_valid = concat!(
+            r#"{"timestamp":"2026-07-10T10:00:00.000Z","type":"turn_context","payload":{"model":"gpt-5.6-sol"}}"#,
+            "\n",
+            r#"{"timestamp":"2026-07-10T10:00:01.000Z","type":"event_msg","payload":{"type":"task_started"}}"#,
+            "\n",
+            r#"{"timestamp":"2026-07-10T10:00:04.500Z","type":"response_item","payload":{"type":"message","role":"assistant","content":[]}}"#,
+            "\n",
+            r#"{"timestamp":"2026-07-10T10:00:04.600Z","type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"total_tokens":500},"last_token_usage":{"input_tokens":300,"output_tokens":200}}}}"#,
+            "\n"
+        );
+        let parsed_legacy = parse_codex_text(legacy_valid, "sid-legacy".into(), sig, home);
+        assert_eq!(parsed_legacy.token_events.len(), 1);
+        assert_eq!(parsed_legacy.token_events[0].output, 200);
+        assert_eq!(parsed_legacy.token_events[0].e2e_ms, Some(3500));
+    }
 }

@@ -1,6 +1,4 @@
-use super::common::{
-    file_meta_sig, home_dir, open_sqlite_readonly, resolve_project_root, ReadonlyDb,
-};
+use super::common::{file_meta_sig, open_sqlite_readonly, resolve_project_root, ReadonlyDb};
 use super::thinking_agent::{
     self, AgentEvent, AgentEventKind, AgentPrompt, AgentRecords, AgentRequest, AgentSession,
     AgentToolCall, ThinkingAgentAggregate, ThinkingAgentSpec,
@@ -508,11 +506,11 @@ pub fn parse_db(db_path: &Path, sig: MinimaxDbSig, home: &Path) -> Option<Parsed
 
 pub fn sync_and_aggregate(
     cache: &mut Option<ParsedMinimaxDb>,
+    home: &Path,
     pricing: &PricingTable,
     today: NaiveDate,
     force_reaggregate: bool,
 ) -> Option<ThinkingAgentAggregate> {
-    let home = home_dir().unwrap_or_default();
     let db_path = home.join(".minimax/v2/sqlite/runtime-state.sqlite");
 
     if home.as_os_str().is_empty() || !db_path.exists() {
@@ -539,7 +537,7 @@ pub fn sync_and_aggregate(
         return None;
     }
     if changed {
-        if let Some(parsed) = parse_db(&db_path, sig, &home) {
+        if let Some(parsed) = parse_db(&db_path, sig, home) {
             *cache = Some(parsed);
         } else if !force_reaggregate {
             return None;
@@ -556,6 +554,43 @@ fn aggregate(
 ) -> ThinkingAgentAggregate {
     thinking_agent::aggregate(&SPEC, db.map(|d| &d.records), pricing, today)
 }
+
+/// MiniMax 本地数据库中采集器读取的表结构，供解析测试与引擎夹具测试建库
+#[cfg(test)]
+pub(crate) const FIXTURE_SCHEMA: &str = "CREATE TABLE local_runtime_sessions (
+            session_id TEXT PRIMARY KEY,
+            title TEXT,
+            is_default_workspace INTEGER NOT NULL DEFAULT 0,
+            project_workspace_dir TEXT,
+            workspace_dir TEXT,
+            created_at_ms INTEGER,
+            updated_at_ms INTEGER NOT NULL,
+            extra_data_json TEXT NOT NULL DEFAULT '{}'
+        );
+        CREATE TABLE local_runtime_token_usage (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            session_id TEXT NOT NULL,
+            model TEXT,
+            ts INTEGER NOT NULL,
+            input_tokens INTEGER NOT NULL,
+            output_tokens INTEGER NOT NULL,
+            cache_read_tokens INTEGER NOT NULL,
+            cache_write_tokens INTEGER NOT NULL
+        );
+        CREATE TABLE local_runtime_message_rows (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            session_id TEXT NOT NULL,
+            role TEXT,
+            turn_id TEXT,
+            created_at_ms INTEGER NOT NULL,
+            data_json TEXT NOT NULL
+        );
+        CREATE TABLE local_runtime_turn_ingress (
+            turn_id TEXT PRIMARY KEY,
+            status TEXT NOT NULL,
+            accepted_at_ms INTEGER NOT NULL,
+            completed_at_ms INTEGER
+        );";
 
 #[cfg(test)]
 mod tests {
@@ -589,43 +624,7 @@ mod tests {
         let _ = fs::remove_file(&db_path);
 
         let conn = Connection::open(&db_path).unwrap();
-        conn.execute_batch(
-            "CREATE TABLE local_runtime_sessions (
-                session_id TEXT PRIMARY KEY,
-                title TEXT,
-                is_default_workspace INTEGER NOT NULL DEFAULT 0,
-                project_workspace_dir TEXT,
-                workspace_dir TEXT,
-                created_at_ms INTEGER,
-                updated_at_ms INTEGER NOT NULL,
-                extra_data_json TEXT NOT NULL DEFAULT '{}'
-            );
-            CREATE TABLE local_runtime_token_usage (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                session_id TEXT NOT NULL,
-                model TEXT,
-                ts INTEGER NOT NULL,
-                input_tokens INTEGER NOT NULL,
-                output_tokens INTEGER NOT NULL,
-                cache_read_tokens INTEGER NOT NULL,
-                cache_write_tokens INTEGER NOT NULL
-            );
-            CREATE TABLE local_runtime_message_rows (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                session_id TEXT NOT NULL,
-                role TEXT,
-                turn_id TEXT,
-                created_at_ms INTEGER NOT NULL,
-                data_json TEXT NOT NULL
-            );
-            CREATE TABLE local_runtime_turn_ingress (
-                turn_id TEXT PRIMARY KEY,
-                status TEXT NOT NULL,
-                accepted_at_ms INTEGER NOT NULL,
-                completed_at_ms INTEGER
-            );",
-        )
-        .unwrap();
+        conn.execute_batch(FIXTURE_SCHEMA).unwrap();
 
         conn.execute(
             "INSERT INTO local_runtime_sessions VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",

@@ -1,7 +1,7 @@
 use super::common::{
     build_ranked_index, compute_active_minutes, day_offset, fallback_session_title, file_sig,
-    find_first_day, home_dir, list_files, resolve_project_root, round1, round2, round4,
-    top_key_stable, valid_agg_duration_ms, valid_ttft_ms, FileSig,
+    find_first_day, list_files, resolve_project_root, round1, round2, round4, top_key_stable,
+    valid_agg_duration_ms, valid_ttft_ms, FileSig,
 };
 use super::UnifiedEvent;
 use crate::models::{DshDetail, DshSessionRow, DshUsageRow};
@@ -395,11 +395,11 @@ fn parse_single_file(path: &Path, sig: FileSig, home: &Path) -> Option<ParsedDsh
 
 pub fn sync_and_aggregate(
     cache: &mut HashMap<PathBuf, ParsedDshFile>,
+    home: &Path,
     pricing: &PricingTable,
     today: NaiveDate,
     force_reaggregate: bool,
 ) -> Option<DshAggregateResult> {
-    let home = home_dir().unwrap_or_default();
     let base = home.join(".dsh/sessions");
 
     let mut files: Vec<PathBuf> = if home.as_os_str().is_empty() {
@@ -435,7 +435,7 @@ pub fn sync_and_aggregate(
         let parsed: Vec<(PathBuf, Option<ParsedDshFile>)> = to_parse
             .into_par_iter()
             .map(|(p, sig)| {
-                let res = parse_single_file(&p, sig, &home);
+                let res = parse_single_file(&p, sig, home);
                 (p, res)
             })
             .collect();
@@ -863,4 +863,69 @@ pub fn sync_and_aggregate(
         },
         unpriced,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn verify_dsh_parse_zstd_retry_timing_and_compaction() {
+        let dir = std::env::temp_dir().join(format!("tokenbar_dsh_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let sess_dir = dir.join("ds1");
+        fs::create_dir_all(&sess_dir).unwrap();
+        let lines = [
+            r#"{"type":"session","id":"ds1","cwd":"/Users/alice/work/api","createdAt":1000}"#,
+            r#"{"type":"user/message","time":1100,"data":{"source":{"kind":"user"},"content":[{"type":"text","text":"  查询\n接口  "}]}}"#,
+            r#"{"type":"user/message","time":1150,"data":{"source":{"kind":"system"},"content":[{"type":"text","text":"提醒"}]}}"#,
+            r#"{"type":"step/start","time":1200,"data":{"turn":1,"step":1}}"#,
+            r#"{"type":"llm/retry","time":1900,"data":{}}"#,
+            r#"{"type":"llm/retry-started","time":2000,"data":{"turn":1,"step":1}}"#,
+            r#"{"type":"assistant/message","time":5100,"data":{"turn":1,"step":1,"usage":{"inputTokens":800,"cacheReadTokens":3200,"outputTokens":200},"message":{"source":{"model":"deepseek-pro","provider":"deepseek-api"}},"stream":[{"time0":2500,"time1":3000},{"time0":3000,"time1":5000}]}}"#,
+            r#"{"type":"assistant/message","time":5200,"data":{"usage":{"inputTokens":0,"outputTokens":0}}}"#,
+            r#"{"type":"tool/call","time":5300,"data":{"toolName":"read_file"}}"#,
+            r#"{"type":"compaction/summary","time":6000,"data":{"usage":{"inputTokens":300,"outputTokens":50}}}"#,
+            r#"{"type":"turn/end","time":7000,"data":{"reason":{"kind":"aborted"}}}"#,
+        ];
+        let path = sess_dir.join("events.jsonl.zst");
+        let compressed = zstd::stream::encode_all(Cursor::new(lines.join("\n")), 3).unwrap();
+        fs::write(&path, compressed).unwrap();
+
+        let sig = FileSig {
+            mtime_ms: 1,
+            size: 1,
+        };
+        let parsed = parse_single_file(&path, sig, Path::new("/Users/alice")).unwrap();
+        let _ = fs::remove_dir_all(&dir);
+
+        assert_eq!(parsed.sid, "ds1");
+        assert_eq!(parsed.project, "~/work/api");
+        // 无 session/title 时用第一条用户提问作标题，空白折叠
+        assert_eq!(parsed.title, "查询 接口");
+        assert_eq!(parsed.start_ts_ms, Some(1000));
+        assert_eq!(parsed.prompt_ts, vec![1100]);
+        assert_eq!(parsed.tools.len(), 1);
+        assert_eq!(parsed.tools[0].name, "read_file");
+        assert_eq!(parsed.retries, vec![1900]);
+        assert_eq!(parsed.compactions, vec![6000]);
+        assert_eq!(parsed.aborts, vec![7000]);
+        assert!(parsed.errors.is_empty());
+
+        // 全 0 用量的回复跳过；压缩摘要的用量按默认模型入账
+        assert_eq!(parsed.usages.len(), 2);
+        let u = &parsed.usages[0];
+        assert_eq!(
+            (u.model.as_str(), u.provider.as_str()),
+            ("deepseek-pro", "deepseek-api")
+        );
+        assert_eq!((u.input, u.cache_read, u.output), (800, 3200, 200));
+        // 重试发起时刻覆盖步骤起点，退避等待不计入首字延迟
+        assert_eq!(u.ttft_ms, Some(500));
+        assert_eq!(u.e2e_ms, Some(3000));
+        assert_eq!(u.decode_ms, Some(2500));
+        let c = &parsed.usages[1];
+        assert_eq!(c.model, "deepseek-flash");
+        assert_eq!((c.input, c.output, c.e2e_ms), (300, 50, None));
+    }
 }

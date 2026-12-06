@@ -1,6 +1,6 @@
 use super::common::{
     build_ranked_index, compute_active_minutes, day_offset, fallback_session_title, file_sig,
-    find_first_day, find_git_root_path, home_dir, list_files, round1, round2, round4, shorten_home,
+    find_first_day, find_git_root_path, list_files, round1, round2, round4, shorten_home,
     valid_agg_duration_ms, FileSig,
 };
 use super::UnifiedEvent;
@@ -507,11 +507,11 @@ fn parse_single_file(path: &Path, sig: FileSig) -> Option<ParsedClaudeFile> {
 
 pub fn sync_and_aggregate(
     cache: &mut HashMap<PathBuf, ParsedClaudeFile>,
+    home: &Path,
     pricing: &PricingTable,
     today: NaiveDate,
     force_reaggregate: bool,
 ) -> Option<ClaudeAggregateResult> {
-    let home = home_dir().unwrap_or_default();
     let base = home.join(".claude/projects");
 
     let mut files: Vec<PathBuf> = if home.as_os_str().is_empty() {
@@ -568,17 +568,17 @@ pub fn sync_and_aggregate(
      -> String {
         let root = session_roots
             .entry(session.to_string())
-            .or_insert_with(|| project_of(cwd, &home, proj_cache))
+            .or_insert_with(|| project_of(cwd, home, proj_cache))
             .clone();
         let cwd_path = Path::new(cwd);
         let root_path = Path::new(&root);
         if cwd_path == root_path
             || cwd_path.starts_with(root_path)
-            || (!home.as_os_str().is_empty() && !cwd_path.starts_with(&home))
+            || (!home.as_os_str().is_empty() && !cwd_path.starts_with(home))
         {
             root
         } else {
-            project_of(cwd, &home, proj_cache)
+            project_of(cwd, home, proj_cache)
         }
     };
 
@@ -881,7 +881,7 @@ pub fn sync_and_aggregate(
             None
         };
 
-        let proj_short = shorten_home(Path::new(&proj_raw), &home);
+        let proj_short = shorten_home(Path::new(&proj_raw), home);
 
         for iter in rec.iterations {
             let cb = match pricing.claude_cost(
@@ -993,7 +993,7 @@ pub fn sync_and_aggregate(
     let (projects_raw, proj_i) = build_ranked_index(proj_score);
     let projects_disp: Vec<String> = projects_raw
         .iter()
-        .map(|p| shorten_home(Path::new(p), &home))
+        .map(|p| shorten_home(Path::new(p), home))
         .collect();
 
     let mut model_tokens: HashMap<String, u64> = HashMap::new();
@@ -1214,4 +1214,113 @@ pub fn sync_and_aggregate(
         detail,
         unpriced,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sig() -> FileSig {
+        FileSig {
+            mtime_ms: 1,
+            size: 1,
+        }
+    }
+
+    #[test]
+    fn verify_claude_parse_prompts_request_start_and_iterations() {
+        let dir = std::env::temp_dir().join(format!("tokenbar_claude_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("sess-1.jsonl");
+        let lines = [
+            r#"{"type":"ai-title","sessionId":"sess-1","aiTitle":"修复登录"}"#,
+            r#"{"type":"user","uuid":"u1","sessionId":"sess-1","cwd":"/Users/alice/app","entrypoint":"cli","timestamp":"2026-12-05T04:00:00.000Z","message":{"content":"修复登录"}}"#,
+            r#"{"type":"api-request","id":"r1","timestamp":"2026-12-05T04:00:00.500Z"}"#,
+            r#"{"type":"assistant","uuid":"a1","sessionId":"sess-1","requestRef":"r1","requestId":"req1","effort":"high","timestamp":"2026-12-05T04:00:05.000Z","message":{"id":"m1","model":"claude-opus-5-5","usage":{"input_tokens":10,"cache_creation_input_tokens":40,"output_tokens":20},"content":[{"type":"tool_use","name":"Edit"}]}}"#,
+            r#"{"type":"user","uuid":"u2","sessionId":"sess-1","cwd":"/Users/alice/app","timestamp":"2026-12-05T04:00:10.000Z","message":{"content":[{"type":"tool_result"}]},"toolUseResult":{"structuredPatch":[{"lines":["+a","+b","-c"]}]}}"#,
+            r#"{"type":"user","uuid":"u3","sessionId":"sess-1","cwd":"/Users/alice/app","timestamp":"2026-12-05T04:00:20.000Z","message":{"content":[{"type":"text","text":"[Request interrupted by user]"}]}}"#,
+            r#"{"type":"user","uuid":"u4","sessionId":"sess-1","cwd":"/Users/alice/app","timestamp":"2026-12-05T04:00:30.000Z","message":{"content":[{"type":"image"}]}}"#,
+            r#"{"type":"assistant","uuid":"a2","sessionId":"sess-1","requestId":"req2","effort":"turbo","timestamp":"2026-12-05T04:00:40.000Z","message":{"id":"m2","model":"claude-opus-5-5","usage":{"iterations":[{"input_tokens":5,"output_tokens":1},{"model":"claude-sonnet-5-5","input_tokens":7,"output_tokens":3}]}}}"#,
+            r#"{"type":"assistant","uuid":"a3","sessionId":"sess-1","timestamp":"2026-12-05T04:00:50.000Z","message":{"model":"<synthetic>","usage":{"input_tokens":0,"output_tokens":0}}}"#,
+        ];
+        fs::write(&path, lines.join("\n")).unwrap();
+
+        let parsed = parse_single_file(&path, sig()).unwrap();
+        let _ = fs::remove_dir_all(&dir);
+        assert_eq!(parsed.records.len(), 8);
+        assert!(matches!(
+            &parsed.records[0],
+            RawClaudeRecord::AiTitle { title, .. } if title == "修复登录"
+        ));
+
+        let users: Vec<(bool, bool, bool, u64, u64)> = parsed
+            .records
+            .iter()
+            .filter_map(|r| match r {
+                RawClaudeRecord::User {
+                    is_prompt,
+                    has_image,
+                    is_interrupt,
+                    lines_added,
+                    lines_removed,
+                    ..
+                } => Some((
+                    *is_prompt,
+                    *has_image,
+                    *is_interrupt,
+                    *lines_added,
+                    *lines_removed,
+                )),
+                _ => None,
+            })
+            .collect();
+        // 文本提问、工具结果回传、用户中断、纯图片提问
+        assert_eq!(
+            users,
+            vec![
+                (true, false, false, 0, 0),
+                (false, false, false, 2, 1),
+                (false, false, true, 0, 0),
+                (true, true, false, 0, 0),
+            ]
+        );
+
+        let assistants: Vec<_> = parsed
+            .records
+            .iter()
+            .filter_map(|r| match r {
+                RawClaudeRecord::Assistant {
+                    req_start_ts_ms,
+                    dedup_key,
+                    effort,
+                    iterations,
+                    tool_names,
+                    ..
+                } => Some((req_start_ts_ms, dedup_key, effort, iterations, tool_names)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(assistants.len(), 3);
+        let t0 = 1_796_443_200_000;
+
+        // 优先匹配 api-request 的发起时刻；仅有 cache_creation 总量时计入 5 分钟缓存写
+        let (start, key, effort, iters, tools) = &assistants[0];
+        assert_eq!(**start, Some(t0 + 500));
+        assert_eq!(key.as_str(), "req1|m1");
+        assert_eq!(effort.as_str(), "high");
+        assert_eq!(iters.len(), 1);
+        assert_eq!((iters[0].cw_5m, iters[0].cw_1h), (40, 0));
+        assert_eq!(tools.as_slice(), ["Edit"]);
+
+        // 无 requestRef 时回退到最近一次用户输入；多轮迭代逐项记录，缺省模型沿用消息模型
+        let (start, _, effort, iters, _) = &assistants[1];
+        assert_eq!(**start, Some(t0 + 30_000));
+        assert_eq!(effort.as_str(), "未记录");
+        let models: Vec<&str> = iters.iter().map(|it| it.model.as_str()).collect();
+        assert_eq!(models, ["claude-opus-5-5", "claude-sonnet-5-5"]);
+
+        // <synthetic> 占位回复不产生用量
+        assert!(assistants[2].3.is_empty());
+    }
 }

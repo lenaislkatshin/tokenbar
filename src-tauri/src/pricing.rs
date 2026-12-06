@@ -899,3 +899,110 @@ fn sanitize_claude(r: ClaudeRate) -> ClaudeRate {
         output: clamp_non_neg(r.output),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use chrono::{TimeZone, Utc};
+
+    #[test]
+    fn verify_pricing_preferences_and_deepseek_off_peak() {
+        let p_icon: AppPreferences = serde_json::from_str(r#"{"tray_mode":"icon_only"}"#).unwrap();
+        assert_eq!(p_icon.tray_mode, TrayMode::IconOnly);
+        assert_eq!(p_icon.enabled_platforms.len(), 7);
+        // 兼容历史遗留 today_cost 配置，平稳回落至 Today
+        let p_legacy = serde_json::from_str::<AppPreferences>(
+            r#"{"tray_mode":"today_cost","enabled_platforms":["minimax","codex","invalid"]}"#,
+        )
+        .unwrap()
+        .sanitized();
+        assert_eq!(p_legacy.tray_mode, TrayMode::Today);
+        assert_eq!(p_legacy.enabled_platforms, vec!["codex", "minimax"]);
+        // 空列表回退为全启用，避免出现无平台可显示的空状态
+        let p_empty = serde_json::from_str::<AppPreferences>(r#"{"enabled_platforms":[]}"#)
+            .unwrap()
+            .sanitized();
+        assert_eq!(p_empty.enabled_platforms.len(), 7);
+        // 补丁只覆盖提交的字段
+        let patched = p_legacy.with_patch(PreferencesPatch {
+            tray_mode: Some(TrayMode::IconOnly),
+            enabled_platforms: None,
+        });
+        assert_eq!(patched.tray_mode, TrayMode::IconOnly);
+        assert_eq!(patched.enabled_platforms, vec!["codex", "minimax"]);
+
+        let tbl = PricingTable::default_table();
+        let carbon = tbl
+            .antigravity_cost("Gemini 4 Carbon", 1_000_000, 1_000_000, 1_000_000)
+            .unwrap();
+        assert!((carbon.c_in - 4.0).abs() < 1e-9);
+        assert!((carbon.c_cr - 0.20).abs() < 1e-9);
+        assert!((carbon.c_out - 20.0).abs() < 1e-9);
+        assert!((carbon.cache_saved - 3.80).abs() < 1e-9);
+
+        // Antigravity 复用 Claude 单价表无需堆分配
+        let ag_claude = tbl
+            .antigravity_cost("Claude Opus 5.5", 1_000_000, 0, 0)
+            .unwrap();
+        assert!((ag_claude.c_in - 4.0).abs() < 1e-9);
+
+        let gpt56 = tbl
+            .openai_cost("gpt-5.6-sol", 100_000, 50_000, 0, 10_000)
+            .unwrap();
+        assert!(!gpt56.long_ctx);
+        assert!((gpt56.c_in - 0.25).abs() < 1e-9);
+        assert!((gpt56.c_cr - 0.025).abs() < 1e-9);
+        assert!((gpt56.c_out - 0.30).abs() < 1e-9);
+
+        // Claude 缓存写 1h 溢价应从净省费中扣除
+        let cl_write = tbl
+            .claude_cost("claude-opus-5-5", 0, 0, 1_000_000, 0, 0)
+            .unwrap();
+        assert!((cl_write.c_cw - 8.0).abs() < 1e-9);
+        assert!((cl_write.cache_saved - (-4.0)).abs() < 1e-9);
+
+        // DeepSeek UTC 2026-12-03（周四）02:00 为高峰，05:00 为非高峰，周六 02:00 为非高峰
+        let peak_ms = Utc
+            .with_ymd_and_hms(2026, 12, 3, 2, 0, 0)
+            .unwrap()
+            .timestamp_millis();
+        let off_ms = Utc
+            .with_ymd_and_hms(2026, 12, 3, 5, 0, 0)
+            .unwrap()
+            .timestamp_millis();
+        let sat_ms = Utc
+            .with_ymd_and_hms(2026, 12, 5, 2, 0, 0)
+            .unwrap()
+            .timestamp_millis();
+        assert!(!is_deepseek_off_peak(peak_ms));
+        assert!(is_deepseek_off_peak(off_ms));
+        assert!(is_deepseek_off_peak(sat_ms));
+
+        let d_peak = tbl
+            .deepseek_cost("deepseek-flash", peak_ms, 1_000_000, 0, 0, 1_000_000)
+            .unwrap();
+        let d_off = tbl
+            .deepseek_cost("deepseek-flash", off_ms, 1_000_000, 0, 0, 1_000_000)
+            .unwrap();
+        assert!((d_peak.total() - 1.50).abs() < 1e-9);
+        assert!((d_off.total() - 0.75).abs() < 1e-9);
+
+        // Kimi K3.1 Pro：$2.00 输入 / $0.20 缓存读 / $10.00 输出
+        let km = tbl
+            .kimi_cost("kimi-k3.1-pro", peak_ms, 1_000_000, 1_000_000, 0, 1_000_000)
+            .unwrap();
+        assert!((km.c_in - 2.00).abs() < 1e-9);
+        assert!((km.c_cr - 0.20).abs() < 1e-9);
+        assert!((km.c_out - 10.00).abs() < 1e-9);
+        assert!((km.cache_saved - 1.80).abs() < 1e-9);
+
+        // MiniMax-M4：$0.80 输入 / $0.05 缓存读 / $3.10 输出
+        let mm = tbl
+            .minimax_cost("MiniMax-M4", peak_ms, 1_000_000, 1_000_000, 0, 1_000_000)
+            .unwrap();
+        assert!((mm.c_in - 0.80).abs() < 1e-9);
+        assert!((mm.c_cr - 0.05).abs() < 1e-9);
+        assert!((mm.c_out - 3.10).abs() < 1e-9);
+        assert!((mm.cache_saved - 0.75).abs() < 1e-9);
+    }
+}

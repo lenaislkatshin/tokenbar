@@ -1,0 +1,405 @@
+//! 引擎级测试：在隔离的夹具家目录中验证各端汇总口径一致与缓存保留，并对本机真实数据做一致性与耗时检查
+
+use super::{minimax, zcode, RefreshScope, UsageEngine, PLATFORMS};
+use crate::models::{DashboardSnapshot, PlatformDayBucket, SummaryDailyRow};
+use crate::pricing::{AppPreferences, PricingTable};
+use rusqlite::{params, Connection};
+use serde_json::json;
+use std::fs;
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+use std::time::Instant;
+
+/// 夹具基准时刻：2026-12-05T04:00:00Z
+const T0: i64 = 1_796_443_200_000;
+
+fn day_bucket<'a>(row: &'a SummaryDailyRow, platform: &str) -> &'a PlatformDayBucket {
+    match platform {
+        "antigravity" => &row.antigravity,
+        "claude" => &row.claude,
+        "codex" => &row.codex,
+        "dsh" => &row.dsh,
+        "kimi" => &row.kimi,
+        "minimax" => &row.minimax,
+        "zcode" => &row.zcode,
+        _ => unreachable!("未知平台 ID：{platform}"),
+    }
+}
+
+/// 专项页 usage 的总 Token 与速度样本（输出 Token, 耗时毫秒）
+macro_rules! usage_totals {
+    ($rows:expr) => {
+        $rows.iter().fold((0u64, (0u64, 0u64)), |acc, u| {
+            let (out, ms) = u.tps_sample();
+            (acc.0 + u.total_tokens(), (acc.1 .0 + out, acc.1 .1 + ms))
+        })
+    };
+}
+
+fn detail_usage_totals(snap: &DashboardSnapshot, platform: &str) -> (u64, (u64, u64)) {
+    match platform {
+        "antigravity" => usage_totals!(snap.antigravity.usage),
+        "claude" => usage_totals!(snap.claude.usage),
+        "codex" => usage_totals!(snap.codex.usage),
+        "dsh" => usage_totals!(snap.dsh.usage),
+        "kimi" => usage_totals!(snap.kimi.usage),
+        "minimax" => usage_totals!(snap.minimax.usage),
+        "zcode" => usage_totals!(snap.zcode.usage),
+        _ => unreachable!("未知平台 ID：{platform}"),
+    }
+}
+
+fn daily_tokens(snap: &DashboardSnapshot, platform: &str) -> u64 {
+    snap.summary
+        .daily
+        .iter()
+        .map(|r| day_bucket(r, platform).total_tokens())
+        .sum()
+}
+
+/// 校验每个平台的总览按日 Token、模型账单 `models["all"]` 与专项页 usage 三处口径一致，速度样本一致
+fn assert_snapshot_consistent(snap: &DashboardSnapshot) {
+    for p in &PLATFORMS {
+        let daily = daily_tokens(snap, p.id);
+        let (detail_tok, detail_tps) = detail_usage_totals(snap, p.id);
+        let (model_tok, model_tps) = snap.summary.models["all"]
+            .iter()
+            .filter(|m| m.platform == p.id)
+            .fold((0u64, (0u64, 0u64)), |acc, m| {
+                (
+                    acc.0 + m.r#in + m.cr + m.cw + m.out,
+                    (acc.1 .0 + m.tps_out, acc.1 .1 + m.tps_ms),
+                )
+            });
+        assert_eq!(
+            daily, detail_tok,
+            "{}：总览按日 Token 与专项页不一致",
+            p.name
+        );
+        assert_eq!(
+            daily, model_tok,
+            "{}：总览按日 Token 与模型账单不一致",
+            p.name
+        );
+        assert_eq!(detail_tps, model_tps, "{}：速度样本不一致", p.name);
+    }
+}
+
+fn iso(ms: i64) -> String {
+    chrono::DateTime::from_timestamp_millis(ms)
+        .unwrap()
+        .to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
+}
+
+fn write_jsonl(path: &Path, lines: &[serde_json::Value]) {
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let body: String = lines.iter().map(|l| format!("{l}\n")).collect();
+    fs::write(path, body).unwrap();
+}
+
+fn write_claude(home: &Path) -> PathBuf {
+    let cwd = home.join("work/app").to_string_lossy().into_owned();
+    let assistant = json!({
+        "type": "assistant", "uuid": "a1", "sessionId": "sess-cl", "cwd": cwd,
+        "timestamp": iso(T0 + 5_000), "requestId": "req1",
+        "message": {
+            "id": "msg1", "model": "claude-opus-5-5",
+            "usage": {
+                "input_tokens": 1000, "cache_read_input_tokens": 5000,
+                "cache_creation_input_tokens": 2000,
+                "cache_creation": {"ephemeral_5m_input_tokens": 2000, "ephemeral_1h_input_tokens": 0},
+                "output_tokens": 300
+            },
+            "content": [{"type": "tool_use", "name": "Read"}]
+        }
+    });
+    let dir = home.join(".claude/projects/-work-app");
+    // 同一 requestId 与 message.id 的流式重复行只计一次
+    write_jsonl(
+        &dir.join("sess-cl.jsonl"),
+        &[
+            json!({
+                "type": "user", "uuid": "u1", "sessionId": "sess-cl", "cwd": cwd,
+                "timestamp": iso(T0), "message": {"role": "user", "content": "修复登录"}
+            }),
+            assistant.clone(),
+            assistant,
+        ],
+    );
+    dir
+}
+
+fn write_codex(home: &Path) {
+    let cwd = home.join("work/app").to_string_lossy().into_owned();
+    let t = T0 + 600_000;
+    let lines = [
+        json!({"timestamp": iso(t), "type": "session_meta", "payload": {"cwd": cwd, "originator": "codex_cli_rs"}}),
+        json!({"timestamp": iso(t + 100), "type": "turn_context", "payload": {"model": "gpt-5.6-sol", "effort": "high"}}),
+        json!({"timestamp": iso(t + 1_000), "type": "event_msg", "payload": {"type": "task_started"}}),
+        json!({"timestamp": iso(t + 1_000), "type": "response_item", "payload": {"type": "message", "role": "user", "content": [{"type": "input_text", "text": "补测试"}]}}),
+        json!({"timestamp": iso(t + 4_000), "type": "response_item", "payload": {"type": "function_call", "name": "shell"}}),
+        json!({"timestamp": iso(t + 4_500), "type": "event_msg", "payload": {"type": "token_count", "info": {
+            "total_token_usage": {"total_tokens": 2600},
+            "last_token_usage": {"input_tokens": 2000, "cached_input_tokens": 1500, "output_tokens": 600}
+        }}}),
+    ];
+    // 归档过渡期同一会话在两个目录各有一份，只计 sessions 下的那份
+    write_jsonl(
+        &home.join(".codex/sessions/2026/12/05/rollout-cx1.jsonl"),
+        &lines,
+    );
+    write_jsonl(
+        &home.join(".codex/archived_sessions/rollout-cx1.jsonl"),
+        &lines,
+    );
+}
+
+fn write_dsh(home: &Path) {
+    let cwd = home.join("work/api").to_string_lossy().into_owned();
+    let t = T0 + 1_200_000;
+    write_jsonl(
+        &home.join(".dsh/sessions/ds1/events.jsonl"),
+        &[
+            json!({"type": "session", "id": "ds1", "cwd": cwd, "createdAt": t}),
+            json!({"type": "user/message", "time": t + 100, "data": {"source": {"kind": "user"}, "content": [{"type": "text", "text": "查接口"}]}}),
+            json!({"type": "step/start", "time": t + 200, "data": {"turn": 1, "step": 1}}),
+            json!({"type": "assistant/message", "time": t + 3_200, "data": {
+                "turn": 1, "step": 1,
+                "usage": {"inputTokens": 800, "cacheReadTokens": 3200, "cacheWriteTokens": 0, "outputTokens": 200},
+                "message": {"source": {"model": "deepseek-flash", "provider": "deepseek-account"}},
+                "stream": [{"time0": t + 1_200, "time1": t + 3_200}]
+            }}),
+            json!({"type": "tool/call", "time": t + 3_300, "data": {"name": "read_file"}}),
+        ],
+    );
+}
+
+fn write_kimi(home: &Path) {
+    let cwd = home.join("work/app").to_string_lossy().into_owned();
+    let t = T0 + 1_800_000;
+    let dir = home.join(".kimi-code/sessions/ws1/sess-km");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(
+        dir.join("state.json"),
+        json!({"id": "sess-km", "cwd": cwd, "createdAt": t, "title": ""}).to_string(),
+    )
+    .unwrap();
+    write_jsonl(
+        &dir.join("agents/main/wire.jsonl"),
+        &[
+            json!({"type": "turn.prompt", "agentId": "main", "input": [{"type": "text", "text": "读代码"}], "origin": {"kind": "user"}, "time": t}),
+            json!({"type": "llm.request", "agentId": "main", "model": "kimi-k3.1-pro", "thinkingEffort": "max", "time": t + 55}),
+            json!({"type": "usage.record", "agentId": "main", "model": "Kimi/kimi-k3.1-pro", "usage": {"inputOther": 2000, "output": 151, "inputCacheRead": 18000, "inputCacheCreation": 0}, "time": t + 5_406}),
+            json!({"type": "context.append_loop_event", "agentId": "main", "event": {"type": "tool.call", "name": "Read"}, "time": t + 5_500}),
+        ],
+    );
+}
+
+fn write_minimax(home: &Path) {
+    let dir = home.join(".minimax/v2/sqlite");
+    fs::create_dir_all(&dir).unwrap();
+    let conn = Connection::open(dir.join("runtime-state.sqlite")).unwrap();
+    conn.execute_batch(minimax::FIXTURE_SCHEMA).unwrap();
+    let ws = home.join("work/web").to_string_lossy().into_owned();
+    let t = T0 + 3_000_000;
+    conn.execute(
+        "INSERT INTO local_runtime_sessions VALUES (?1, ?2, 0, ?3, ?3, ?4, ?5, ?6)",
+        params![
+            "mm1",
+            "改页面",
+            ws,
+            t,
+            t + 60_000,
+            r#"{"effectiveModel":"minimax/MiniMax-M4","effectiveModelThinking":{"effort":"high"}}"#
+        ],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO local_runtime_token_usage (session_id, model, ts, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens) VALUES ('mm1', 'minimax/MiniMax-M4', ?1, 1000, 500, 2000, 0)",
+        params![t + 1_000],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO local_runtime_message_rows (session_id, role, turn_id, created_at_ms, data_json) VALUES ('mm1', 'user', 't1', ?1, ?2)",
+        params![t + 1_000, json!({"role": "user", "timestamp": t + 1_000, "msg_content": "改页面"}).to_string()],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO local_runtime_message_rows (session_id, role, turn_id, created_at_ms, data_json) VALUES ('mm1', 'assistant', 't1', ?1, ?2)",
+        params![
+            t + 7_000,
+            json!({
+                "role": "assistant", "timestamp": t + 7_000, "finish_reason": "toolUse",
+                "usage": {"input_tokens": 1000, "cache_read": 2000, "output_tokens": 500, "request_duration_ms": 6000, "decode_duration_ms": 4800},
+                "tool_calls": [{"tool_name": "edit"}]
+            })
+            .to_string()
+        ],
+    )
+    .unwrap();
+}
+
+fn write_zcode(home: &Path) {
+    let dir = home.join(".zcode/cli/db");
+    fs::create_dir_all(&dir).unwrap();
+    let conn = Connection::open(dir.join("db.sqlite")).unwrap();
+    conn.execute_batch(zcode::FIXTURE_SCHEMA).unwrap();
+    let cwd = home.join("work/app").to_string_lossy().into_owned();
+    let t = T0 + 2_400_000;
+    conn.execute(
+        "INSERT INTO session VALUES ('zc1', ?1, '整理配置', ?2)",
+        params![cwd, t],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO message VALUES ('m1', 'zc1', ?1, ?2)",
+        params![
+            t,
+            json!({"role": "user", "time": {"created": t}}).to_string()
+        ],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO message VALUES ('m2', 'zc1', ?1, ?2)",
+        params![
+            t + 1_000,
+            json!({
+                "role": "assistant", "modelId": "glm-5.3", "mode": "build",
+                "tokens": {"total": 3400, "input": 3000, "output": 400, "reasoning": 0, "cache": {"read": 2000, "write": 0}},
+                "time": {"created": t + 1_000, "completed": t + 9_000}
+            })
+            .to_string()
+        ],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO part VALUES ('p1', 'm2', 'zc1', ?1, ?2, ?3)",
+        params![
+            t + 6_000,
+            t + 8_500,
+            json!({"type": "tool", "tool": "Read"}).to_string()
+        ],
+    )
+    .unwrap();
+}
+
+#[test]
+fn verify_fixture_home_consistency_and_cache_retention() {
+    let home = std::env::temp_dir().join(format!("tokenbar_engine_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&home);
+    let claude_dir = write_claude(&home);
+    write_codex(&home);
+    write_dsh(&home);
+    write_kimi(&home);
+    write_minimax(&home);
+    write_zcode(&home);
+
+    let mut engine = UsageEngine::with_config(
+        home.clone(),
+        PricingTable::default_table(),
+        AppPreferences::default(),
+    );
+    let snap = engine.refresh(RefreshScope::All);
+    assert_snapshot_consistent(&snap);
+
+    let expected_tokens = [
+        ("antigravity", 0),
+        ("claude", 1000 + 5000 + 2000 + 300),
+        ("codex", 500 + 1500 + 600),
+        ("dsh", 800 + 3200 + 200),
+        ("kimi", 2000 + 18000 + 151),
+        ("minimax", 1000 + 2000 + 500),
+        ("zcode", 1000 + 2000 + 400),
+    ];
+    for (platform, tokens) in expected_tokens {
+        assert_eq!(
+            daily_tokens(&snap, platform),
+            tokens,
+            "{platform} Token 总量"
+        );
+    }
+    for unpriced in [
+        &snap.summary.unpriced.claude,
+        &snap.summary.unpriced.codex,
+        &snap.summary.unpriced.dsh,
+        &snap.summary.unpriced.kimi,
+        &snap.summary.unpriced.minimax,
+        &snap.summary.unpriced.zcode,
+    ] {
+        assert!(unpriced.is_empty(), "夹具模型应全部有单价：{unpriced:?}");
+    }
+
+    assert_eq!(snap.summary.range_start, "2026-12-05");
+    assert_eq!(snap.claude.projects, vec!["~/work/app"]);
+    assert_eq!(snap.codex.sessions.len(), 1);
+    assert_eq!(snap.dsh.projects, vec!["~/work/api"]);
+    assert_eq!(snap.minimax.projects, vec!["~/work/web"]);
+    assert_eq!(snap.zcode.sessions.len(), 1);
+    assert!(snap.antigravity.usage.is_empty());
+
+    // 目录列举失败属于瞬态错误，强制重算时沿用缓存，不得清空数据
+    fs::set_permissions(&claude_dir, fs::Permissions::from_mode(0o000)).unwrap();
+    let locked = engine.refresh(RefreshScope::All);
+    fs::set_permissions(&claude_dir, fs::Permissions::from_mode(0o755)).unwrap();
+    assert_eq!(daily_tokens(&locked, "claude"), 8300);
+    assert!(locked.revision > snap.revision);
+
+    // 文件真实删除后数据随之移除
+    fs::remove_dir_all(&claude_dir).unwrap();
+    let removed = engine.refresh(RefreshScope::Platforms(vec!["claude".into()]));
+    assert_eq!(daily_tokens(&removed, "claude"), 0);
+    assert_snapshot_consistent(&removed);
+
+    let _ = fs::remove_dir_all(&home);
+}
+
+/// 读取本机真实数据：校验口径一致、时间槽切换与快照版本号，并打印冷热扫描耗时
+#[test]
+fn verify_local_scan_consistency_and_speed() {
+    let mut engine = UsageEngine::new();
+    let t_cold = Instant::now();
+    let snap1 = engine.refresh(RefreshScope::All);
+    let cold_ms = t_cold.elapsed().as_millis();
+    assert_snapshot_consistent(&snap1);
+
+    let t_warm = Instant::now();
+    let snap2 = engine.refresh(RefreshScope::All);
+    let warm_ms = t_warm.elapsed().as_millis();
+
+    // 时间槽切换只重新汇总，不重新扫描，Token 总量与上一次快照一致
+    let snap_slot = engine.refresh(RefreshScope::SlotRollover);
+    assert!(snap_slot.revision > snap2.revision);
+    let prefs_snap = engine
+        .set_preferences(AppPreferences::default())
+        .expect("snapshot exists");
+    assert!(prefs_snap.revision > snap_slot.revision);
+    assert_eq!(
+        snap_slot.summary.daily.len(),
+        snap2.summary.daily.len(),
+        "slot rollover changed day range"
+    );
+    assert_eq!(
+        snap_slot.live.today_tokens, snap2.live.today_tokens,
+        "slot rollover rescanned files"
+    );
+
+    let costs: Vec<String> = PLATFORMS
+        .iter()
+        .map(|p| {
+            let cost: f64 = snap1
+                .summary
+                .daily
+                .iter()
+                .map(|r| day_bucket(r, p.id).cost)
+                .sum();
+            format!("{}=${cost:.2}", p.name)
+        })
+        .collect();
+    println!(
+        "[COLD {cold_ms}ms | WARM {warm_ms}ms] range={}..{} | {}",
+        snap1.summary.range_start,
+        snap1.summary.range_end,
+        costs.join(" | ")
+    );
+    assert!(snap1.summary.days >= 1);
+}

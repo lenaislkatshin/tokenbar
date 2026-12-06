@@ -1,4 +1,4 @@
-use super::common::{file_meta_sig, home_dir, read_dir_entries, resolve_project_root};
+use super::common::{file_meta_sig, read_dir_entries, resolve_project_root};
 use super::thinking_agent::{
     self, AgentEvent, AgentEventKind, AgentPrompt, AgentRecords, AgentRequest, AgentSession,
     AgentToolCall, ThinkingAgentAggregate, ThinkingAgentSpec,
@@ -471,11 +471,11 @@ pub fn parse_session_dir(
 
 pub fn sync_and_aggregate(
     cache: &mut HashMap<PathBuf, ParsedKimiSession>,
+    home: &Path,
     pricing: &PricingTable,
     today: NaiveDate,
     force_reaggregate: bool,
 ) -> Option<ThinkingAgentAggregate> {
-    let home = home_dir().unwrap_or_default();
     let sessions_root = home.join(".kimi-code/sessions");
 
     if home.as_os_str().is_empty() || !sessions_root.exists() {
@@ -504,7 +504,7 @@ pub fn sync_and_aggregate(
             continue;
         }
         // 瞬态读取失败时保留旧缓存
-        if let Some(parsed) = parse_session_dir(&dir, &wires, sig, &home, &mut proj_cache) {
+        if let Some(parsed) = parse_session_dir(&dir, &wires, sig, home, &mut proj_cache) {
             cache.insert(dir, parsed);
             changed = true;
         }
