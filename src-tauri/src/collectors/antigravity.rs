@@ -1,7 +1,7 @@
 use super::common::{
     build_ranked_index, compute_active_minutes, day_offset, fallback_session_title, file_meta_sig,
     find_first_day, home_dir, list_files, open_sqlite_readonly, round1, round2, round4,
-    shorten_home, top_key_stable, valid_agg_duration_ms, valid_ttft_ms,
+    shorten_home, top_key_stable, valid_agg_duration_ms, valid_ttft_ms, ReadonlyDb,
 };
 use super::UnifiedEvent;
 use crate::models::{AgSessionRow, AgUsageRow, AntigravityDetail};
@@ -52,6 +52,8 @@ pub struct RawAgTranscriptItem {
 #[derive(Debug, Clone)]
 pub struct ParsedAgConv {
     pub sig: AgFileSig,
+    /// 降级读取的结果，即使文件签名未变也需要重读
+    pub stale: bool,
     pub cid: String,
     pub project: String,
     pub gens: Vec<RawAgGen>,
@@ -267,7 +269,8 @@ fn parse_single_conv(
     home: &Path,
 ) -> Option<ParsedAgConv> {
     let cid = db_path.file_stem()?.to_string_lossy().to_string();
-    let conn = open_sqlite_readonly(db_path, "SELECT count(*) FROM gen_metadata")?;
+    let ReadonlyDb { conn, stale } =
+        open_sqlite_readonly(db_path, "SELECT count(*) FROM gen_metadata")?;
     let project = extract_workspace(&conn, home);
 
     let mut times: HashMap<i64, i64> = HashMap::new();
@@ -435,6 +438,7 @@ fn parse_single_conv(
 
     Some(ParsedAgConv {
         sig,
+        stale,
         cid,
         project,
         gens,
@@ -489,7 +493,10 @@ pub fn sync_and_aggregate(
             tx_mtime_ms,
             tx_size,
         };
-        if cache.get(db_path).is_none_or(|entry| entry.sig != sig) {
+        if cache
+            .get(db_path)
+            .is_none_or(|entry| entry.sig != sig || entry.stale)
+        {
             to_parse.push((db_path.clone(), tx_path, sig));
         }
     }

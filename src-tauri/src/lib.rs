@@ -406,8 +406,13 @@ pub fn run() {
                 let engine_watch = Arc::clone(&engine_boot);
                 let handle_watch = handle_boot.clone();
                 watcher::start_watcher(move |scope| {
-                    let snap = lock_engine(&engine_watch).refresh(scope);
+                    let (snap, stale) = {
+                        let mut guard = lock_engine(&engine_watch);
+                        let snap = guard.refresh(scope);
+                        (snap, guard.stale_platforms())
+                    };
                     publish_snapshot(&handle_watch, &snap);
+                    stale
                 });
             });
 

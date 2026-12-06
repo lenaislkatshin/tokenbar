@@ -1,7 +1,7 @@
 use super::common::{
     build_ranked_index, compute_active_minutes, day_offset, fallback_session_title, file_meta_sig,
     find_first_day, home_dir, open_sqlite_readonly, resolve_project_root, round1, round2, round4,
-    top_key_stable, valid_agg_duration_ms,
+    top_key_stable, valid_agg_duration_ms, ReadonlyDb,
 };
 use super::UnifiedEvent;
 use crate::models::{ZcodeDetail, ZcodeSessionRow, ZcodeUsageRow};
@@ -58,6 +58,8 @@ pub struct RawZcodeTool {
 #[derive(Debug, Clone)]
 pub struct ParsedZcodeDb {
     pub sig: ZcodeDbSig,
+    /// 降级读取的结果，即使文件签名未变也需要重读
+    pub stale: bool,
     pub sessions: HashMap<String, RawZcodeSession>,
     pub assistants: Vec<RawZcodeAsst>,
     pub prompts: Vec<RawZcodePrompt>,
@@ -98,7 +100,7 @@ fn tool_category(name: &str) -> &'static str {
 }
 
 fn parse_db(db_path: &Path, sig: ZcodeDbSig, home: &Path) -> Option<ParsedZcodeDb> {
-    let conn = open_sqlite_readonly(db_path, "SELECT count(*) FROM session")?;
+    let ReadonlyDb { conn, stale } = open_sqlite_readonly(db_path, "SELECT count(*) FROM session")?;
 
     let mut proj_cache: HashMap<String, String> = HashMap::new();
     let mut sessions: HashMap<String, RawZcodeSession> = HashMap::new();
@@ -322,6 +324,7 @@ fn parse_db(db_path: &Path, sig: ZcodeDbSig, home: &Path) -> Option<ParsedZcodeD
 
     Some(ParsedZcodeDb {
         sig,
+        stale,
         sessions,
         assistants,
         prompts,
@@ -358,7 +361,7 @@ pub fn sync_and_aggregate(
         wal_size,
     };
 
-    let changed = cache.as_ref().is_none_or(|c| c.sig != sig);
+    let changed = cache.as_ref().is_none_or(|c| c.sig != sig || c.stale);
     if !changed && !force_reaggregate {
         return None;
     }

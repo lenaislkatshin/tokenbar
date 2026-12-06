@@ -143,8 +143,24 @@ pub fn find_git_root_path(path: &Path, home: &Path) -> PathBuf {
     path.to_path_buf()
 }
 
+pub struct ReadonlyDb {
+    pub conn: Connection,
+    /// 通过 `immutable=1` 降级打开：不读取 WAL，可能缺少最新写入，调用方需在稍后重读
+    pub stale: bool,
+}
+
+/// SQLite URI 中 `%`、`?`、`#` 有特殊含义，路径里出现时需要转义
+fn sqlite_uri(db_path: &Path) -> String {
+    let escaped = db_path
+        .to_string_lossy()
+        .replace('%', "%25")
+        .replace('?', "%3f")
+        .replace('#', "%23");
+    format!("file:{escaped}?mode=ro&immutable=1")
+}
+
 /// 优先标准只读打开并等待 500ms 写锁，避免过早降级 immutable 漏读 WAL 最新数据；两条路径均需通过探针查询
-pub fn open_sqlite_readonly(db_path: &Path, probe_sql: &str) -> Option<Connection> {
+pub fn open_sqlite_readonly(db_path: &Path, probe_sql: &str) -> Option<ReadonlyDb> {
     let probe = |c: Connection| -> Option<Connection> {
         let _ = c.busy_timeout(Duration::from_millis(500));
         if c.query_row(probe_sql, [], |r| r.get::<_, i64>(0)).is_ok() {
@@ -153,23 +169,24 @@ pub fn open_sqlite_readonly(db_path: &Path, probe_sql: &str) -> Option<Connectio
             None
         }
     };
-    Connection::open_with_flags(
+    let live = Connection::open_with_flags(
         db_path,
         OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
     )
     .ok()
+    .and_then(probe);
+    if let Some(conn) = live {
+        return Some(ReadonlyDb { conn, stale: false });
+    }
+    Connection::open_with_flags(
+        sqlite_uri(db_path),
+        OpenFlags::SQLITE_OPEN_READ_ONLY
+            | OpenFlags::SQLITE_OPEN_URI
+            | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )
+    .ok()
     .and_then(probe)
-    .or_else(|| {
-        let uri = format!("file:{}?mode=ro&immutable=1", db_path.display());
-        Connection::open_with_flags(
-            uri,
-            OpenFlags::SQLITE_OPEN_READ_ONLY
-                | OpenFlags::SQLITE_OPEN_URI
-                | OpenFlags::SQLITE_OPEN_NO_MUTEX,
-        )
-        .ok()
-        .and_then(probe)
-    })
+    .map(|conn| ReadonlyDb { conn, stale: true })
 }
 
 pub struct ActiveStats {
@@ -338,6 +355,35 @@ mod tests {
         fs::set_permissions(&locked, fs::Permissions::from_mode(0o755)).unwrap();
         assert_eq!(walked, None);
         assert_eq!(entries, None);
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn verify_sqlite_readonly_paths_with_uri_special_chars() {
+        let root = std::env::temp_dir().join(format!("tokenbar_sqlite_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let dir = root.join("a#b?c%d");
+        fs::create_dir_all(&dir).unwrap();
+        let db_path = dir.join("x.sqlite");
+        let conn = Connection::open(&db_path).unwrap();
+        conn.execute_batch("CREATE TABLE t(v INTEGER); INSERT INTO t VALUES (1);")
+            .unwrap();
+        drop(conn);
+
+        let opened = open_sqlite_readonly(&db_path, "SELECT count(*) FROM t").unwrap();
+        assert!(!opened.stale);
+
+        // 降级路径的 URI 必须转义特殊字符，否则会打开错误的文件
+        let immutable = Connection::open_with_flags(
+            sqlite_uri(&db_path),
+            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_URI,
+        )
+        .unwrap();
+        let count: i64 = immutable
+            .query_row("SELECT count(*) FROM t", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(count, 1);
 
         let _ = fs::remove_dir_all(&root);
     }

@@ -145,6 +145,21 @@ impl UsageEngine {
         }
     }
 
+    /// 缓存中含降级读取（可能缺少 WAL 中最新写入）数据、需要稍后重读的平台
+    pub fn stale_platforms(&self) -> Vec<String> {
+        let mut out = Vec::new();
+        if self.ag_cache.values().any(|c| c.stale) {
+            out.push("antigravity".to_string());
+        }
+        if self.mm_cache.as_ref().is_some_and(|c| c.stale) {
+            out.push("minimax".to_string());
+        }
+        if self.zc_cache.as_ref().is_some_and(|c| c.stale) {
+            out.push("zcode".to_string());
+        }
+        out
+    }
+
     pub fn refresh(&mut self, scope: RefreshScope) -> DashboardSnapshot {
         let now = Local::now();
         let today = now.date_naive();
