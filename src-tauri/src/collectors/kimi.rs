@@ -1,7 +1,7 @@
 use super::common::{
     build_ranked_index, compute_active_minutes, day_offset, fallback_session_title, file_meta_sig,
-    find_first_day, home_dir, resolve_project_root, round1, round2, round4, top_key_stable,
-    valid_agg_duration_ms, valid_ttft_ms,
+    find_first_day, home_dir, read_dir_entries, resolve_project_root, round1, round2, round4,
+    top_key_stable, valid_agg_duration_ms, valid_ttft_ms,
 };
 use super::UnifiedEvent;
 use crate::models::{KimiDetail, KimiSessionRow, KimiUsageRow};
@@ -174,13 +174,34 @@ fn parse_kimi_log_latencies(log_path: &Path) -> Vec<LogLatencySample> {
     out
 }
 
-fn collect_wire_files(session_dir: &Path) -> Vec<(String, PathBuf)> {
-    let agents_dir = session_dir.join("agents");
-    let Ok(entries) = fs::read_dir(&agents_dir) else {
-        return Vec::new();
-    };
+/// 会话目录下各 agent 的 `(agent 名, wire.jsonl 路径)`，main 排在最前
+type WireFiles = Vec<(String, PathBuf)>;
+
+/// 列出 `工作区/会话` 两级目录下带 wire 文件的会话目录；任一层列举出错时返回 `None`
+fn list_session_dirs(sessions_root: &Path) -> Option<Vec<(PathBuf, WireFiles)>> {
+    let mut dirs = Vec::new();
+    for ws_entry in read_dir_entries(sessions_root)? {
+        let ws_path = ws_entry.path();
+        if !ws_path.is_dir() || ws_entry.file_name().to_string_lossy().starts_with('.') {
+            continue;
+        }
+        for sess_entry in read_dir_entries(&ws_path)? {
+            let sp = sess_entry.path();
+            if !sp.is_dir() {
+                continue;
+            }
+            let wires = collect_wire_files(&sp)?;
+            if !wires.is_empty() {
+                dirs.push((sp, wires));
+            }
+        }
+    }
+    Some(dirs)
+}
+
+fn collect_wire_files(session_dir: &Path) -> Option<WireFiles> {
     let mut wires = Vec::new();
-    for entry in entries.flatten() {
+    for entry in read_dir_entries(&session_dir.join("agents"))? {
         let p = entry.path();
         if !p.is_dir() {
             continue;
@@ -197,7 +218,7 @@ fn collect_wire_files(session_dir: &Path) -> Vec<(String, PathBuf)> {
             .cmp(&(b.0 != "main"))
             .then_with(|| a.0.cmp(&b.0))
     });
-    wires
+    Some(wires)
 }
 
 fn session_sig(session_dir: &Path, wires: &[(String, PathBuf)]) -> KimiSessionSig {
@@ -514,31 +535,10 @@ pub fn sync_and_aggregate(
         return Some(empty_result(today));
     }
 
-    let mut current_dirs: Vec<(PathBuf, Vec<(String, PathBuf)>)> = Vec::new();
-    if let Ok(ws_entries) = fs::read_dir(&sessions_root) {
-        for ws_entry in ws_entries.flatten() {
-            let ws_path = ws_entry.path();
-            if !ws_path.is_dir() {
-                continue;
-            }
-            if ws_entry.file_name().to_string_lossy().starts_with('.') {
-                continue;
-            }
-            let Ok(sess_entries) = fs::read_dir(&ws_path) else {
-                continue;
-            };
-            for sess_entry in sess_entries.flatten() {
-                let sp = sess_entry.path();
-                if !sp.is_dir() {
-                    continue;
-                }
-                let wires = collect_wire_files(&sp);
-                if !wires.is_empty() {
-                    current_dirs.push((sp, wires));
-                }
-            }
-        }
-    }
+    let Some(current_dirs) = list_session_dirs(&sessions_root) else {
+        // 目录列举出错时保留原有缓存，避免瞬态失败清空数据
+        return force_reaggregate.then(|| aggregate(cache.values(), pricing, today));
+    };
 
     let seen_set: HashSet<PathBuf> = current_dirs.iter().map(|(p, _)| p.clone()).collect();
     let before_len = cache.len();
@@ -1030,7 +1030,7 @@ mod tests {
         );
         fs::write(dir.join("agents/main/wire.jsonl"), wire).unwrap();
 
-        let wires = collect_wire_files(&dir);
+        let wires = collect_wire_files(&dir).unwrap();
         let sig = session_sig(&dir, &wires);
         let mut proj_cache = HashMap::new();
         let parsed = parse_session_dir(

@@ -1,7 +1,7 @@
 use super::common::{
     build_ranked_index, compute_active_minutes, day_offset, fallback_session_title, file_sig,
-    find_first_day, home_dir, resolve_project_root, round1, round2, round4, top_key_stable,
-    valid_agg_duration_ms, valid_ttft_ms, FileSig,
+    find_first_day, home_dir, list_files, resolve_project_root, round1, round2, round4,
+    top_key_stable, valid_agg_duration_ms, valid_ttft_ms, FileSig,
 };
 use super::UnifiedEvent;
 use crate::models::{DshDetail, DshSessionRow, DshUsageRow};
@@ -12,7 +12,6 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::io::Cursor;
 use std::path::{Path, PathBuf};
-use walkdir::WalkDir;
 
 #[derive(Debug, Clone)]
 pub struct RawDshUsage {
@@ -403,19 +402,15 @@ pub fn sync_and_aggregate(
     let home = home_dir().unwrap_or_default();
     let base = home.join(".dsh/sessions");
 
-    let mut files: Vec<PathBuf> = if !home.as_os_str().is_empty() && base.exists() {
-        WalkDir::new(&base)
-            .into_iter()
-            .flatten()
-            .filter(|e| e.file_type().is_file())
-            .map(|e| e.into_path())
-            .filter(|p| {
-                let n = p.file_name().and_then(|s| s.to_str()).unwrap_or("");
-                n.ends_with(".jsonl.zstd") || n.ends_with(".jsonl.zst") || n.ends_with(".jsonl")
-            })
-            .collect()
-    } else {
+    let mut files: Vec<PathBuf> = if home.as_os_str().is_empty() {
         Vec::new()
+    } else {
+        // 目录列举出错时沿用已缓存的文件，避免瞬态失败清空数据
+        list_files(&base, usize::MAX, |p| {
+            let n = p.file_name().and_then(|s| s.to_str()).unwrap_or("");
+            n.ends_with(".jsonl.zstd") || n.ends_with(".jsonl.zst") || n.ends_with(".jsonl")
+        })
+        .unwrap_or_else(|| cache.keys().cloned().collect())
     };
     files.sort();
 

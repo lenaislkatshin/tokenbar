@@ -14,17 +14,17 @@
 
 ## Rust 后端关键不变量
 
-- **七端采集器共享逻辑**：文件签名、家目录路径、SQLite 只读打开、活跃时长（`IDLE_GAP_SECS = 600`）、项目根路径解析、排序索引构建、平票稳定选取（`top_key_stable`）、空标题 12 字符回退、延迟有效性判定与 `round1/2/4` 统一位于 `src-tauri/src/collectors/common.rs`，不要在单个采集器内重新复制。
+- **七端采集器共享逻辑**：文件签名、家目录路径、目录列举（`list_files` / `read_dir_entries`）、SQLite 只读打开、活跃时长（`IDLE_GAP_SECS = 600`）、项目根路径解析、排序索引构建、平票稳定选取（`top_key_stable`）、空标题 12 字符回退、延迟有效性判定与 `round1/2/4` 统一位于 `src-tauri/src/collectors/common.rs`，不要在单个采集器内重新复制。
 - **七端数据口径一致**：
   - 所有采集器直接输出 `collectors::UnifiedEvent`。
   - 项目排名统一按总 Token 降序。
   - `first_day` 必须同时覆盖 `usage`、`prompts` 与 `tools` 事件日期。
   - 所有出现在会话、提问、活跃时长或工具记录中的项目必须进入 `proj_score`，不得静默回退到索引 `0`。
   - 所有 `*SessionRow` 必须携带稳定的 `id` 与精确到分的 `minute`。
-  - 读取数据库或日志文件发生瞬态失败时，必须保留原有缓存，不得清空。
+  - 读取数据库、日志文件或列举目录发生瞬态失败时，必须保留原有缓存，不得清空。目录不存在视为没有数据，其他目录读取错误视为瞬态失败。
 - **文件监听与线程安全**：
-  - `src-tauri/src/watcher.rs` 中短超时防抖等待（`DEBOUNCE_DELAY` / `MAX_DEBOUNCE_WAIT`）与 30 秒低频巡检（`HOUSEKEEPING_INTERVAL`）保持独立计时，不得在短超时分支直接执行目录巡检。
-  - `src-tauri/src/lib.rs` 中菜单栏点击回调不得在主线程同步阻塞持锁或写磁盘；状态加锁统一通过 `lock_engine`，托盘更新与事件广播统一通过 `publish_snapshot`。
+  - `src-tauri/src/watcher.rs` 中短超时防抖等待（`DEBOUNCE_DELAY` / `MAX_DEBOUNCE_WAIT`）与 30 秒低频巡检（`HOUSEKEEPING_INTERVAL`）保持独立计时，不得在短超时分支直接执行目录巡检。跨日（`DayRollover`）与跨半小时时间槽（`SlotRollover`）刷新由巡检触发，文件监听器创建失败时巡检照常运行并重试创建。
+  - `src-tauri/src/lib.rs` 中菜单栏点击回调不得在主线程同步阻塞持锁或写磁盘；状态加锁统一通过 `lock_engine`，偏好修改统一通过 `update_preferences` 在同一把锁内完成读取、修改与保存，托盘更新与事件广播统一通过 `publish_snapshot`。
 - **单价与偏好**：
   - 单价和偏好增量存储在 `~/Library/Application Support/com.tokenbar.desktop/`。
   - `TrayMode` 为强枚举（`Today` / `IconOnly`），偏好加载、清洗（含 `enabled_platforms`）与保存方法归属 `AppPreferences`。

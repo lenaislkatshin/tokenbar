@@ -1,6 +1,6 @@
 use super::common::{
     build_ranked_index, compute_active_minutes, day_offset, fallback_session_title, file_sig,
-    find_first_day, find_git_root_path, home_dir, round1, round2, round4, shorten_home,
+    find_first_day, find_git_root_path, home_dir, list_files, round1, round2, round4, shorten_home,
     valid_agg_duration_ms, FileSig,
 };
 use super::UnifiedEvent;
@@ -11,7 +11,6 @@ use rayon::prelude::*;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
-use walkdir::WalkDir;
 
 pub const CLAUDE_EFFORTS: [&str; 6] = ["low", "medium", "high", "xhigh", "max", "未记录"];
 
@@ -515,16 +514,14 @@ pub fn sync_and_aggregate(
     let home = home_dir().unwrap_or_default();
     let base = home.join(".claude/projects");
 
-    let mut files: Vec<PathBuf> = if !home.as_os_str().is_empty() && base.exists() {
-        WalkDir::new(&base)
-            .into_iter()
-            .flatten()
-            .filter(|e| e.file_type().is_file())
-            .map(|e| e.into_path())
-            .filter(|p| p.extension().and_then(|s| s.to_str()) == Some("jsonl"))
-            .collect()
-    } else {
+    let mut files: Vec<PathBuf> = if home.as_os_str().is_empty() {
         Vec::new()
+    } else {
+        // 目录列举出错时沿用已缓存的文件，避免瞬态失败清空数据
+        list_files(&base, usize::MAX, |p| {
+            p.extension().and_then(|s| s.to_str()) == Some("jsonl")
+        })
+        .unwrap_or_else(|| cache.keys().cloned().collect())
     };
     files.sort();
 

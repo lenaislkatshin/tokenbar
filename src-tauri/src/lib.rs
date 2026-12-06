@@ -104,23 +104,25 @@ async fn reset_pricing(
     Ok(snap)
 }
 
-fn apply_preferences(
+/// 在同一把锁内完成偏好的读取、修改、落盘与内存更新，避免托盘菜单与设置抽屉并发保存时互相覆盖
+fn update_preferences(
     engine: &Mutex<UsageEngine>,
-    preferences: AppPreferences,
+    edit: impl FnOnce(&AppPreferences) -> AppPreferences,
     refresh_if_missing: bool,
-) -> Result<Option<DashboardSnapshot>, String> {
-    let clean = preferences.sanitized();
-    clean.save()?;
+) -> Result<(AppPreferences, Option<DashboardSnapshot>), String> {
     let mut guard = lock_engine(engine);
+    let clean = edit(&guard.preferences).sanitized();
+    clean.save()?;
     guard.preferences = clean.clone();
-    if let Some(ref mut existing) = guard.last_snapshot {
-        existing.preferences = clean;
-        Ok(Some(existing.clone()))
+    let snap = if let Some(ref mut existing) = guard.last_snapshot {
+        existing.preferences = clean.clone();
+        Some(existing.clone())
     } else if refresh_if_missing {
-        Ok(Some(guard.refresh(RefreshScope::All)))
+        Some(guard.refresh(RefreshScope::All))
     } else {
-        Ok(None)
-    }
+        None
+    };
+    Ok((clean, snap))
 }
 
 #[tauri::command]
@@ -131,7 +133,9 @@ async fn save_preferences(
 ) -> Result<DashboardSnapshot, String> {
     let engine = Arc::clone(&state.engine);
     let snap = tauri::async_runtime::spawn_blocking(move || {
-        apply_preferences(&engine, preferences, true)?.ok_or_else(|| "快照初始化失败".to_string())
+        update_preferences(&engine, |_| preferences, true)?
+            .1
+            .ok_or_else(|| "快照初始化失败".to_string())
     })
     .await
     .map_err(|e| e.to_string())??;
@@ -404,22 +408,19 @@ pub fn run() {
                             let eng = Arc::clone(&engine_for_menu);
                             let h = app_handle.clone();
                             std::thread::spawn(move || {
-                                let next_prefs = {
-                                    let guard = lock_engine(&eng);
-                                    let mut p = guard.preferences.clone();
-                                    p.tray_mode = match p.tray_mode {
+                                let toggle = |p: &AppPreferences| AppPreferences {
+                                    tray_mode: match p.tray_mode {
                                         TrayMode::Today => TrayMode::IconOnly,
                                         TrayMode::IconOnly => TrayMode::Today,
-                                    };
-                                    p
+                                    },
+                                    ..p.clone()
                                 };
-                                let mode = next_prefs.tray_mode;
-                                if let Ok(snap_opt) = apply_preferences(&eng, next_prefs, false) {
-                                    if let Some(snap) = snap_opt {
-                                        publish_snapshot(&h, &snap);
-                                    } else {
-                                        update_tray_loading_mode(&h, mode);
+                                match update_preferences(&eng, toggle, false) {
+                                    Ok((_, Some(snap))) => publish_snapshot(&h, &snap),
+                                    Ok((prefs, None)) => {
+                                        update_tray_loading_mode(&h, prefs.tray_mode)
                                     }
+                                    Err(_) => {}
                                 }
                             });
                         }
@@ -842,11 +843,25 @@ mod tests {
         );
 
         let t_warm = Instant::now();
-        let _snap2 = engine.refresh(RefreshScope::All);
+        let snap2 = engine.refresh(RefreshScope::All);
+        let warm_ms = t_warm.elapsed().as_millis();
+
+        // 时间槽切换只重新汇总，不重新扫描，Token 总量与上一次快照一致
+        let snap_slot = engine.refresh(RefreshScope::SlotRollover);
+        assert_eq!(
+            snap_slot.summary.daily.len(),
+            snap2.summary.daily.len(),
+            "slot rollover changed day range"
+        );
+        assert_eq!(
+            snap_slot.live.today_tokens, snap2.live.today_tokens,
+            "slot rollover rescanned files"
+        );
+
         println!(
             "[COLD {}ms | WARM {}ms] range={}..{} | AG=${:.2} | CL=${:.2} | CX=${:.2} | DSH=${:.2} ({} reqs) | KM=${:.2} ({} reqs) | MM=${:.2} ({} reqs) | ZC=${:.2} ({} reqs) | TOTAL=${:.2}",
             cold_ms,
-            t_warm.elapsed().as_millis(),
+            warm_ms,
             snap1.summary.range_start,
             snap1.summary.range_end,
             ag_tot,

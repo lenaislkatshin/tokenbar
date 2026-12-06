@@ -1,7 +1,7 @@
 use super::common::{
     build_ranked_index, compute_active_minutes, day_offset, fallback_session_title, file_sig,
-    find_first_day, home_dir, resolve_project_root, round1, round2, round4, top_key_stable,
-    valid_agg_duration_ms, FileSig,
+    find_first_day, home_dir, list_files, resolve_project_root, round1, round2, round4,
+    top_key_stable, valid_agg_duration_ms, FileSig,
 };
 use super::UnifiedEvent;
 use crate::models::{CodexDetail, CodexSessionRow, CodexUsageRow};
@@ -12,7 +12,6 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::io::Cursor;
 use std::path::{Path, PathBuf};
-use walkdir::WalkDir;
 
 pub const EFFORT_ORDER: [&str; 7] = ["low", "medium", "high", "xhigh", "ultra", "max", "未记录"];
 
@@ -571,6 +570,31 @@ fn parse_single_file(path: &Path, sig: FileSig, home: &Path) -> Option<ParsedCod
     Some(parse_codex_text(&text, sid_from_path(path), sig, home))
 }
 
+/// 扫描 sessions 与 archived_sessions 并按会话 ID 去重，防止归档过渡期双份文件重复统计。
+/// 任一目录列举出错时返回 `None`
+fn list_session_files(codex_root: &Path) -> Option<Vec<PathBuf>> {
+    let mut by_sid: BTreeMap<String, (usize, u64, PathBuf)> = BTreeMap::new();
+    for (prio, sub) in ["sessions", "archived_sessions"].iter().enumerate() {
+        let sub_files = list_files(&codex_root.join(sub), usize::MAX, |p| {
+            let n = p.file_name().and_then(|s| s.to_str()).unwrap_or("");
+            n.ends_with(".jsonl") || n.ends_with(".jsonl.zst")
+        })?;
+        for p in sub_files {
+            let sid = sid_from_path(&p);
+            let size = fs::metadata(&p).map(|m| m.len()).unwrap_or(0);
+            by_sid
+                .entry(sid)
+                .and_modify(|cur| {
+                    if prio < cur.0 || (prio == cur.0 && size > cur.1) {
+                        *cur = (prio, size, p.clone());
+                    }
+                })
+                .or_insert((prio, size, p));
+        }
+    }
+    Some(by_sid.into_values().map(|(_, _, p)| p).collect())
+}
+
 pub fn sync_and_aggregate(
     cache: &mut HashMap<PathBuf, ParsedCodexFile>,
     pricing: &PricingTable,
@@ -578,42 +602,13 @@ pub fn sync_and_aggregate(
     force_reaggregate: bool,
 ) -> Option<CodexAggregateResult> {
     let home = home_dir().unwrap_or_default();
-    let root = home.join(".codex");
 
-    // 扫描 sessions 与 archived_sessions 并按会话 ID 去重，防止归档过渡期双份文件重复统计
-    let mut by_sid: BTreeMap<String, (usize, u64, PathBuf)> = BTreeMap::new();
-    if !home.as_os_str().is_empty() {
-        for (prio, sub) in ["sessions", "archived_sessions"].iter().enumerate() {
-            let base = root.join(sub);
-            if !base.exists() {
-                continue;
-            }
-            let mut sub_files: Vec<PathBuf> = WalkDir::new(&base)
-                .into_iter()
-                .flatten()
-                .filter(|e| e.file_type().is_file())
-                .map(|e| e.into_path())
-                .filter(|p| {
-                    let n = p.file_name().and_then(|s| s.to_str()).unwrap_or("");
-                    n.ends_with(".jsonl") || n.ends_with(".jsonl.zst")
-                })
-                .collect();
-            sub_files.sort();
-            for p in sub_files {
-                let sid = sid_from_path(&p);
-                let size = fs::metadata(&p).map(|m| m.len()).unwrap_or(0);
-                by_sid
-                    .entry(sid)
-                    .and_modify(|cur| {
-                        if prio < cur.0 || (prio == cur.0 && size > cur.1) {
-                            *cur = (prio, size, p.clone());
-                        }
-                    })
-                    .or_insert((prio, size, p));
-            }
-        }
-    }
-    let mut candidates: Vec<PathBuf> = by_sid.into_values().map(|(_, _, p)| p).collect();
+    let mut candidates: Vec<PathBuf> = if home.as_os_str().is_empty() {
+        Vec::new()
+    } else {
+        // 目录列举出错时沿用已缓存的文件，避免瞬态失败清空数据
+        list_session_files(&home.join(".codex")).unwrap_or_else(|| cache.keys().cloned().collect())
+    };
     candidates.sort();
 
     let prev_len = cache.len();

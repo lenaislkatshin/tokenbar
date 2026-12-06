@@ -2,8 +2,10 @@ use chrono::{Local, NaiveDate, TimeZone, Timelike};
 use rusqlite::{Connection, OpenFlags};
 use std::collections::HashMap;
 use std::fs;
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, UNIX_EPOCH};
+use walkdir::WalkDir;
 
 /// 连续活动间隔上限（秒）：两事件相隔不超过 10 分钟计入活跃时长
 pub const IDLE_GAP_SECS: i64 = 600;
@@ -57,6 +59,47 @@ pub fn file_sig(path: &Path) -> Option<FileSig> {
         mtime_ms,
         size: meta.len(),
     })
+}
+
+/// 列出目录项。目录不存在时返回空列表；其他 IO 错误返回 `None`，调用方据此保留原有缓存
+pub fn read_dir_entries(dir: &Path) -> Option<Vec<fs::DirEntry>> {
+    let entries = match fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == ErrorKind::NotFound => return Some(Vec::new()),
+        Err(_) => return None,
+    };
+    let mut out = Vec::new();
+    for entry in entries {
+        match entry {
+            Ok(entry) => out.push(entry),
+            Err(e) if e.kind() == ErrorKind::NotFound => {}
+            Err(_) => return None,
+        }
+    }
+    Some(out)
+}
+
+/// 递归列出 `root` 下 `max_depth` 层以内满足 `keep` 的普通文件，按路径排序。
+/// 根目录或遍历中途的目录被删除视为正常；其他 IO 错误返回 `None`，调用方据此保留原有缓存
+pub fn list_files(
+    root: &Path,
+    max_depth: usize,
+    keep: impl Fn(&Path) -> bool,
+) -> Option<Vec<PathBuf>> {
+    let mut files = Vec::new();
+    for entry in WalkDir::new(root).max_depth(max_depth) {
+        match entry {
+            Ok(e) => {
+                if e.file_type().is_file() && keep(e.path()) {
+                    files.push(e.into_path());
+                }
+            }
+            Err(e) if e.io_error().map(|io| io.kind()) == Some(ErrorKind::NotFound) => {}
+            Err(_) => return None,
+        }
+    }
+    files.sort();
+    Some(files)
 }
 
 /// 将用户主目录下的路径缩写为 `~/...`，基于 Path 组件比较避免同前缀目录误匹配
@@ -257,4 +300,45 @@ pub fn round2(v: f64) -> f64 {
 
 pub fn round4(v: f64) -> f64 {
     (v * 10000.0).round() / 10000.0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn verify_listing_distinguishes_missing_dir_from_read_error() {
+        let root = std::env::temp_dir().join(format!("tokenbar_listing_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let is_jsonl = |p: &Path| p.extension().and_then(|s| s.to_str()) == Some("jsonl");
+
+        // 根目录不存在视为没有数据，而不是读取失败
+        assert_eq!(list_files(&root, usize::MAX, is_jsonl), Some(Vec::new()));
+        assert_eq!(read_dir_entries(&root).map(|v| v.len()), Some(0));
+
+        fs::create_dir_all(root.join("a/b")).unwrap();
+        fs::write(root.join("z.jsonl"), "").unwrap();
+        fs::write(root.join("a/b/x.jsonl"), "").unwrap();
+        fs::write(root.join("a/skip.txt"), "").unwrap();
+        assert_eq!(
+            list_files(&root, usize::MAX, is_jsonl),
+            Some(vec![root.join("a/b/x.jsonl"), root.join("z.jsonl")])
+        );
+        assert_eq!(
+            list_files(&root, 1, is_jsonl),
+            Some(vec![root.join("z.jsonl")])
+        );
+
+        // 子目录无权限读取属于读取失败，调用方据此保留缓存
+        let locked = root.join("a");
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).unwrap();
+        let walked = list_files(&root, usize::MAX, is_jsonl);
+        let entries = read_dir_entries(&locked).map(|v| v.len());
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(walked, None);
+        assert_eq!(entries, None);
+
+        let _ = fs::remove_dir_all(&root);
+    }
 }

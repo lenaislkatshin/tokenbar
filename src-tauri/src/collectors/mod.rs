@@ -36,6 +36,8 @@ pub enum RefreshScope {
     All,
     PricingChanged,
     DayRollover,
+    /// 跨入新的半小时时间槽：不扫描文件，只按当前时间重新汇总实时遥测
+    SlotRollover,
     Platforms(Vec<String>),
 }
 

@@ -1,7 +1,7 @@
 use super::common::{
     build_ranked_index, compute_active_minutes, day_offset, fallback_session_title, file_meta_sig,
-    find_first_day, home_dir, open_sqlite_readonly, round1, round2, round4, shorten_home,
-    top_key_stable, valid_agg_duration_ms, valid_ttft_ms,
+    find_first_day, home_dir, list_files, open_sqlite_readonly, round1, round2, round4,
+    shorten_home, top_key_stable, valid_agg_duration_ms, valid_ttft_ms,
 };
 use super::UnifiedEvent;
 use crate::models::{AgSessionRow, AgUsageRow, AntigravityDetail};
@@ -452,17 +452,14 @@ pub fn sync_and_aggregate(
     let conv_dir = home.join(".gemini/antigravity/conversations");
     let brain_dir = home.join(".gemini/antigravity/brain");
 
-    let mut db_files: Vec<PathBuf> = if !home.as_os_str().is_empty() && conv_dir.exists() {
-        fs::read_dir(&conv_dir)
-            .ok()
-            .into_iter()
-            .flatten()
-            .flatten()
-            .map(|e| e.path())
-            .filter(|p| p.extension().and_then(|s| s.to_str()) == Some("db"))
-            .collect()
-    } else {
+    let mut db_files: Vec<PathBuf> = if home.as_os_str().is_empty() {
         Vec::new()
+    } else {
+        // 目录列举出错时沿用已缓存的文件，避免瞬态失败清空数据
+        list_files(&conv_dir, 1, |p| {
+            p.extension().and_then(|s| s.to_str()) == Some("db")
+        })
+        .unwrap_or_else(|| cache.keys().cloned().collect())
     };
     db_files.sort();
 
