@@ -30,10 +30,11 @@ export interface PricingTable {
   minimax: Record<string, StandardRate>;
 }
 
-export type TrayMode = "today" | "today_cost" | "icon_only";
+export type TrayMode = "today" | "icon_only";
 
 export interface AppPreferences {
   tray_mode: TrayMode;
+  enabled_platforms: PlatformId[];
 }
 
 export type PlatformId = "antigravity" | "claude" | "codex" | "dsh" | "minimax" | "zcode";

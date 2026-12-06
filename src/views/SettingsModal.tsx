@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { Plus, RotateCcw, Save, Trash2, X } from "lucide-react";
 import { AppPreferences, DashboardSnapshot, PlatformId, PricingTable, TrayMode } from "../types";
-import { ALL_PLATFORMS, PLATFORM_META } from "../utils/format";
+import { ALL_PLATFORMS, PLATFORM_META, resolveEnabledPlatforms } from "../utils/format";
 import { SegmentedControl } from "../components/SegmentedControl";
 import { PlatformLogo } from "../components/PlatformLogo";
 
@@ -109,7 +109,12 @@ export function SettingsModal({
 
   if (!rendered) return null;
 
-  const unpricedItems = ALL_PLATFORMS.flatMap((pid) =>
+  const enabledPlatforms = resolveEnabledPlatforms(data.preferences.enabled_platforms);
+  const enabledSet = new Set(enabledPlatforms);
+  const enabledTabs = enabledPlatforms.map((pid) => PLATFORM_TO_PRICE_TAB[pid]);
+  const activePriceTab: PriceTab = enabledTabs.includes(priceTab) ? priceTab : enabledTabs[0];
+
+  const unpricedItems = enabledPlatforms.flatMap((pid) =>
     Object.entries(data.summary.unpriced[pid] || {}).map(([name, count]) => ({
       tab: PLATFORM_TO_PRICE_TAB[pid],
       name,
@@ -127,9 +132,22 @@ export function SettingsModal({
 
   const handleTrayModeChange = async (mode: TrayMode) => {
     try {
-      await onSavePreferences({ tray_mode: mode });
+      await onSavePreferences({ ...data.preferences, tray_mode: mode });
     } catch (e) {
       showToast(`顶栏设置失败：${String(e)}`, true);
+    }
+  };
+
+  const handleTogglePlatform = async (pid: PlatformId) => {
+    const isOn = enabledSet.has(pid);
+    if (isOn && enabledPlatforms.length <= 1) return;
+    const next = isOn
+      ? enabledPlatforms.filter((p) => p !== pid)
+      : ALL_PLATFORMS.filter((p) => enabledSet.has(p) || p === pid);
+    try {
+      await onSavePreferences({ ...data.preferences, enabled_platforms: next });
+    } catch (e) {
+      showToast(`平台设置失败：${String(e)}`, true);
     }
   };
 
@@ -316,16 +334,10 @@ export function SettingsModal({
             <div className="setting-row">
               <div style={{ fontWeight: 500 }}>顶栏显示</div>
               <SegmentedControl<TrayMode>
-                value={
-                  data.preferences.tray_mode === "icon_only" ||
-                  data.preferences.tray_mode === "today_cost"
-                    ? data.preferences.tray_mode
-                    : "today"
-                }
+                value={data.preferences.tray_mode === "icon_only" ? "icon_only" : "today"}
                 onChange={handleTrayModeChange}
                 options={[
                   { value: "today", label: "今日 Token" },
-                  { value: "today_cost", label: "Token + 费用" },
                   { value: "icon_only", label: "仅图标" },
                 ]}
               />
@@ -342,6 +354,41 @@ export function SettingsModal({
                   { value: "dark", label: "深色" },
                 ]}
               />
+            </div>
+          </section>
+
+          <hr className="drawer-divider" />
+
+          <section style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+            <div style={{ fontSize: 13, fontWeight: 500 }}>启用平台</div>
+            <div className="agent-toggle-grid">
+              {ALL_PLATFORMS.map((pid) => {
+                const pm = PLATFORM_META[pid];
+                const isOn = enabledSet.has(pid);
+                const isLast = isOn && enabledPlatforms.length <= 1;
+                return (
+                  <div key={pid} className={`agent-toggle-row ${isOn ? "" : "is-off"}`}>
+                    <span className="agent-toggle-name">
+                      <PlatformLogo
+                        platform={pid}
+                        size={14}
+                        color={isOn ? undefined : "var(--muted)"}
+                      />
+                      <span className="truncate">{pm.navName}</span>
+                    </span>
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-checked={isOn}
+                      disabled={isLast}
+                      className={`switch ${isOn ? "on" : ""}`}
+                      onClick={() => handleTogglePlatform(pid)}
+                      title={isLast ? "至少保留一个启用平台" : undefined}
+                      aria-label={`启用 ${pm.navName}`}
+                    />
+                  </div>
+                );
+              })}
             </div>
           </section>
 
@@ -380,9 +427,9 @@ export function SettingsModal({
               <div className="tabs-rail">
                 <SegmentedControl<PriceTab>
                   variant="tabs"
-                  value={priceTab}
+                  value={activePriceTab}
                   onChange={setPriceTab}
-                  options={ALL_PLATFORMS.map((pid) => ({
+                  options={enabledPlatforms.map((pid) => ({
                     value: PLATFORM_TO_PRICE_TAB[pid],
                     label: PLATFORM_META[pid].short,
                     accentColor: PLATFORM_META[pid].cssVar,
@@ -392,12 +439,12 @@ export function SettingsModal({
               </div>
             </div>
 
-            {priceTab === "gemini" && renderSimpleTable("gemini")}
-            {priceTab === "deepseek" && renderSimpleTable("deepseek")}
-            {priceTab === "minimax" && renderSimpleTable("minimax")}
-            {priceTab === "zcode" && renderSimpleTable("zcode")}
+            {activePriceTab === "gemini" && renderSimpleTable("gemini")}
+            {activePriceTab === "deepseek" && renderSimpleTable("deepseek")}
+            {activePriceTab === "minimax" && renderSimpleTable("minimax")}
+            {activePriceTab === "zcode" && renderSimpleTable("zcode")}
 
-            {priceTab === "openai" && (
+            {activePriceTab === "openai" && (
               <div className="table-wrap">
                 <table>
                   <thead>
@@ -504,7 +551,7 @@ export function SettingsModal({
               </div>
             )}
 
-            {priceTab === "claude" && (
+            {activePriceTab === "claude" && (
               <div className="table-wrap">
                 <table>
                   <thead>
@@ -642,10 +689,14 @@ export function SettingsModal({
                 value={newModelId}
                 onChange={(e) => setNewModelId(e.target.value)}
                 onKeyDown={(e) => {
-                  if (e.key === "Enter") addModel(priceTab, newModelId);
+                  if (e.key === "Enter") addModel(activePriceTab, newModelId);
                 }}
               />
-              <button type="button" className="btn" onClick={() => addModel(priceTab, newModelId)}>
+              <button
+                type="button"
+                className="btn"
+                onClick={() => addModel(activePriceTab, newModelId)}
+              >
                 <Plus size={13} /> 添加
               </button>
             </div>

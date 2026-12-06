@@ -1,10 +1,9 @@
-import { useMemo, useState } from "react";
+import { CSSProperties, useMemo, useState } from "react";
 import { ArrowRight } from "lucide-react";
 import { DashboardSnapshot, PlatformFilter, PlatformId, RangeKey } from "../types";
 import {
   aggregateDailyToMonthly,
   aggregateDailyToWeekly,
-  ALL_PLATFORMS,
   DailySeriesPoint,
   fmtInt,
   fmtPct,
@@ -13,7 +12,7 @@ import {
   fmtUSD,
   fmtUSDAxis,
   PLATFORM_META,
-  STACK_ORDER,
+  resolveEnabledPlatforms,
 } from "../utils/format";
 import { AnimatedNumber } from "../components/AnimatedNumber";
 import { buildPlatformFilterOptions, ModelLogo, PlatformLogo } from "../components/PlatformLogo";
@@ -39,13 +38,6 @@ interface OverviewViewProps {
   onNavigate: (view: string) => void;
 }
 
-const CHART_SERIES = STACK_ORDER.map((p) => ({
-  key: p,
-  label: PLATFORM_META[p].short,
-  color: PLATFORM_META[p].cssVar,
-  glyph: p,
-}));
-
 export function OverviewView({
   data,
   range,
@@ -61,10 +53,29 @@ export function OverviewView({
   const [hoveredPlat, setHoveredPlat] = useState<PlatformId | null>(null);
 
   const S = data.summary;
-  const activeHoveredPlat = platform === "all" ? hoveredPlat : null;
+  const enabledPlatforms = useMemo(
+    () => resolveEnabledPlatforms(data.preferences.enabled_platforms),
+    [data.preferences.enabled_platforms]
+  );
+  const effectivePlatform: PlatformFilter =
+    platform === "all" || enabledPlatforms.includes(platform) ? platform : "all";
+  const activeHoveredPlat =
+    effectivePlatform === "all" && hoveredPlat && enabledPlatforms.includes(hoveredPlat)
+      ? hoveredPlat
+      : null;
   const activePids = useMemo<PlatformId[]>(
-    () => (platform === "all" ? ALL_PLATFORMS : [platform]),
-    [platform]
+    () => (effectivePlatform === "all" ? enabledPlatforms : [effectivePlatform]),
+    [effectivePlatform, enabledPlatforms]
+  );
+  const chartSeries = useMemo(
+    () =>
+      enabledPlatforms.map((p) => ({
+        key: p,
+        label: PLATFORM_META[p].short,
+        color: PLATFORM_META[p].cssVar,
+        glyph: p,
+      })),
+    [enabledPlatforms]
   );
 
   const filteredDaily = useMemo(() => {
@@ -154,7 +165,7 @@ export function OverviewView({
     const dailyPoints: DailySeriesPoint[] = filteredDaily.map((r) => {
       const values: Record<string, number> = {};
       let total = 0;
-      for (const p of STACK_ORDER) {
+      for (const p of enabledPlatforms) {
         if (!activePids.includes(p)) {
           values[p] = 0;
           continue;
@@ -175,7 +186,7 @@ export function OverviewView({
       values: d.values,
       total: d.total,
     }));
-  }, [chartMode, metric, filteredDaily, activePids]);
+  }, [chartMode, metric, filteredDaily, activePids, enabledPlatforms]);
 
   const formatAxis = (v: number) =>
     metric === "cost" ? fmtUSDAxis(v) : metric === "tok" ? fmtTokAxis(v) : fmtInt(v);
@@ -217,7 +228,11 @@ export function OverviewView({
   }, [S.models, range, activePids, topModelMetric]);
 
   const topModelTotal = topModelMetric === "tok" ? tokSum : costSum;
-  const platformOptions = useMemo(() => buildPlatformFilterOptions(), []);
+  const platformOptions = useMemo(
+    () => buildPlatformFilterOptions(enabledPlatforms),
+    [enabledPlatforms]
+  );
+  const platColsStyle = { "--plat-cols": enabledPlatforms.length } as CSSProperties;
 
   return (
     <div className="sheet">
@@ -235,17 +250,19 @@ export function OverviewView({
             { value: "today", label: "今日" },
           ]}
         />
-        <SegmentedControl<PlatformFilter>
-          ariaLabel="平台筛选"
-          variant="tabs"
-          value={platform}
-          onChange={onPlatformChange}
-          options={platformOptions}
-        />
+        {enabledPlatforms.length > 1 && (
+          <SegmentedControl<PlatformFilter>
+            ariaLabel="平台筛选"
+            variant="tabs"
+            value={effectivePlatform}
+            onChange={onPlatformChange}
+            options={platformOptions}
+          />
+        )}
       </div>
 
       <section className="band band-tight">
-        <div className="hero-ledger">
+        <div className="hero-ledger" data-cols={enabledPlatforms.length}>
           <div
             className="hero-lead"
             title={`活跃 ${agg.activeDays} / ${filteredDaily.length} 天 · 日均 ${fmtTok(dayAvgTok)} · 均次 ${t.n ? fmtTok(totalTok / t.n) : "0"}`}
@@ -277,34 +294,38 @@ export function OverviewView({
         </div>
 
         <div className="proportion-ruler">
-          {ALL_PLATFORMS.filter((pid) => {
-            const b = agg.byP[pid];
-            return activePids.includes(pid) && b.in + b.cr + b.cw + b.out > 0;
-          }).map((pid) => {
-            const b = agg.byP[pid];
-            const tok = b.in + b.cr + b.cw + b.out;
-            const share = (tok / tokSum) * 100;
-            const interactive = platform === "all";
-            const dimmed = activeHoveredPlat !== null && activeHoveredPlat !== pid;
-            return (
-              <span
-                key={pid}
-                className={interactive ? `is-interactive ${dimmed ? "is-dimmed" : ""}` : undefined}
-                style={{
-                  width: `${Math.max(0.4, share)}%`,
-                  background: PLATFORM_META[pid].cssVar,
-                }}
-                title={`${PLATFORM_META[pid].name} · ${fmtTok(tok)} (${fmtPct(share)})`}
-                onMouseEnter={interactive ? () => setHoveredPlat(pid) : undefined}
-                onMouseLeave={interactive ? () => setHoveredPlat(null) : undefined}
-                onClick={interactive ? () => onNavigate(pid) : undefined}
-              />
-            );
-          })}
+          {enabledPlatforms
+            .filter((pid) => {
+              const b = agg.byP[pid];
+              return activePids.includes(pid) && b.in + b.cr + b.cw + b.out > 0;
+            })
+            .map((pid) => {
+              const b = agg.byP[pid];
+              const tok = b.in + b.cr + b.cw + b.out;
+              const share = (tok / tokSum) * 100;
+              const interactive = effectivePlatform === "all";
+              const dimmed = activeHoveredPlat !== null && activeHoveredPlat !== pid;
+              return (
+                <span
+                  key={pid}
+                  className={
+                    interactive ? `is-interactive ${dimmed ? "is-dimmed" : ""}` : undefined
+                  }
+                  style={{
+                    width: `${Math.max(0.4, share)}%`,
+                    background: PLATFORM_META[pid].cssVar,
+                  }}
+                  title={`${PLATFORM_META[pid].name} · ${fmtTok(tok)} (${fmtPct(share)})`}
+                  onMouseEnter={interactive ? () => setHoveredPlat(pid) : undefined}
+                  onMouseLeave={interactive ? () => setHoveredPlat(null) : undefined}
+                  onClick={interactive ? () => onNavigate(pid) : undefined}
+                />
+              );
+            })}
         </div>
 
-        <div className="ledger-cols-6">
-          {ALL_PLATFORMS.map((pid) => {
+        <div className="ledger-cols" data-cols={enabledPlatforms.length} style={platColsStyle}>
+          {enabledPlatforms.map((pid) => {
             const pm = PLATFORM_META[pid];
             const b = agg.byP[pid];
             const selected = activePids.includes(pid);
@@ -321,7 +342,7 @@ export function OverviewView({
                   style={{ opacity: selected ? 1 : 0.32 }}
                   onClick={() => onNavigate(pid)}
                   onMouseEnter={() => {
-                    if (platform === "all" && tok > 0) setHoveredPlat(pid);
+                    if (effectivePlatform === "all" && tok > 0) setHoveredPlat(pid);
                   }}
                   onMouseLeave={() => setHoveredPlat(null)}
                   title={`${pm.name} · ${fmtTok(tok)} (${fmtPct(share)}) · ${fmtUSD(b.cost)} · ${fmtInt(b.n)} 次请求 · ${fmtInt(sessCnt)} 会话`}
@@ -415,13 +436,13 @@ export function OverviewView({
 
         <StackedBarChart
           bins={trendBins}
-          series={CHART_SERIES}
+          series={chartSeries}
           formatAxis={formatAxis}
           formatValue={formatVal}
           axisMode={metric === "n" ? "integer" : "number"}
           hideEmptyBins={hideEmptyDays}
           height={224}
-          maxLegendItems={ALL_PLATFORMS.length}
+          maxLegendItems={enabledPlatforms.length}
           maxVisibleBins={365}
           panMode="scrollbar"
           seriesNoun="平台"
@@ -432,7 +453,13 @@ export function OverviewView({
       <section className="band">
         <div className="split-2">
           <TokenBreakdownPane
-            platform={platform === "all" ? "neutral" : platform}
+            platform={
+              effectivePlatform === "all"
+                ? enabledPlatforms.length === 1
+                  ? enabledPlatforms[0]
+                  : "neutral"
+                : effectivePlatform
+            }
             totalTok={totalTok}
             totalCost={t.cost}
             parts={[

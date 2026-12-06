@@ -109,11 +109,12 @@ fn apply_preferences(
     preferences: AppPreferences,
     refresh_if_missing: bool,
 ) -> Result<Option<DashboardSnapshot>, String> {
-    preferences.save()?;
+    let clean = preferences.sanitized();
+    clean.save()?;
     let mut guard = lock_engine(engine);
-    guard.preferences = preferences.clone();
+    guard.preferences = clean.clone();
     if let Some(ref mut existing) = guard.last_snapshot {
-        existing.preferences = preferences;
+        existing.preferences = clean;
         Ok(Some(existing.clone()))
     } else if refresh_if_missing {
         Ok(Some(guard.refresh(RefreshScope::All)))
@@ -179,6 +180,57 @@ fn show_main_window(app: &AppHandle) {
     }
 }
 
+fn enabled_today_rows(snap: &DashboardSnapshot) -> Vec<(&'static str, &'static str, u64, f64)> {
+    let all = [
+        (
+            "antigravity",
+            "stat_ag",
+            "Antigravity",
+            snap.live.today_tokens_by_platform.antigravity,
+            snap.live.today_by_platform.antigravity,
+        ),
+        (
+            "claude",
+            "stat_cl",
+            "Claude Code",
+            snap.live.today_tokens_by_platform.claude,
+            snap.live.today_by_platform.claude,
+        ),
+        (
+            "codex",
+            "stat_cx",
+            "Codex",
+            snap.live.today_tokens_by_platform.codex,
+            snap.live.today_by_platform.codex,
+        ),
+        (
+            "dsh",
+            "stat_dsh",
+            "DeepSeek",
+            snap.live.today_tokens_by_platform.dsh,
+            snap.live.today_by_platform.dsh,
+        ),
+        (
+            "minimax",
+            "stat_mm",
+            "MiniMax Code",
+            snap.live.today_tokens_by_platform.minimax,
+            snap.live.today_by_platform.minimax,
+        ),
+        (
+            "zcode",
+            "stat_zc",
+            "Zcode",
+            snap.live.today_tokens_by_platform.zcode,
+            snap.live.today_by_platform.zcode,
+        ),
+    ];
+    all.into_iter()
+        .filter(|(pid, ..)| snap.preferences.is_platform_enabled(pid))
+        .map(|(_, id, name, tok, cost)| (id, name, tok, cost))
+        .collect()
+}
+
 fn build_tray_menu(
     app: &AppHandle,
     snap: Option<&DashboardSnapshot>,
@@ -196,66 +248,29 @@ fn build_tray_menu(
         .unwrap_or_default();
 
     if let Some(s) = snap {
+        let rows = enabled_today_rows(s);
+        let today_tok: u64 = rows.iter().map(|r| r.2).sum();
+        let today_cost: f64 = rows.iter().map(|r| r.3).sum();
         let today_line = MenuItem::with_id(
             app,
             "stat_today",
             format!(
-                "今日合计：{} Token · {}（{} 次请求）",
-                format_tok(s.live.today_tokens),
-                format_usd(s.live.today_cost),
-                s.live.today_requests
+                "今日  {} · {}",
+                format_tok(today_tok),
+                format_usd(today_cost)
             ),
             false,
             None::<&str>,
         )?;
         menu.append(&today_line)?;
 
-        let rows = [
-            (
-                "stat_ag",
-                "Antigravity",
-                s.live.today_tokens_by_platform.antigravity,
-                s.live.today_by_platform.antigravity,
-            ),
-            (
-                "stat_cl",
-                "Claude Code",
-                s.live.today_tokens_by_platform.claude,
-                s.live.today_by_platform.claude,
-            ),
-            (
-                "stat_cx",
-                "Codex",
-                s.live.today_tokens_by_platform.codex,
-                s.live.today_by_platform.codex,
-            ),
-            (
-                "stat_dsh",
-                "DeepSeek Harness",
-                s.live.today_tokens_by_platform.dsh,
-                s.live.today_by_platform.dsh,
-            ),
-            (
-                "stat_mm",
-                "MiniMax Code",
-                s.live.today_tokens_by_platform.minimax,
-                s.live.today_by_platform.minimax,
-            ),
-            (
-                "stat_zc",
-                "Zcode",
-                s.live.today_tokens_by_platform.zcode,
-                s.live.today_by_platform.zcode,
-            ),
-        ];
         for (id, name, tok, cost) in rows {
-            let line = MenuItem::with_id(
-                app,
-                id,
-                format!("  {}：{} · {}", name, format_tok(tok), format_usd(cost)),
-                false,
-                None::<&str>,
-            )?;
+            let text = if tok > 0 {
+                format!("  {}  {} · {}", name, format_tok(tok), format_usd(cost))
+            } else {
+                format!("  {}  0", name)
+            };
+            let line = MenuItem::with_id(app, id, text, false, None::<&str>)?;
             menu.append(&line)?;
         }
     } else {
@@ -270,28 +285,12 @@ fn build_tray_menu(
     }
 
     let sep2 = PredefinedMenuItem::separator(app)?;
-    let mode_today = CheckMenuItem::with_id(
+    let toggle_today = CheckMenuItem::with_id(
         app,
-        "tray_mode_today",
+        "tray_toggle_today",
         "顶栏显示今日 Token",
         true,
         tray_mode == TrayMode::Today,
-        None::<&str>,
-    )?;
-    let mode_today_cost = CheckMenuItem::with_id(
-        app,
-        "tray_mode_today_cost",
-        "顶栏显示今日 Token 与费用",
-        true,
-        tray_mode == TrayMode::TodayCost,
-        None::<&str>,
-    )?;
-    let mode_icon = CheckMenuItem::with_id(
-        app,
-        "tray_mode_icon_only",
-        "顶栏仅显示图标",
-        true,
-        tray_mode == TrayMode::IconOnly,
         None::<&str>,
     )?;
 
@@ -300,9 +299,7 @@ fn build_tray_menu(
     let quit_item = MenuItem::with_id(app, "quit", "退出 TokenBar", true, Some("CmdOrCtrl+Q"))?;
 
     menu.append(&sep2)?;
-    menu.append(&mode_today)?;
-    menu.append(&mode_today_cost)?;
-    menu.append(&mode_icon)?;
+    menu.append(&toggle_today)?;
     menu.append(&sep3)?;
     menu.append(&refresh_item)?;
     menu.append(&quit_item)?;
@@ -313,20 +310,18 @@ fn update_tray(app: &AppHandle, snap: &DashboardSnapshot) {
     let Some(tray) = app.tray_by_id(TRAY_ID) else {
         return;
     };
+    let rows = enabled_today_rows(snap);
+    let today_tok: u64 = rows.iter().map(|r| r.2).sum();
+    let today_cost: f64 = rows.iter().map(|r| r.3).sum();
     let title = match snap.preferences.tray_mode {
         TrayMode::IconOnly => String::new(),
-        TrayMode::Today => format!(" {}", format_tok(snap.live.today_tokens)),
-        TrayMode::TodayCost => format!(
-            " {} · {}",
-            format_tok(snap.live.today_tokens),
-            format_usd(snap.live.today_cost)
-        ),
+        TrayMode::Today => format!(" {}", format_tok(today_tok)),
     };
     let _ = tray.set_title(Some(title));
     let tooltip = format!(
         "TokenBar · 今日 {} ({})",
-        format_tok(snap.live.today_tokens),
-        format_usd(snap.live.today_cost)
+        format_tok(today_tok),
+        format_usd(today_cost)
     );
     let _ = tray.set_tooltip(Some(tooltip));
     if let Ok(menu) = build_tray_menu(app, Some(snap), None) {
@@ -340,7 +335,7 @@ fn update_tray_loading_mode(app: &AppHandle, mode: TrayMode) {
     };
     let title = match mode {
         TrayMode::IconOnly => String::new(),
-        TrayMode::Today | TrayMode::TodayCost => " ...".to_string(),
+        TrayMode::Today => " ...".to_string(),
     };
     let _ = tray.set_title(Some(title));
     if let Ok(menu) = build_tray_menu(app, None, Some(mode)) {
@@ -376,7 +371,7 @@ pub fn run() {
             let init_menu = build_tray_menu(&handle, None, Some(initial_mode))?;
             let init_title = match initial_mode {
                 TrayMode::IconOnly => "",
-                TrayMode::Today | TrayMode::TodayCost => " ...",
+                TrayMode::Today => " ...",
             };
             let engine_for_menu = Arc::clone(&engine);
 
@@ -398,17 +393,21 @@ pub fn run() {
                                 publish_snapshot(&h, &snap);
                             });
                         }
-                        "tray_mode_today" | "tray_mode_today_cost" | "tray_mode_icon_only" => {
-                            let mode = match id {
-                                "tray_mode_icon_only" => TrayMode::IconOnly,
-                                "tray_mode_today_cost" => TrayMode::TodayCost,
-                                _ => TrayMode::Today,
-                            };
+                        "tray_toggle_today" => {
                             let eng = Arc::clone(&engine_for_menu);
                             let h = app_handle.clone();
                             std::thread::spawn(move || {
-                                let prefs = AppPreferences { tray_mode: mode };
-                                if let Ok(snap_opt) = apply_preferences(&eng, prefs, false) {
+                                let next_prefs = {
+                                    let guard = lock_engine(&eng);
+                                    let mut p = guard.preferences.clone();
+                                    p.tray_mode = match p.tray_mode {
+                                        TrayMode::Today => TrayMode::IconOnly,
+                                        TrayMode::IconOnly => TrayMode::Today,
+                                    };
+                                    p
+                                };
+                                let mode = next_prefs.tray_mode;
+                                if let Ok(snap_opt) = apply_preferences(&eng, next_prefs, false) {
                                     if let Some(snap) = snap_opt {
                                         publish_snapshot(&h, &snap);
                                     } else {
@@ -615,11 +614,20 @@ mod tests {
     fn verify_pricing_preferences_and_deepseek_off_peak() {
         let p_icon: AppPreferences = serde_json::from_str(r#"{"tray_mode":"icon_only"}"#).unwrap();
         assert_eq!(p_icon.tray_mode, TrayMode::IconOnly);
-        let p_cost: AppPreferences = serde_json::from_str(r#"{"tray_mode":"today_cost"}"#).unwrap();
-        assert_eq!(p_cost.tray_mode, TrayMode::TodayCost);
-        let p_fallback: AppPreferences =
-            serde_json::from_str(r#"{"tray_mode":"unknown_legacy"}"#).unwrap();
-        assert_eq!(p_fallback.tray_mode, TrayMode::Today);
+        assert_eq!(p_icon.enabled_platforms.len(), 6);
+        // 兼容历史遗留 today_cost 配置，平稳回落至 Today
+        let p_legacy = serde_json::from_str::<AppPreferences>(
+            r#"{"tray_mode":"today_cost","enabled_platforms":["minimax","codex","invalid"]}"#,
+        )
+        .unwrap()
+        .sanitized();
+        assert_eq!(p_legacy.tray_mode, TrayMode::Today);
+        assert_eq!(p_legacy.enabled_platforms, vec!["codex", "minimax"]);
+        // 空列表回退为全启用，避免出现无平台可显示的空状态
+        let p_empty = serde_json::from_str::<AppPreferences>(r#"{"enabled_platforms":[]}"#)
+            .unwrap()
+            .sanitized();
+        assert_eq!(p_empty.enabled_platforms.len(), 6);
 
         let tbl = PricingTable::default_table();
         let carbon = tbl

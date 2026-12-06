@@ -27,7 +27,7 @@
   - `src-tauri/src/lib.rs` 中菜单栏点击回调不得在主线程同步阻塞持锁或写磁盘；状态加锁统一通过 `lock_engine`，托盘更新与事件广播统一通过 `publish_snapshot`。
 - **单价与偏好**：
   - 单价和偏好增量存储在 `~/Library/Application Support/com.tokenbar.desktop/`。
-  - `TrayMode` 为强枚举（`Today` / `TodayCost` / `IconOnly`），偏好加载与保存方法归属 `AppPreferences`。
+  - `TrayMode` 为强枚举（`Today` / `IconOnly`），偏好加载、清洗（含 `enabled_platforms`）与保存方法归属 `AppPreferences`。
   - `RefreshScope` 为显式枚举，禁止向生产代码注入测试专用字符串标识。
 
 ## 前端关键不变量

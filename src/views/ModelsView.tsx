@@ -11,6 +11,7 @@ import {
   fmtTps,
   fmtUSD,
   PLATFORM_META,
+  resolveEnabledPlatforms,
 } from "../utils/format";
 import { assignModelColors } from "../components/AgentAnalytics";
 import { SegmentedControl } from "../components/SegmentedControl";
@@ -81,8 +82,24 @@ export function ModelsView({
   const [rankMetric, setRankMetric] = useState<RankMetric>("tokens");
 
   const S = data.summary;
-  const showPlatformCol = platform === "all";
-  const showDecodeCols = platform === "antigravity" || platform === "dsh" || platform === "minimax";
+  const enabledPlatforms = useMemo(
+    () => resolveEnabledPlatforms(data.preferences.enabled_platforms),
+    [data.preferences.enabled_platforms]
+  );
+  const enabledSet = useMemo(() => new Set(enabledPlatforms), [enabledPlatforms]);
+  const effectivePlatform: PlatformFilter =
+    platform === "all" || enabledSet.has(platform) ? platform : "all";
+  const singleActivePlat =
+    effectivePlatform !== "all"
+      ? effectivePlatform
+      : enabledPlatforms.length === 1
+        ? enabledPlatforms[0]
+        : null;
+  const showPlatformCol = effectivePlatform === "all" && enabledPlatforms.length > 1;
+  const showDecodeCols =
+    singleActivePlat === "antigravity" ||
+    singleActivePlat === "dsh" ||
+    singleActivePlat === "minimax";
 
   // 切离支持解码/TTFT 列的平台后，自动回落排序键，避免按隐藏列排序
   const effectiveSortKey: SortKey =
@@ -96,7 +113,8 @@ export function ModelsView({
     const q = search.trim().toLowerCase();
     const base = S.models[range] || [];
     return base.filter((r) => {
-      if (platform !== "all" && r.platform !== platform) return false;
+      if (!enabledSet.has(r.platform)) return false;
+      if (effectivePlatform !== "all" && r.platform !== effectivePlatform) return false;
       if (!q) return true;
       return (
         r.model.toLowerCase().includes(q) ||
@@ -105,7 +123,7 @@ export function ModelsView({
         PLATFORM_META[r.platform].short.toLowerCase().includes(q)
       );
     });
-  }, [S.models, range, platform, search]);
+  }, [S.models, range, enabledSet, effectivePlatform, search]);
 
   const rows = useMemo(() => {
     return [...filtered].sort((a, b) => {
@@ -199,7 +217,10 @@ export function ModelsView({
   const totalTps = calcTps(totals.tpsOut, totals.tpsMs);
   const totalDecTps = calcTps(totals.decOut, totals.decMs);
   const totalTtft = totals.ttftN > 0 ? totals.ttftMs / totals.ttftN : null;
-  const platformOptions = useMemo(() => buildPlatformFilterOptions(), []);
+  const platformOptions = useMemo(
+    () => buildPlatformFilterOptions(enabledPlatforms),
+    [enabledPlatforms]
+  );
 
   const toggleSort = (k: SortKey) => {
     if (effectiveSortKey === k) {
@@ -243,14 +264,18 @@ export function ModelsView({
               { value: "today", label: "今日" },
             ]}
           />
-          <span className="filter-sep" />
-          <SegmentedControl<PlatformFilter>
-            ariaLabel="平台筛选"
-            variant="tabs"
-            value={platform}
-            onChange={onPlatformChange}
-            options={platformOptions}
-          />
+          {enabledPlatforms.length > 1 && (
+            <>
+              <span className="filter-sep" />
+              <SegmentedControl<PlatformFilter>
+                ariaLabel="平台筛选"
+                variant="tabs"
+                value={effectivePlatform}
+                onChange={onPlatformChange}
+                options={platformOptions}
+              />
+            </>
+          )}
         </div>
         <input
           type="search"

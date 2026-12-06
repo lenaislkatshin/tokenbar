@@ -345,6 +345,14 @@ export const ALL_PLATFORMS: PlatformId[] = [
 
 export const STACK_ORDER: PlatformId[] = ALL_PLATFORMS;
 
+/** 按规范字母顺序解析当前已启用平台列表，缺省或为空时回退全启用 */
+export function resolveEnabledPlatforms(enabled?: PlatformId[]): PlatformId[] {
+  if (!enabled || enabled.length === 0) return ALL_PLATFORMS;
+  const set = new Set(enabled);
+  const filtered = ALL_PLATFORMS.filter((p) => set.has(p));
+  return filtered.length > 0 ? filtered : ALL_PLATFORMS;
+}
+
 export const PLATFORM_META: Record<
   PlatformId,
   { name: string; navName: string; short: string; cssVar: string }

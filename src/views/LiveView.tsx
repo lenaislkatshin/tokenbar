@@ -1,8 +1,7 @@
-import { useEffect, useMemo, useState } from "react";
+import { CSSProperties, useEffect, useMemo, useState } from "react";
 import { ArrowRight } from "lucide-react";
 import { DashboardSnapshot, PlatformFilter, PlatformId } from "../types";
 import {
-  ALL_PLATFORMS,
   fmtInt,
   fmtLatency,
   fmtPct,
@@ -13,8 +12,8 @@ import {
   fmtUSD,
   fmtUSDAxis,
   PLATFORM_META,
+  resolveEnabledPlatforms,
   shortProject,
-  STACK_ORDER,
 } from "../utils/format";
 import { AnimatedNumber } from "../components/AnimatedNumber";
 import { buildPlatformFilterOptions, PlatformLogo } from "../components/PlatformLogo";
@@ -22,13 +21,6 @@ import { SegmentedControl } from "../components/SegmentedControl";
 import { ChartBin, StackedBarChart } from "../components/StackedBarChart";
 
 type Metric = "tok" | "cost" | "n";
-
-const CHART_SERIES = STACK_ORDER.map((p) => ({
-  key: p,
-  label: PLATFORM_META[p].short,
-  color: PLATFORM_META[p].cssVar,
-  glyph: p,
-}));
 
 interface LiveViewProps {
   data: DashboardSnapshot;
@@ -43,6 +35,25 @@ export function LiveView({ data, onNavigate }: LiveViewProps) {
   const [nowMs, setNowMs] = useState(() => Date.now());
   const live = data.live;
 
+  const enabledPlatforms = useMemo(
+    () => resolveEnabledPlatforms(data.preferences.enabled_platforms),
+    [data.preferences.enabled_platforms]
+  );
+  const enabledSet = useMemo(() => new Set(enabledPlatforms), [enabledPlatforms]);
+  const effectivePlatFilter: PlatformFilter =
+    platFilter === "all" || enabledSet.has(platFilter) ? platFilter : "all";
+  const activeHoveredPlat = hoveredPlat && enabledSet.has(hoveredPlat) ? hoveredPlat : null;
+  const chartSeries = useMemo(
+    () =>
+      enabledPlatforms.map((p) => ({
+        key: p,
+        label: PLATFORM_META[p].short,
+        color: PLATFORM_META[p].cssVar,
+        glyph: p,
+      })),
+    [enabledPlatforms]
+  );
+
   // 仅实时动态页需要 5 秒心跳刷新相对时间，避免驱动其余视图无谓重渲染
   useEffect(() => {
     const id = window.setInterval(() => setNowMs(Date.now()), 5000);
@@ -54,40 +65,64 @@ export function LiveView({ data, onNavigate }: LiveViewProps) {
       const bucket = s[metric];
       const values: Record<string, number> = {};
       let total = 0;
-      for (const p of STACK_ORDER) {
-        const v = platFilter !== "all" && platFilter !== p ? 0 : bucket[p];
+      for (const p of enabledPlatforms) {
+        const v = effectivePlatFilter !== "all" && effectivePlatFilter !== p ? 0 : bucket[p];
         values[p] = v;
         total += v;
       }
       return { label: s.label, fullLabel: s.full_label, values, total };
     });
-  }, [live.rolling_24h, metric, platFilter]);
+  }, [live.rolling_24h, metric, effectivePlatFilter, enabledPlatforms]);
+
+  const enabledEvents = useMemo(
+    () => live.recent_events.filter((e) => enabledSet.has(e.platform)),
+    [live.recent_events, enabledSet]
+  );
 
   const filteredEvents = useMemo(
     () =>
-      platFilter === "all"
-        ? live.recent_events
-        : live.recent_events.filter((e) => e.platform === platFilter),
-    [live.recent_events, platFilter]
+      effectivePlatFilter === "all"
+        ? enabledEvents
+        : enabledEvents.filter((e) => e.platform === effectivePlatFilter),
+    [enabledEvents, effectivePlatFilter]
   );
 
   const filteredSessions = useMemo(
     () =>
-      platFilter === "all"
-        ? live.active_sessions
-        : live.active_sessions.filter((s) => s.platform === platFilter),
-    [live.active_sessions, platFilter]
+      live.active_sessions.filter(
+        (s) =>
+          enabledSet.has(s.platform) &&
+          (effectivePlatFilter === "all" || s.platform === effectivePlatFilter)
+      ),
+    [live.active_sessions, enabledSet, effectivePlatFilter]
   );
 
   const activePids = useMemo<PlatformId[]>(
-    () => (platFilter === "all" ? ALL_PLATFORMS : [platFilter]),
-    [platFilter]
+    () => (effectivePlatFilter === "all" ? enabledPlatforms : [effectivePlatFilter]),
+    [effectivePlatFilter, enabledPlatforms]
+  );
+  const enabledTodayTokens = useMemo(
+    () => enabledPlatforms.reduce((sum, p) => sum + (live.today_tokens_by_platform[p] || 0), 0),
+    [enabledPlatforms, live.today_tokens_by_platform]
+  );
+  const enabledTodayCost = useMemo(
+    () => enabledPlatforms.reduce((sum, p) => sum + (live.today_by_platform[p] || 0), 0),
+    [enabledPlatforms, live.today_by_platform]
+  );
+  const enabledTodayReqs = useMemo(
+    () => enabledPlatforms.reduce((sum, p) => sum + (live.today_requests_by_platform[p] || 0), 0),
+    [enabledPlatforms, live.today_requests_by_platform]
   );
   const heroTodayTokens =
-    platFilter === "all" ? live.today_tokens : live.today_tokens_by_platform[platFilter];
-  const heroTodayCost = platFilter === "all" ? live.today_cost : live.today_by_platform[platFilter];
+    effectivePlatFilter === "all"
+      ? enabledTodayTokens
+      : live.today_tokens_by_platform[effectivePlatFilter];
+  const heroTodayCost =
+    effectivePlatFilter === "all" ? enabledTodayCost : live.today_by_platform[effectivePlatFilter];
   const heroTodayReqs =
-    platFilter === "all" ? live.today_requests : live.today_requests_by_platform[platFilter];
+    effectivePlatFilter === "all"
+      ? enabledTodayReqs
+      : live.today_requests_by_platform[effectivePlatFilter];
 
   const todayStats = useMemo(() => {
     const row = data.summary.daily.find((r) => r.d === live.today_date);
@@ -112,46 +147,63 @@ export function LiveView({ data, onNavigate }: LiveViewProps) {
   }, [data.summary.daily, live.today_date, activePids]);
 
   const activePlatCount = useMemo(
-    () => ALL_PLATFORMS.filter((p) => live.today_tokens_by_platform[p] > 0).length,
-    [live.today_tokens_by_platform]
+    () => enabledPlatforms.filter((p) => live.today_tokens_by_platform[p] > 0).length,
+    [enabledPlatforms, live.today_tokens_by_platform]
   );
   const avgTokPerReq = heroTodayReqs > 0 ? heroTodayTokens / heroTodayReqs : 0;
-  const allTodayTokSum = Math.max(1, live.today_tokens);
+  const allTodayTokSum = Math.max(1, enabledTodayTokens);
   const singlePlatShare =
-    platFilter !== "all" && live.today_tokens > 0 ? (heroTodayTokens / live.today_tokens) * 100 : 0;
+    effectivePlatFilter !== "all" && enabledTodayTokens > 0
+      ? (heroTodayTokens / enabledTodayTokens) * 100
+      : 0;
   const shownSessions = showAllSessions ? filteredSessions : filteredSessions.slice(0, 12);
-  const platformOptions = useMemo(() => buildPlatformFilterOptions(), []);
+  const platformOptions = useMemo(
+    () => buildPlatformFilterOptions(enabledPlatforms),
+    [enabledPlatforms]
+  );
+  const lastEventTs = enabledEvents[0]?.ts_ms ?? null;
+  const platColsStyle = { "--plat-cols": enabledPlatforms.length } as CSSProperties;
 
   return (
     <div className="sheet">
       <div className="filter-bar">
-        <SegmentedControl<PlatformFilter>
-          ariaLabel="平台筛选"
-          variant="tabs"
-          value={platFilter}
-          onChange={(next) => {
-            setPlatFilter(next);
-            setHoveredPlat(null);
-          }}
-          options={platformOptions}
-        />
-        <span className="band-meta num">最近活动 {fmtRelative(live.last_event_ts_ms, nowMs)}</span>
+        {enabledPlatforms.length > 1 ? (
+          <SegmentedControl<PlatformFilter>
+            ariaLabel="平台筛选"
+            variant="tabs"
+            value={effectivePlatFilter}
+            onChange={(next) => {
+              setPlatFilter(next);
+              setHoveredPlat(null);
+            }}
+            options={platformOptions}
+          />
+        ) : (
+          <span
+            className="inline-row text-ink2"
+            style={{ fontSize: 13, fontWeight: 500, padding: "11px 0" }}
+          >
+            <PlatformLogo platform={enabledPlatforms[0]} size={13} />
+            {PLATFORM_META[enabledPlatforms[0]].navName}
+          </span>
+        )}
+        <span className="band-meta num">最近活动 {fmtRelative(lastEventTs, nowMs)}</span>
       </div>
 
       <section className="band band-tight">
-        <div className="hero-ledger">
+        <div className="hero-ledger" data-cols={enabledPlatforms.length}>
           <div
             className="hero-lead"
             title={
-              platFilter === "all"
-                ? `均次 ${fmtTok(avgTokPerReq)} · 输出 ${fmtTok(todayStats.out)} · 活跃 ${activePlatCount} / ${ALL_PLATFORMS.length} 平台`
+              effectivePlatFilter === "all"
+                ? `均次 ${fmtTok(avgTokPerReq)} · 输出 ${fmtTok(todayStats.out)} · 活跃 ${activePlatCount} / ${enabledPlatforms.length} 平台`
                 : `均次 ${fmtTok(avgTokPerReq)} · 输出 ${fmtTok(todayStats.out)}`
             }
           >
             <div className="kicker">
-              {platFilter === "all"
+              {effectivePlatFilter === "all"
                 ? "今日 Token 消耗"
-                : `${PLATFORM_META[platFilter].navName} · 今日 Token 消耗`}
+                : `${PLATFORM_META[effectivePlatFilter].navName} · 今日 Token 消耗`}
             </div>
             <div className="figure-xl">
               <AnimatedNumber value={heroTodayTokens} formatter={(v) => fmtTok(v)} />
@@ -185,47 +237,53 @@ export function LiveView({ data, onNavigate }: LiveViewProps) {
         </div>
 
         <div className="proportion-ruler" style={{ marginBottom: 0 }}>
-          {platFilter === "all"
-            ? ALL_PLATFORMS.filter((p) => live.today_tokens_by_platform[p] > 0).map((p) => {
-                const tok = live.today_tokens_by_platform[p];
-                const share = (tok / allTodayTokSum) * 100;
-                const dimmed = hoveredPlat !== null && hoveredPlat !== p;
-                return (
-                  <span
-                    key={p}
-                    className={`is-interactive ${dimmed ? "is-dimmed" : ""}`}
-                    style={{
-                      width: `${Math.max(0.5, share)}%`,
-                      background: PLATFORM_META[p].cssVar,
-                    }}
-                    title={`${PLATFORM_META[p].name} · ${fmtTok(tok)} (${fmtPct(share)})`}
-                    onMouseEnter={() => setHoveredPlat(p)}
-                    onMouseLeave={() => setHoveredPlat(null)}
-                    onClick={() => onNavigate(p)}
-                  />
-                );
-              })
+          {effectivePlatFilter === "all"
+            ? enabledPlatforms
+                .filter((p) => live.today_tokens_by_platform[p] > 0)
+                .map((p) => {
+                  const tok = live.today_tokens_by_platform[p];
+                  const share = (tok / allTodayTokSum) * 100;
+                  const dimmed = activeHoveredPlat !== null && activeHoveredPlat !== p;
+                  return (
+                    <span
+                      key={p}
+                      className={`is-interactive ${dimmed ? "is-dimmed" : ""}`}
+                      style={{
+                        width: `${Math.max(0.5, share)}%`,
+                        background: PLATFORM_META[p].cssVar,
+                      }}
+                      title={`${PLATFORM_META[p].name} · ${fmtTok(tok)} (${fmtPct(share)})`}
+                      onMouseEnter={() => setHoveredPlat(p)}
+                      onMouseLeave={() => setHoveredPlat(null)}
+                      onClick={() => onNavigate(p)}
+                    />
+                  );
+                })
             : heroTodayTokens > 0 && (
                 <span
                   style={{
                     width: `${Math.max(0.5, singlePlatShare)}%`,
-                    background: PLATFORM_META[platFilter].cssVar,
+                    background: PLATFORM_META[effectivePlatFilter].cssVar,
                   }}
-                  title={`${PLATFORM_META[platFilter].name} 占今日全平台 ${fmtPct(singlePlatShare)}`}
+                  title={`${PLATFORM_META[effectivePlatFilter].name} 占今日全平台 ${fmtPct(singlePlatShare)}`}
                 />
               )}
         </div>
 
-        {platFilter === "all" ? (
-          <div className="live-plat-strip">
-            {ALL_PLATFORMS.map((p) => {
+        {effectivePlatFilter === "all" ? (
+          <div
+            className="live-plat-strip"
+            data-cols={enabledPlatforms.length}
+            style={platColsStyle}
+          >
+            {enabledPlatforms.map((p) => {
               const pm = PLATFORM_META[p];
               const tok = live.today_tokens_by_platform[p];
               const cost = live.today_by_platform[p];
               const reqs = live.today_requests_by_platform[p];
-              const share = live.today_tokens > 0 ? (tok / live.today_tokens) * 100 : 0;
+              const share = enabledTodayTokens > 0 ? (tok / enabledTodayTokens) * 100 : 0;
               const isIdle = tok <= 0;
-              const isActive = hoveredPlat === p;
+              const isActive = activeHoveredPlat === p;
               return (
                 <div className="live-plat-cell" key={p}>
                   <button
@@ -260,19 +318,23 @@ export function LiveView({ data, onNavigate }: LiveViewProps) {
         ) : (
           <div className="live-plat-focus num">
             <span className="inline-row">
-              <PlatformLogo platform={platFilter} size={12} />
+              <PlatformLogo platform={effectivePlatFilter} size={12} />
               <span>
                 {heroTodayTokens > 0 ? (
                   <>
                     今日占全平台 <strong>{fmtPct(singlePlatShare)}</strong>
                   </>
                 ) : (
-                  `${PLATFORM_META[platFilter].navName} 今日暂无消耗`
+                  `${PLATFORM_META[effectivePlatFilter].navName} 今日暂无消耗`
                 )}
               </span>
             </span>
-            <button type="button" className="link-btn" onClick={() => onNavigate(platFilter)}>
-              查看 {PLATFORM_META[platFilter].navName} 详情 <ArrowRight size={12} />
+            <button
+              type="button"
+              className="link-btn"
+              onClick={() => onNavigate(effectivePlatFilter)}
+            >
+              查看 {PLATFORM_META[effectivePlatFilter].navName} 详情 <ArrowRight size={12} />
             </button>
           </div>
         )}
@@ -293,7 +355,7 @@ export function LiveView({ data, onNavigate }: LiveViewProps) {
         </div>
         <StackedBarChart
           bins={rollingBins}
-          series={CHART_SERIES}
+          series={chartSeries}
           formatAxis={(v) =>
             metric === "cost" ? fmtUSDAxis(v) : metric === "tok" ? fmtTokAxis(v) : fmtInt(v)
           }
@@ -302,7 +364,7 @@ export function LiveView({ data, onNavigate }: LiveViewProps) {
           }
           axisMode={metric === "n" ? "integer" : "number"}
           height={200}
-          maxLegendItems={ALL_PLATFORMS.length}
+          maxLegendItems={enabledPlatforms.length}
           trimEmptyEdges={false}
           seriesNoun="平台"
           showLegend

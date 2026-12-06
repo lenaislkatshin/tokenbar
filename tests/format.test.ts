@@ -16,6 +16,7 @@ import {
   fmtUSDCompact,
   PLATFORM_META,
   resolveActiveSeriesKeys,
+  resolveEnabledPlatforms,
   STACK_ORDER,
   toggleSeriesSelection,
 } from "../src/utils/format.ts";
@@ -115,6 +116,9 @@ describe("format 工具函数", () => {
     assert.equal(PLATFORM_META.minimax.short, "MiniMax");
     assert.equal(PLATFORM_META.zcode.short, "Zcode");
     assert.equal(detectModelFamily("MiniMax-M4", "zcode"), "minimax");
+    assert.deepEqual(resolveEnabledPlatforms(undefined), ALL_PLATFORMS);
+    assert.deepEqual(resolveEnabledPlatforms([]), ALL_PLATFORMS);
+    assert.deepEqual(resolveEnabledPlatforms(["zcode", "minimax", "zcode"]), ["minimax", "zcode"]);
   });
 
   it("buildNiceAxisTicks 生成等差整洁纵轴刻度", () => {

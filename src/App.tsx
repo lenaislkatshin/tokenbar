@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import {
@@ -15,7 +15,7 @@ import {
   PricingTable,
   RangeKey,
 } from "./types";
-import { ALL_PLATFORMS, fmtInt, fmtTok, fmtUSD, PLATFORM_META } from "./utils/format";
+import { fmtInt, fmtTok, fmtUSD, PLATFORM_META, resolveEnabledPlatforms } from "./utils/format";
 import { AnimatedNumber } from "./components/AnimatedNumber";
 import { PlatformLogo } from "./components/PlatformLogo";
 import { OverviewView } from "./views/OverviewView";
@@ -32,16 +32,10 @@ import { SettingsModal, ThemeChoice } from "./views/SettingsModal";
 type NavView =
   "overview" | "live" | "models" | "antigravity" | "claude" | "codex" | "dsh" | "minimax" | "zcode";
 
-const VIEW_SHORTCUTS: Record<string, NavView> = {
+const BASE_SHORTCUTS: Record<string, NavView> = {
   "1": "overview",
   "2": "live",
   "3": "models",
-  "4": "antigravity",
-  "5": "claude",
-  "6": "codex",
-  "7": "dsh",
-  "8": "minimax",
-  "9": "zcode",
 };
 
 const VIEW_TITLES: Record<NavView, string> = {
@@ -92,18 +86,27 @@ export function App() {
   });
 
   const isDark = theme === "dark" || (theme === "system" && systemDark);
+  const enabledPlatforms = useMemo(
+    () => resolveEnabledPlatforms(data?.preferences.enabled_platforms),
+    [data?.preferences.enabled_platforms]
+  );
+  const isPlatformView = view !== "overview" && view !== "live" && view !== "models";
+  const effectiveView: NavView =
+    isPlatformView && !enabledPlatforms.includes(view) ? "overview" : view;
+  const effectivePlatform: PlatformFilter =
+    platform !== "all" && !enabledPlatforms.includes(platform) ? "all" : platform;
 
   useEffect(() => {
     mainCanvasRef.current?.scrollTo({ top: 0 });
-  }, [view]);
+  }, [effectiveView]);
 
   useLayoutEffect(() => {
-    const btn = navBtnRefs.current[view];
+    const btn = navBtnRefs.current[effectiveView];
     if (!btn) return;
     const animate = navMeasuredRef.current;
     navMeasuredRef.current = true;
     setNavPill({ top: btn.offsetTop, height: btn.offsetHeight, ready: true, animate });
-  }, [view]);
+  }, [effectiveView, enabledPlatforms]);
 
   useEffect(() => {
     return () => {
@@ -176,9 +179,15 @@ export function App() {
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (!e.metaKey && !e.ctrlKey) return;
-      if (VIEW_SHORTCUTS[e.key]) {
+      if (BASE_SHORTCUTS[e.key]) {
         e.preventDefault();
-        setView(VIEW_SHORTCUTS[e.key]);
+        setView(BASE_SHORTCUTS[e.key]);
+      } else if (e.key >= "4" && e.key <= "9") {
+        const target = enabledPlatforms[Number(e.key) - 4];
+        if (target) {
+          e.preventDefault();
+          setView(target);
+        }
       } else if (e.key === "r" || e.key === "R") {
         e.preventDefault();
         handleManualRefresh();
@@ -192,7 +201,7 @@ export function App() {
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [handleManualRefresh, isDark]);
+  }, [handleManualRefresh, isDark, enabledPlatforms]);
 
   const openModelsFor = useCallback((pid: PlatformId, targetRange?: RangeKey) => {
     setPlatform(pid);
@@ -229,14 +238,23 @@ export function App() {
   };
 
   const unpricedCount = data
-    ? ALL_PLATFORMS.reduce(
+    ? enabledPlatforms.reduce(
         (sum, pid) => sum + Object.keys(data.summary.unpriced[pid] || {}).length,
         0
       )
     : 0;
 
   const live = data?.live;
-  const todayTokTot = Math.max(1, live?.today_tokens || 0);
+  const enabledTodayTokens = live
+    ? enabledPlatforms.reduce((sum, p) => sum + (live.today_tokens_by_platform[p] || 0), 0)
+    : 0;
+  const enabledTodayCost = live
+    ? enabledPlatforms.reduce((sum, p) => sum + (live.today_by_platform[p] || 0), 0)
+    : 0;
+  const enabledTodayReqs = live
+    ? enabledPlatforms.reduce((sum, p) => sum + (live.today_requests_by_platform[p] || 0), 0)
+    : 0;
+  const todayTokTot = Math.max(1, enabledTodayTokens);
 
   return (
     <div className="app-shell">
@@ -258,18 +276,18 @@ export function App() {
                 navBtnRefs.current[id] = el;
               }}
               type="button"
-              className={`nav-item ${view === id ? "active" : ""}`}
+              className={`nav-item ${effectiveView === id ? "active" : ""}`}
               onClick={() => setView(id)}
             >
               <span>{label}</span>
-              {id === "live" && live && live.today_requests > 0 && (
-                <span className="nav-item-val num">{fmtInt(live.today_requests)}</span>
+              {id === "live" && live && enabledTodayReqs > 0 && (
+                <span className="nav-item-val num">{fmtInt(enabledTodayReqs)}</span>
               )}
             </button>
           ))}
 
           <div className="nav-section">平台</div>
-          {ALL_PLATFORMS.map((pid) => {
+          {enabledPlatforms.map((pid) => {
             const pm = PLATFORM_META[pid];
             const todayTok = live?.today_tokens_by_platform[pid] || 0;
             return (
@@ -279,7 +297,7 @@ export function App() {
                   navBtnRefs.current[pid] = el;
                 }}
                 type="button"
-                className={`nav-item ${view === pid ? "active" : ""}`}
+                className={`nav-item ${effectiveView === pid ? "active" : ""}`}
                 onClick={() => setView(pid)}
               >
                 <span className="nav-item-left">
@@ -308,24 +326,26 @@ export function App() {
             type="button"
             className="sidebar-foot"
             onClick={() => setView("live")}
-            title={`今日 ${fmtUSD(live.today_cost)} · ${fmtInt(live.today_requests)} 次请求`}
+            title={`今日 ${fmtUSD(enabledTodayCost)} · ${fmtInt(enabledTodayReqs)} 次请求`}
           >
             <div className="sf-label">
               <span>今日 Token</span>
             </div>
             <div className="sf-amount">
-              <AnimatedNumber value={live.today_tokens} formatter={(v) => fmtTok(v)} />
+              <AnimatedNumber value={enabledTodayTokens} formatter={(v) => fmtTok(v)} />
             </div>
             <div className="sf-meter">
-              {ALL_PLATFORMS.filter((p) => live.today_tokens_by_platform[p] > 0).map((p) => (
-                <span
-                  key={p}
-                  style={{
-                    width: `${(live.today_tokens_by_platform[p] / todayTokTot) * 100}%`,
-                    background: PLATFORM_META[p].cssVar,
-                  }}
-                />
-              ))}
+              {enabledPlatforms
+                .filter((p) => live.today_tokens_by_platform[p] > 0)
+                .map((p) => (
+                  <span
+                    key={p}
+                    style={{
+                      width: `${(live.today_tokens_by_platform[p] / todayTokTot) * 100}%`,
+                      background: PLATFORM_META[p].cssVar,
+                    }}
+                  />
+                ))}
             </div>
           </button>
         )}
@@ -335,7 +355,7 @@ export function App() {
         <header className="topbar" data-tauri-drag-region>
           <div className="topbar-inner" data-tauri-drag-region>
             <div className="topbar-title" data-tauri-drag-region>
-              <span>{VIEW_TITLES[view]}</span>
+              <span>{VIEW_TITLES[effectiveView]}</span>
             </div>
 
             <div className="topbar-actions">
@@ -410,50 +430,50 @@ export function App() {
               </div>
             </div>
           ) : (
-            <div key={view} className="view-enter">
-              {view === "overview" && (
+            <div key={effectiveView} className="view-enter">
+              {effectiveView === "overview" && (
                 <OverviewView
                   data={data}
                   range={range}
                   onRangeChange={setRange}
-                  platform={platform}
+                  platform={effectivePlatform}
                   onPlatformChange={setPlatform}
                   onNavigate={(v) => setView(v as NavView)}
                 />
               )}
-              {view === "live" && (
+              {effectiveView === "live" && (
                 <LiveView data={data} onNavigate={(v) => setView(v as NavView)} />
               )}
-              {view === "models" && (
+              {effectiveView === "models" && (
                 <ModelsView
                   data={data}
                   range={range}
                   onRangeChange={setRange}
-                  platform={platform}
+                  platform={effectivePlatform}
                   onPlatformChange={setPlatform}
                   viewMode={modelsViewMode}
                   onViewModeChange={setModelsViewMode}
                 />
               )}
-              {view === "antigravity" && (
+              {effectiveView === "antigravity" && (
                 <AntigravityView
                   data={data}
                   onOpenModels={(r) => openModelsFor("antigravity", r)}
                 />
               )}
-              {view === "claude" && (
+              {effectiveView === "claude" && (
                 <ClaudeView data={data} onOpenModels={(r) => openModelsFor("claude", r)} />
               )}
-              {view === "codex" && (
+              {effectiveView === "codex" && (
                 <CodexView data={data} onOpenModels={(r) => openModelsFor("codex", r)} />
               )}
-              {view === "dsh" && (
+              {effectiveView === "dsh" && (
                 <DshView data={data} onOpenModels={(r) => openModelsFor("dsh", r)} />
               )}
-              {view === "minimax" && (
+              {effectiveView === "minimax" && (
                 <MinimaxView data={data} onOpenModels={(r) => openModelsFor("minimax", r)} />
               )}
-              {view === "zcode" && (
+              {effectiveView === "zcode" && (
                 <ZcodeView data={data} onOpenModels={(r) => openModelsFor("zcode", r)} />
               )}
             </div>

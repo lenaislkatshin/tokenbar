@@ -107,7 +107,6 @@ pub struct PricingTable {
 pub enum TrayMode {
     #[default]
     Today,
-    TodayCost,
     IconOnly,
 }
 
@@ -119,16 +118,33 @@ impl<'de> Deserialize<'de> for TrayMode {
         let raw = String::deserialize(deserializer)?;
         Ok(match raw.as_str() {
             "icon_only" => Self::IconOnly,
-            "today_cost" => Self::TodayCost,
             _ => Self::Today,
         })
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub fn default_enabled_platforms() -> Vec<String> {
+    crate::collectors::ALL_PLATFORMS
+        .iter()
+        .map(|s| (*s).to_string())
+        .collect()
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AppPreferences {
     #[serde(default)]
     pub tray_mode: TrayMode,
+    #[serde(default = "default_enabled_platforms")]
+    pub enabled_platforms: Vec<String>,
+}
+
+impl Default for AppPreferences {
+    fn default() -> Self {
+        Self {
+            tray_mode: TrayMode::default(),
+            enabled_platforms: default_enabled_platforms(),
+        }
+    }
 }
 
 impl AppPreferences {
@@ -136,11 +152,28 @@ impl AppPreferences {
         Some(config_dir()?.join("preferences.json"))
     }
 
+    pub fn sanitized(mut self) -> Self {
+        let mut cleaned: Vec<String> = crate::collectors::ALL_PLATFORMS
+            .iter()
+            .filter(|pid| self.enabled_platforms.iter().any(|p| p == **pid))
+            .map(|pid| (*pid).to_string())
+            .collect();
+        if cleaned.is_empty() {
+            cleaned = default_enabled_platforms();
+        }
+        self.enabled_platforms = cleaned;
+        self
+    }
+
+    pub fn is_platform_enabled(&self, platform: &str) -> bool {
+        self.enabled_platforms.iter().any(|p| p == platform)
+    }
+
     pub fn load() -> Self {
         if let Some(path) = Self::path() {
             if let Ok(content) = fs::read_to_string(path) {
                 if let Ok(p) = serde_json::from_str::<Self>(&content) {
-                    return p;
+                    return p.sanitized();
                 }
             }
         }

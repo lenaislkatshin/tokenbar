@@ -111,10 +111,12 @@ export function ModelLogo({
 }
 
 /** 跨总览、实时动态与模型账单复用的平台筛选 Tab 选项 */
-export function buildPlatformFilterOptions(): SegOption<PlatformFilter>[] {
+export function buildPlatformFilterOptions(
+  platforms: PlatformId[] = ALL_PLATFORMS
+): SegOption<PlatformFilter>[] {
   return [
     { value: "all", label: "全部" },
-    ...ALL_PLATFORMS.map((pid) => ({
+    ...platforms.map((pid) => ({
       value: pid as PlatformFilter,
       label: PLATFORM_META[pid].short,
       accentColor: PLATFORM_META[pid].cssVar,
