@@ -7,6 +7,7 @@ import {
   fmtSessionTime,
   fmtTok,
   fmtUSD,
+  PLATFORM_META,
   shortProject,
   weekdayFromIso,
 } from "../utils/format";
@@ -215,7 +216,12 @@ export function AntigravityView({
       dailyTotal: dailyAll,
       dailyByModel,
       modelSeries,
-      fallbackSeries: { key: "ag", label: "Antigravity", color: "var(--ag)", glyph: "antigravity" },
+      fallbackSeries: {
+        key: "ag",
+        label: PLATFORM_META.antigravity.name,
+        color: PLATFORM_META.antigravity.cssVar,
+        glyph: "antigravity",
+      },
     });
 
     const histo = buildSessionHisto(D.sessions, st.range === "all" ? null : activeSessSet);
@@ -296,7 +302,7 @@ export function AntigravityView({
       agg.modelRows.map((r) => ({
         key: r.key,
         label: r.label,
-        color: agg.colorMap.get(r.key) || "var(--ag)",
+        color: agg.colorMap.get(r.key) || PLATFORM_META.antigravity.cssVar,
         tok: r.tok,
         cost: r.cost,
         reqs: r.n,
@@ -307,7 +313,7 @@ export function AntigravityView({
   return (
     <div className="sheet">
       <AgentFilterBar<TokMode>
-        accentVar="var(--ag)"
+        accentVar={PLATFORM_META.antigravity.cssVar}
         range={st.range}
         onRangeChange={st.setRange}
         metric={st.metric}
@@ -324,7 +330,7 @@ export function AntigravityView({
 
       <AgentCoreSections
         platform="antigravity"
-        accentVar="var(--ag)"
+        accentVar={PLATFORM_META.antigravity.cssVar}
         firstDay={D.first_day}
         dayCount={D.day_count}
         range={st.range}
@@ -393,7 +399,7 @@ export function AntigravityView({
         <div className="split-2">
           <RankBarList
             title="思考强度"
-            accentVar="var(--ag)"
+            accentVar={PLATFORM_META.antigravity.cssVar}
             items={agg.thinkRows.map((r) => ({
               key: r.name,
               label: r.name,

@@ -1,14 +1,21 @@
 use super::common::{
-    build_ranked_index, compute_active_minutes, day_offset, fallback_session_title, file_meta_sig,
-    find_first_day, home_dir, open_sqlite_readonly, resolve_project_root, round1, round2, round4,
-    top_key_stable, valid_agg_duration_ms, valid_ttft_ms, ReadonlyDb,
+    file_meta_sig, home_dir, open_sqlite_readonly, resolve_project_root, ReadonlyDb,
 };
-use super::UnifiedEvent;
-use crate::models::{MinimaxDetail, MinimaxSessionRow, MinimaxUsageRow};
-use crate::pricing::{CostBreakdown, PricingTable};
-use chrono::{Local, NaiveDate, TimeZone, Timelike};
-use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use super::thinking_agent::{
+    self, AgentEvent, AgentEventKind, AgentPrompt, AgentRecords, AgentRequest, AgentSession,
+    AgentToolCall, ThinkingAgentAggregate, ThinkingAgentSpec,
+};
+use crate::pricing::PricingTable;
+use chrono::NaiveDate;
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
+
+const SPEC: ThinkingAgentSpec = ThinkingAgentSpec {
+    platform: "minimax",
+    orphan_project: "独立对话",
+    cost: PricingTable::minimax_cost,
+    tool_category,
+};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MinimaxDbSig {
@@ -18,57 +25,14 @@ pub struct MinimaxDbSig {
     pub wal_size: u64,
 }
 
-#[derive(Debug, Clone)]
-pub struct RawMinimaxSession {
-    pub id: String,
-    pub project: String,
-    pub title: String,
-    pub start_ts_ms: i64,
-    pub effective_model: String,
-    pub thinking: String,
-}
-
-#[derive(Debug, Clone)]
-pub struct RawMinimaxAsst {
-    pub session_id: String,
-    pub ts_ms: i64,
-    pub project: String,
-    pub model: String,
-    pub thinking: String,
-    pub inp: u64,
-    pub cache_read: u64,
-    pub cache_write: u64,
-    pub output: u64,
-    pub e2e_ms: Option<u64>,
-    pub decode_ms: Option<u64>,
-    pub ttft_ms: Option<u64>,
-}
-
-#[derive(Debug, Clone)]
-pub struct RawMinimaxPrompt {
-    pub session_id: String,
-    pub ts_ms: i64,
-    pub project: String,
-}
-
-#[derive(Debug, Clone)]
-pub struct RawMinimaxTool {
-    pub session_id: String,
-    pub ts_ms: i64,
-    pub name: String,
-}
-
-#[derive(Debug, Clone, Copy)]
-pub enum MinimaxEventKind {
-    Compaction,
-    Abort,
-    Error,
-}
-
-#[derive(Debug, Clone)]
-pub struct RawMinimaxEvent {
-    pub ts_ms: i64,
-    pub kind: MinimaxEventKind,
+/// 会话元数据，解析阶段用于补齐消息缺失的模型与思考强度
+struct RawMinimaxSession {
+    id: String,
+    project: String,
+    title: String,
+    start_ts_ms: i64,
+    effective_model: String,
+    thinking: String,
 }
 
 #[derive(Debug, Clone)]
@@ -76,18 +40,7 @@ pub struct ParsedMinimaxDb {
     pub sig: MinimaxDbSig,
     /// 降级读取的结果，即使文件签名未变也需要重读
     pub stale: bool,
-    pub sessions: HashMap<String, RawMinimaxSession>,
-    pub assistants: Vec<RawMinimaxAsst>,
-    pub prompts: Vec<RawMinimaxPrompt>,
-    pub tools: Vec<RawMinimaxTool>,
-    pub events: Vec<RawMinimaxEvent>,
-    pub activities: Vec<(i64, String, String)>,
-}
-
-pub struct MinimaxAggregateResult {
-    pub events: Vec<UnifiedEvent>,
-    pub detail: MinimaxDetail,
-    pub unpriced: BTreeMap<String, u64>,
+    pub records: AgentRecords,
 }
 
 struct TokenUsageLedgerRow {
@@ -271,7 +224,7 @@ pub fn parse_db(db_path: &Path, sig: MinimaxDbSig, home: &Path) -> Option<Parsed
         }
     }
 
-    let mut assistants = Vec::new();
+    let mut requests = Vec::new();
     let mut prompts = Vec::new();
     let mut tools = Vec::new();
     let mut events = Vec::new();
@@ -316,7 +269,7 @@ pub fn parse_db(db_path: &Path, sig: MinimaxDbSig, home: &Path) -> Option<Parsed
                     .unwrap_or_else(|| ("独立对话".into(), "未知模型".into(), "未记录".into()));
 
                 if role == "user" {
-                    prompts.push(RawMinimaxPrompt {
+                    prompts.push(AgentPrompt {
                         session_id: sid.clone(),
                         ts_ms,
                         project: project.clone(),
@@ -330,9 +283,9 @@ pub fn parse_db(db_path: &Path, sig: MinimaxDbSig, home: &Path) -> Option<Parsed
 
                 // 上下文压缩检查点本身也会触发独立 LLM 摘要调用，未写入 local_runtime_token_usage
                 if d.get("kind").and_then(|v| v.as_str()) == Some("compaction") {
-                    events.push(RawMinimaxEvent {
+                    events.push(AgentEvent {
                         ts_ms,
-                        kind: MinimaxEventKind::Compaction,
+                        kind: AgentEventKind::Compaction,
                     });
                     if let Some(tu) = d
                         .get("metadata")
@@ -357,7 +310,7 @@ pub fn parse_db(db_path: &Path, sig: MinimaxDbSig, home: &Path) -> Option<Parsed
                                 .map(normalize_minimax_model)
                                 .unwrap_or(default_model);
                             activities.push((ts_ms.div_euclid(1000), project.clone(), sid.clone()));
-                            assistants.push(RawMinimaxAsst {
+                            requests.push(AgentRequest {
                                 session_id: sid,
                                 ts_ms,
                                 project,
@@ -381,18 +334,18 @@ pub fn parse_db(db_path: &Path, sig: MinimaxDbSig, home: &Path) -> Option<Parsed
                 if let Some(finish) = d.get("finish_reason").and_then(|v| v.as_str()) {
                     match finish {
                         "aborted" | "cancelled" => {
-                            events.push(RawMinimaxEvent {
+                            events.push(AgentEvent {
                                 ts_ms,
-                                kind: MinimaxEventKind::Abort,
+                                kind: AgentEventKind::Abort,
                             });
                             if let Some(ref tid) = turn_id {
                                 seen_turn_outcomes.insert(tid.clone());
                             }
                         }
                         "error" => {
-                            events.push(RawMinimaxEvent {
+                            events.push(AgentEvent {
                                 ts_ms,
-                                kind: MinimaxEventKind::Error,
+                                kind: AgentEventKind::Error,
                             });
                             if let Some(ref tid) = turn_id {
                                 seen_turn_outcomes.insert(tid.clone());
@@ -410,7 +363,7 @@ pub fn parse_db(db_path: &Path, sig: MinimaxDbSig, home: &Path) -> Option<Parsed
                             .filter(|s| !s.is_empty())
                             .unwrap_or("unknown")
                             .to_string();
-                        tools.push(RawMinimaxTool {
+                        tools.push(AgentToolCall {
                             session_id: sid.clone(),
                             ts_ms,
                             name,
@@ -460,7 +413,7 @@ pub fn parse_db(db_path: &Path, sig: MinimaxDbSig, home: &Path) -> Option<Parsed
                     _ => None,
                 };
 
-                assistants.push(RawMinimaxAsst {
+                requests.push(AgentRequest {
                     session_id: sid,
                     ts_ms,
                     project,
@@ -486,7 +439,7 @@ pub fn parse_db(db_path: &Path, sig: MinimaxDbSig, home: &Path) -> Option<Parsed
             .unwrap_or_else(|| ("独立对话".into(), "未记录".into()));
         for row in queue {
             activities.push((row.ts_ms.div_euclid(1000), project.clone(), sid.clone()));
-            assistants.push(RawMinimaxAsst {
+            requests.push(AgentRequest {
                 session_id: sid.clone(),
                 ts_ms: row.ts_ms,
                 project: project.clone(),
@@ -519,12 +472,12 @@ pub fn parse_db(db_path: &Path, sig: MinimaxDbSig, home: &Path) -> Option<Parsed
                 if seen_turn_outcomes.contains(&tid) {
                     continue;
                 }
-                events.push(RawMinimaxEvent {
+                events.push(AgentEvent {
                     ts_ms,
                     kind: if status == "aborted" {
-                        MinimaxEventKind::Abort
+                        AgentEventKind::Abort
                     } else {
-                        MinimaxEventKind::Error
+                        AgentEventKind::Error
                     },
                 });
             }
@@ -534,12 +487,22 @@ pub fn parse_db(db_path: &Path, sig: MinimaxDbSig, home: &Path) -> Option<Parsed
     Some(ParsedMinimaxDb {
         sig,
         stale,
-        sessions,
-        assistants,
-        prompts,
-        tools,
-        events,
-        activities,
+        records: AgentRecords {
+            sessions: sessions
+                .into_values()
+                .map(|s| AgentSession {
+                    id: s.id,
+                    project: s.project,
+                    title: s.title,
+                    start_ts_ms: s.start_ts_ms,
+                })
+                .collect(),
+            requests,
+            prompts,
+            tools,
+            events,
+            activities,
+        },
     })
 }
 
@@ -548,7 +511,7 @@ pub fn sync_and_aggregate(
     pricing: &PricingTable,
     today: NaiveDate,
     force_reaggregate: bool,
-) -> Option<MinimaxAggregateResult> {
+) -> Option<ThinkingAgentAggregate> {
     let home = home_dir().unwrap_or_default();
     let db_path = home.join(".minimax/v2/sqlite/runtime-state.sqlite");
 
@@ -558,7 +521,7 @@ pub fn sync_and_aggregate(
         if !force_reaggregate && !was_some {
             return None;
         }
-        return Some(empty_result(today));
+        return Some(aggregate(None, pricing, today));
     }
 
     let wal_path = PathBuf::from(format!("{}-wal", db_path.display()));
@@ -583,487 +546,15 @@ pub fn sync_and_aggregate(
         }
     }
 
-    let Some(db) = cache.as_ref() else {
-        return Some(empty_result(today));
-    };
-
-    Some(aggregate(db, pricing, today))
+    Some(aggregate(cache.as_ref(), pricing, today))
 }
 
-pub fn aggregate(
-    db: &ParsedMinimaxDb,
+fn aggregate(
+    db: Option<&ParsedMinimaxDb>,
     pricing: &PricingTable,
     today: NaiveDate,
-) -> MinimaxAggregateResult {
-    let mut unpriced: BTreeMap<String, u64> = BTreeMap::new();
-    let mut unified_events: Vec<UnifiedEvent> = Vec::new();
-
-    #[derive(Default)]
-    struct MinimaxUsageBucket {
-        n: u64,
-        inp: u64,
-        cr: u64,
-        cw: u64,
-        out: u64,
-        cost: f64,
-        ci: f64,
-        ccr: f64,
-        ccw: f64,
-        co: f64,
-        cache_saved: f64,
-        tps_out: u64,
-        tps_ms: u64,
-        dec_out: u64,
-        dec_ms: u64,
-        ttft_ms: u64,
-        ttft_n: u64,
-    }
-
-    let mut usage_map: HashMap<(String, u32, String, String, String), MinimaxUsageBucket> =
-        HashMap::new();
-    let mut prompts_map: HashMap<(String, u32, String), u64> = HashMap::new();
-    let mut tools_map: HashMap<(String, String, String), u64> = HashMap::new();
-    let mut events_map: HashMap<String, (u64, u64, u64)> = HashMap::new();
-    let mut session_days: HashSet<(String, String)> = HashSet::new();
-
-    struct SessAcc {
-        id: String,
-        project: String,
-        title: String,
-        start_ts: i64,
-        prompts: u64,
-        reqs: u64,
-        tools: u64,
-        inp: u64,
-        cr: u64,
-        cw: u64,
-        out: u64,
-        cost: f64,
-        models: HashMap<String, u64>,
-        thinkings: HashMap<String, u64>,
-    }
-
-    let mut sessions: HashMap<String, SessAcc> = db
-        .sessions
-        .iter()
-        .map(|(id, s)| {
-            (
-                id.clone(),
-                SessAcc {
-                    id: id.clone(),
-                    project: s.project.clone(),
-                    title: s.title.clone(),
-                    start_ts: s.start_ts_ms.div_euclid(1000),
-                    prompts: 0,
-                    reqs: 0,
-                    tools: 0,
-                    inp: 0,
-                    cr: 0,
-                    cw: 0,
-                    out: 0,
-                    cost: 0.0,
-                    models: HashMap::new(),
-                    thinkings: HashMap::new(),
-                },
-            )
-        })
-        .collect();
-
-    for p in &db.prompts {
-        let Some(dt) = Local.timestamp_millis_opt(p.ts_ms).single() else {
-            continue;
-        };
-        let day_str = dt.format("%Y-%m-%d").to_string();
-        *prompts_map
-            .entry((day_str.clone(), dt.hour(), p.project.clone()))
-            .or_insert(0) += 1;
-        session_days.insert((day_str, p.session_id.clone()));
-        let s = sessions
-            .entry(p.session_id.clone())
-            .or_insert_with(|| SessAcc {
-                id: p.session_id.clone(),
-                project: p.project.clone(),
-                title: String::new(),
-                start_ts: p.ts_ms.div_euclid(1000),
-                prompts: 0,
-                reqs: 0,
-                tools: 0,
-                inp: 0,
-                cr: 0,
-                cw: 0,
-                out: 0,
-                cost: 0.0,
-                models: HashMap::new(),
-                thinkings: HashMap::new(),
-            });
-        s.prompts += 1;
-    }
-
-    for t in &db.tools {
-        let Some(dt) = Local.timestamp_millis_opt(t.ts_ms).single() else {
-            continue;
-        };
-        let day_str = dt.format("%Y-%m-%d").to_string();
-        let proj = sessions
-            .get(&t.session_id)
-            .map(|s| s.project.clone())
-            .unwrap_or_else(|| "独立对话".into());
-        *tools_map
-            .entry((day_str, proj, t.name.clone()))
-            .or_insert(0) += 1;
-        if let Some(s) = sessions.get_mut(&t.session_id) {
-            s.tools += 1;
-        }
-    }
-
-    for ev in &db.events {
-        let Some(dt) = Local.timestamp_millis_opt(ev.ts_ms).single() else {
-            continue;
-        };
-        let day_str = dt.format("%Y-%m-%d").to_string();
-        let entry = events_map.entry(day_str).or_insert((0, 0, 0));
-        match ev.kind {
-            MinimaxEventKind::Compaction => entry.0 += 1,
-            MinimaxEventKind::Abort => entry.1 += 1,
-            MinimaxEventKind::Error => entry.2 += 1,
-        }
-    }
-
-    for a in &db.assistants {
-        let Some(dt) = Local.timestamp_millis_opt(a.ts_ms).single() else {
-            continue;
-        };
-        let day_str = dt.format("%Y-%m-%d").to_string();
-        session_days.insert((day_str.clone(), a.session_id.clone()));
-
-        let cb = match pricing.minimax_cost(
-            &a.model,
-            a.ts_ms,
-            a.inp,
-            a.cache_read,
-            a.cache_write,
-            a.output,
-        ) {
-            Some(b) => b,
-            None => {
-                *unpriced.entry(a.model.clone()).or_insert(0) += 1;
-                CostBreakdown::default()
-            }
-        };
-        let cost = cb.total();
-
-        let b = usage_map
-            .entry((
-                day_str.clone(),
-                dt.hour(),
-                a.project.clone(),
-                a.model.clone(),
-                a.thinking.clone(),
-            ))
-            .or_default();
-        b.n += 1;
-        b.inp += a.inp;
-        b.cr += a.cache_read;
-        b.cw += a.cache_write;
-        b.out += a.output;
-        b.cost += cost;
-        b.ci += cb.c_in;
-        b.ccr += cb.c_cr;
-        b.ccw += cb.c_cw;
-        b.co += cb.c_out;
-        b.cache_saved += cb.cache_saved;
-        if let Some(ms) = valid_agg_duration_ms(a.output, a.e2e_ms) {
-            b.tps_out += a.output;
-            b.tps_ms += ms;
-        }
-        if let Some(ms) = valid_agg_duration_ms(a.output, a.decode_ms) {
-            b.dec_out += a.output;
-            b.dec_ms += ms;
-        }
-        if let Some(ms) = valid_ttft_ms(a.ttft_ms) {
-            b.ttft_ms += ms;
-            b.ttft_n += 1;
-        }
-
-        let s = sessions
-            .entry(a.session_id.clone())
-            .or_insert_with(|| SessAcc {
-                id: a.session_id.clone(),
-                project: a.project.clone(),
-                title: String::new(),
-                start_ts: a.ts_ms.div_euclid(1000),
-                prompts: 0,
-                reqs: 0,
-                tools: 0,
-                inp: 0,
-                cr: 0,
-                cw: 0,
-                out: 0,
-                cost: 0.0,
-                models: HashMap::new(),
-                thinkings: HashMap::new(),
-            });
-        s.reqs += 1;
-        s.inp += a.inp;
-        s.cr += a.cache_read;
-        s.cw += a.cache_write;
-        s.out += a.output;
-        s.cost += cost;
-        *s.models.entry(a.model.clone()).or_insert(0) += 1;
-        *s.thinkings.entry(a.thinking.clone()).or_insert(0) += 1;
-        let title = fallback_session_title(&s.title, &s.id);
-
-        unified_events.push(UnifiedEvent {
-            platform: "minimax",
-            session: a.session_id.clone(),
-            project: a.project.clone(),
-            session_title: title,
-            ts_ms: a.ts_ms,
-            date: day_str,
-            model: a.model.clone(),
-            effort: a.thinking.clone(),
-            input: a.inp,
-            cache_read: a.cache_read,
-            cache_write: a.cache_write,
-            output: a.output,
-            cost,
-            ci: cb.c_in,
-            ccr: cb.c_cr,
-            ccw: cb.c_cw,
-            co: cb.c_out,
-            e2e_ms: a.e2e_ms,
-            decode_ms: a.decode_ms,
-            ttft_ms: a.ttft_ms,
-        });
-    }
-
-    let mut activity = db.activities.clone();
-    let active_stats = compute_active_minutes(&mut activity);
-
-    let mut valid_sessions: Vec<SessAcc> = sessions
-        .into_values()
-        .filter(|s| s.reqs > 0 || s.prompts > 0)
-        .collect();
-    valid_sessions.sort_by_key(|s| s.start_ts);
-
-    let first_day = find_first_day(
-        today,
-        usage_map
-            .keys()
-            .map(|k| k.0.as_str())
-            .chain(prompts_map.keys().map(|k| k.0.as_str()))
-            .chain(tools_map.keys().map(|k| k.0.as_str()))
-            .chain(events_map.keys().map(String::as_str)),
-    );
-
-    let mut proj_score: HashMap<String, u64> = HashMap::new();
-    for ((_, _, proj, _, _), b) in &usage_map {
-        *proj_score.entry(proj.clone()).or_insert(0) += b.inp + b.cr + b.cw + b.out;
-    }
-    for s in &valid_sessions {
-        proj_score.entry(s.project.clone()).or_insert(0);
-    }
-    for (_, _, proj) in prompts_map.keys().chain(active_stats.by_slot.keys()) {
-        proj_score.entry(proj.clone()).or_insert(0);
-    }
-    for (_, proj, _) in tools_map.keys() {
-        proj_score.entry(proj.clone()).or_insert(0);
-    }
-    let (projects, proj_i) = build_ranked_index(proj_score);
-
-    let mut model_score: HashMap<String, u64> = HashMap::new();
-    for ((_, _, _, m, _), b) in &usage_map {
-        *model_score.entry(m.clone()).or_insert(0) += b.inp + b.cr + b.cw + b.out;
-    }
-    let (models, model_i) = build_ranked_index(model_score);
-
-    let mut think_score: HashMap<String, u64> = HashMap::new();
-    for ((_, _, _, _, th), b) in &usage_map {
-        *think_score.entry(th.clone()).or_insert(0) += b.inp + b.cr + b.cw + b.out;
-    }
-    for s in &valid_sessions {
-        for th in s.thinkings.keys() {
-            think_score.entry(th.clone()).or_insert(0);
-        }
-    }
-    if think_score.is_empty() {
-        think_score.insert("未记录".into(), 0);
-    }
-    let (thinkings, think_i) = build_ranked_index(think_score);
-
-    let mut tool_score: HashMap<String, u64> = HashMap::new();
-    for ((_, _, t), cnt) in &tools_map {
-        *tool_score.entry(t.clone()).or_insert(0) += *cnt;
-    }
-    let (tools, tool_i) = build_ranked_index(tool_score);
-
-    let sess_i: HashMap<String, usize> = valid_sessions
-        .iter()
-        .enumerate()
-        .map(|(i, s)| (s.id.clone(), i))
-        .collect();
-
-    let usage_rows = usage_map
-        .into_iter()
-        .map(|((d, hr, proj, m, th), b)| {
-            MinimaxUsageRow(
-                day_offset(first_day, &d),
-                hr,
-                proj_i[&proj],
-                model_i[&m],
-                think_i[&th],
-                b.n,
-                b.inp,
-                b.cr,
-                b.cw,
-                b.out,
-                round4(b.cost),
-                round4(b.ci),
-                round4(b.ccr),
-                round4(b.ccw),
-                round4(b.co),
-                round4(b.cache_saved),
-                b.tps_out,
-                b.tps_ms,
-                b.dec_out,
-                b.dec_ms,
-                b.ttft_ms,
-                b.ttft_n,
-            )
-        })
-        .collect();
-
-    let prompt_rows = prompts_map
-        .into_iter()
-        .filter_map(|((d, hr, proj), cnt)| {
-            Some((day_offset(first_day, &d), hr, *proj_i.get(&proj)?, cnt))
-        })
-        .collect();
-
-    let active_rows = active_stats
-        .by_slot
-        .into_iter()
-        .filter_map(|((d, hr, proj), mins)| {
-            Some((
-                day_offset(first_day, &d),
-                hr,
-                *proj_i.get(&proj)?,
-                round2(mins),
-            ))
-        })
-        .collect();
-
-    let tool_rows = tools_map
-        .into_iter()
-        .filter_map(|((d, proj, t), cnt)| {
-            Some((
-                day_offset(first_day, &d),
-                *proj_i.get(&proj)?,
-                *tool_i.get(&t)?,
-                cnt,
-            ))
-        })
-        .collect();
-
-    let event_rows = events_map
-        .into_iter()
-        .map(|(d, (compactions, aborts, errors))| {
-            (day_offset(first_day, &d), compactions, aborts, errors)
-        })
-        .collect();
-
-    let session_day_rows = session_days
-        .into_iter()
-        .filter_map(|(d, sid)| Some((day_offset(first_day, &d), *sess_i.get(&sid)?)))
-        .collect();
-
-    let session_rows = valid_sessions
-        .into_iter()
-        .map(|s| {
-            let dt = Local
-                .timestamp_opt(s.start_ts, 0)
-                .single()
-                .unwrap_or_else(Local::now);
-            let top_model = top_key_stable(&s.models)
-                .and_then(|m| model_i.get(m).copied())
-                .map(|i| i as i64)
-                .unwrap_or(-1);
-            let top_think = top_key_stable(&s.thinkings)
-                .and_then(|t| think_i.get(t).copied())
-                .unwrap_or(0);
-            let title = fallback_session_title(&s.title, &s.id);
-            MinimaxSessionRow {
-                proj_idx: proj_i[&s.project],
-                day_idx: day_offset(first_day, &dt.format("%Y-%m-%d").to_string()),
-                hour: dt.hour(),
-                minute: dt.minute(),
-                prompts: s.prompts,
-                active_min: round1(*active_stats.by_session.get(&s.id).unwrap_or(&0.0)),
-                reqs: s.reqs,
-                tools: s.tools,
-                r#in: s.inp,
-                cr: s.cr,
-                cw: s.cw,
-                out: s.out,
-                cost: round4(s.cost),
-                top_model_idx: top_model,
-                top_think_idx: top_think,
-                id: s.id,
-                title,
-            }
-        })
-        .collect();
-
-    MinimaxAggregateResult {
-        events: unified_events,
-        detail: MinimaxDetail {
-            first_day: first_day.format("%Y-%m-%d").to_string(),
-            today: today.format("%Y-%m-%d").to_string(),
-            day_count: (today - first_day).num_days() + 1,
-            projects,
-            models,
-            thinkings,
-            tools: tools
-                .into_iter()
-                .map(|t| {
-                    let cat = tool_category(&t).to_string();
-                    (t, cat)
-                })
-                .collect(),
-            usage: usage_rows,
-            prompts: prompt_rows,
-            active: active_rows,
-            tool_calls: tool_rows,
-            events: event_rows,
-            session_days: session_day_rows,
-            sessions: session_rows,
-        },
-        unpriced,
-    }
-}
-
-fn empty_result(today: NaiveDate) -> MinimaxAggregateResult {
-    let ts = today.format("%Y-%m-%d").to_string();
-    MinimaxAggregateResult {
-        events: Vec::new(),
-        detail: MinimaxDetail {
-            first_day: ts.clone(),
-            today: ts,
-            day_count: 1,
-            projects: Vec::new(),
-            models: Vec::new(),
-            thinkings: Vec::new(),
-            tools: Vec::new(),
-            usage: Vec::new(),
-            prompts: Vec::new(),
-            active: Vec::new(),
-            tool_calls: Vec::new(),
-            events: Vec::new(),
-            session_days: Vec::new(),
-            sessions: Vec::new(),
-        },
-        unpriced: BTreeMap::new(),
-    }
+) -> ThinkingAgentAggregate {
+    thinking_agent::aggregate(&SPEC, db.map(|d| &d.records), pricing, today)
 }
 
 #[cfg(test)]
@@ -1200,19 +691,20 @@ mod tests {
             wal_size: 0,
         };
         let parsed = parse_db(&db_path, sig, Path::new("/Users/alice")).unwrap();
-        assert_eq!(parsed.prompts.len(), 1);
-        assert_eq!(parsed.tools.len(), 1);
-        assert_eq!(parsed.events.len(), 1);
+        let rec = &parsed.records;
+        assert_eq!(rec.prompts.len(), 1);
+        assert_eq!(rec.tools.len(), 1);
+        assert_eq!(rec.events.len(), 1);
         // 1 normal + 1 compaction + 1 unmatched ledger = 3
-        assert_eq!(parsed.assistants.len(), 3);
-        assert_eq!(parsed.assistants[0].model, "MiniMax-M4");
-        assert_eq!(parsed.assistants[0].e2e_ms, Some(6000));
-        assert_eq!(parsed.assistants[0].decode_ms, Some(4800));
-        assert_eq!(parsed.assistants[0].ttft_ms, Some(1200));
-        assert_eq!(parsed.assistants[0].project, "独立对话");
+        assert_eq!(rec.requests.len(), 3);
+        assert_eq!(rec.requests[0].model, "MiniMax-M4");
+        assert_eq!(rec.requests[0].e2e_ms, Some(6000));
+        assert_eq!(rec.requests[0].decode_ms, Some(4800));
+        assert_eq!(rec.requests[0].ttft_ms, Some(1200));
+        assert_eq!(rec.requests[0].project, "独立对话");
 
         let agg = aggregate(
-            &parsed,
+            Some(&parsed),
             &PricingTable::default_table(),
             NaiveDate::from_ymd_opt(2026, 12, 6).unwrap(),
         );

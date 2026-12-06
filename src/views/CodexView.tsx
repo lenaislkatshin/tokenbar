@@ -7,6 +7,7 @@ import {
   fmtSessionTime,
   fmtTok,
   fmtUSD,
+  PLATFORM_META,
   shortProject,
   weekdayFromIso,
 } from "../utils/format";
@@ -219,7 +220,12 @@ export function CodexView({
       dailyTotal: dailyAll,
       dailyByModel,
       modelSeries,
-      fallbackSeries: { key: "cx", label: "Codex", color: "var(--cx)", glyph: "codex" },
+      fallbackSeries: {
+        key: "cx",
+        label: PLATFORM_META.codex.name,
+        color: PLATFORM_META.codex.cssVar,
+        glyph: "codex",
+      },
     });
 
     const histo = buildSessionHisto(D.sessions, st.range === "all" ? null : activeSess);
@@ -306,7 +312,7 @@ export function CodexView({
       agg.modelRows.map((r) => ({
         key: r.key,
         label: r.name,
-        color: agg.colorMap.get(r.key) || "var(--cx)",
+        color: agg.colorMap.get(r.key) || PLATFORM_META.codex.cssVar,
         tok: r.tok,
         cost: r.cost,
         reqs: r.n,
@@ -317,7 +323,7 @@ export function CodexView({
   return (
     <div className="sheet">
       <AgentFilterBar<TokMode>
-        accentVar="var(--cx)"
+        accentVar={PLATFORM_META.codex.cssVar}
         range={st.range}
         onRangeChange={st.setRange}
         metric={st.metric}
@@ -335,7 +341,7 @@ export function CodexView({
 
       <AgentCoreSections
         platform="codex"
-        accentVar="var(--cx)"
+        accentVar={PLATFORM_META.codex.cssVar}
         firstDay={D.first_day}
         dayCount={D.day_count}
         range={st.range}
@@ -415,7 +421,7 @@ export function CodexView({
         <div className="split-3">
           <RankBarList
             title="推理强度"
-            accentVar="var(--cx)"
+            accentVar={PLATFORM_META.codex.cssVar}
             items={agg.effRows.map((r) => ({
               key: r.name,
               label: r.name,
@@ -427,7 +433,7 @@ export function CodexView({
 
           <RankBarList
             title="入口来源"
-            accentVar="var(--cx)"
+            accentVar={PLATFORM_META.codex.cssVar}
             items={agg.entryRows.map((r) => ({
               key: r.name,
               label: r.name,

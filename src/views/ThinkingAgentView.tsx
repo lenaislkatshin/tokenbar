@@ -7,6 +7,7 @@ import {
   fmtSessionTime,
   fmtTok,
   fmtUSD,
+  PLATFORM_META,
   shortProject,
   weekdayFromIso,
 } from "../utils/format";
@@ -29,14 +30,27 @@ import {
 
 type TokMode = "all" | "in" | "cr" | "out";
 
-export function MinimaxView({
+export type ThinkingPlatform = "kimi" | "minimax";
+
+/** 会话无工作区路径时的回退项目名，与后端采集器一致 */
+const ORPHAN_PROJECT: Record<ThinkingPlatform, string> = {
+  kimi: "未记录项目",
+  minimax: "独立对话",
+};
+
+/** Kimi Code 与 MiniMax Code 共用的专项页：两家明细结构一致，按模型与思考强度分析 */
+export function ThinkingAgentView({
+  platform,
   data,
   onOpenModels,
 }: {
+  platform: ThinkingPlatform;
   data: DashboardSnapshot;
   onOpenModels: (range: RangeKey) => void;
 }) {
-  const D = data.minimax;
+  const D = data[platform];
+  const meta = PLATFORM_META[platform];
+  const orphanProject = ORPHAN_PROJECT[platform];
   const st = useAgentDetailState<TokMode>(D.day_count, "all");
 
   const agg = useMemo(() => {
@@ -208,7 +222,7 @@ export function MinimaxView({
 
     const { colorMap, series: modelSeries } = assignModelColors(
       modelRows.map((m) => ({ key: m.key, label: m.name, modelName: m.name })),
-      "minimax"
+      platform
     );
 
     const byModel = st.metric === "tokens" || st.metric === "cost" || st.metric === "reqs";
@@ -222,10 +236,10 @@ export function MinimaxView({
       dailyByModel,
       modelSeries,
       fallbackSeries: {
-        key: "minimax",
-        label: "MiniMax Code",
-        color: "var(--mm)",
-        glyph: "minimax",
+        key: platform,
+        label: meta.name,
+        color: meta.cssVar,
+        glyph: platform,
       },
     });
 
@@ -267,7 +281,7 @@ export function MinimaxView({
         .map(([idx, v]) => ({ name: D.thinkings[idx] || "未记录", ...v }))
         .sort((a, b) => b.tok - a.tok),
       projRows: Array.from(projAgg.entries())
-        .map(([idx, v]) => ({ name: D.projects[idx] || "独立对话", ...v }))
+        .map(([idx, v]) => ({ name: D.projects[idx] || orphanProject, ...v }))
         .sort((a, b) => b.tok - a.tok),
       toolRows: Array.from(toolAgg.entries())
         .map(([idx, cnt]) => ({
@@ -277,7 +291,7 @@ export function MinimaxView({
         }))
         .sort((a, b) => b.cnt - a.cnt),
     };
-  }, [D, st.range, st.minDay, st.metric, st.tokMode, st.grain]);
+  }, [D, platform, meta, orphanProject, st.range, st.minDay, st.metric, st.tokMode, st.grain]);
 
   const filteredSessions = useMemo(() => {
     const q = st.sessSearch.trim().toLowerCase();
@@ -309,18 +323,18 @@ export function MinimaxView({
       agg.modelRows.map((r) => ({
         key: r.key,
         label: r.name,
-        color: agg.colorMap.get(r.key) || "var(--mm)",
+        color: agg.colorMap.get(r.key) || meta.cssVar,
         tok: r.tok,
         cost: r.cost,
         reqs: r.n,
       })),
-    [agg.modelRows, agg.colorMap]
+    [agg.modelRows, agg.colorMap, meta.cssVar]
   );
 
   return (
     <div className="sheet">
       <AgentFilterBar<TokMode>
-        accentVar="var(--mm)"
+        accentVar={meta.cssVar}
         range={st.range}
         onRangeChange={st.setRange}
         metric={st.metric}
@@ -336,8 +350,8 @@ export function MinimaxView({
       />
 
       <AgentCoreSections
-        platform="minimax"
-        accentVar="var(--mm)"
+        platform={platform}
+        accentVar={meta.cssVar}
         firstDay={D.first_day}
         dayCount={D.day_count}
         range={st.range}
@@ -372,7 +386,7 @@ export function MinimaxView({
       <section className="band">
         <div className="split-2">
           <TokenBreakdownPane
-            platform="minimax"
+            platform={platform}
             totalTok={totalTok}
             totalCost={agg.cost}
             parts={[
@@ -415,7 +429,7 @@ export function MinimaxView({
         <div className="split-2">
           <RankBarList
             title="思考强度"
-            accentVar="var(--mm)"
+            accentVar={meta.cssVar}
             items={agg.thinkRows.map((r) => ({
               key: r.name,
               label: r.name,
@@ -457,7 +471,7 @@ export function MinimaxView({
           </>
         }
         renderRow={(s) => {
-          const proj = D.projects[s.proj_idx] || "独立对话";
+          const proj = D.projects[s.proj_idx] || orphanProject;
           const model = s.top_model_idx >= 0 ? D.models[s.top_model_idx] : "—";
           const think = D.thinkings[s.top_think_idx] || "";
           return (

@@ -26,8 +26,7 @@ import { CodexView } from "./views/CodexView";
 import { ClaudeView } from "./views/ClaudeView";
 import { ZcodeView } from "./views/ZcodeView";
 import { DshView } from "./views/DshView";
-import { KimiView } from "./views/KimiView";
-import { MinimaxView } from "./views/MinimaxView";
+import { ThinkingAgentView } from "./views/ThinkingAgentView";
 import { SettingsModal, ThemeChoice } from "./views/SettingsModal";
 
 type NavView =
@@ -500,10 +499,18 @@ export function App() {
                 <DshView data={data} onOpenModels={(r) => openModelsFor("dsh", r)} />
               )}
               {effectiveView === "kimi" && (
-                <KimiView data={data} onOpenModels={(r) => openModelsFor("kimi", r)} />
+                <ThinkingAgentView
+                  platform="kimi"
+                  data={data}
+                  onOpenModels={(r) => openModelsFor("kimi", r)}
+                />
               )}
               {effectiveView === "minimax" && (
-                <MinimaxView data={data} onOpenModels={(r) => openModelsFor("minimax", r)} />
+                <ThinkingAgentView
+                  platform="minimax"
+                  data={data}
+                  onOpenModels={(r) => openModelsFor("minimax", r)}
+                />
               )}
               {effectiveView === "zcode" && (
                 <ZcodeView data={data} onOpenModels={(r) => openModelsFor("zcode", r)} />

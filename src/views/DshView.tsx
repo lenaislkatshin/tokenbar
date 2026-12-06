@@ -10,6 +10,7 @@ import {
   fmtTok,
   fmtTps,
   fmtUSD,
+  PLATFORM_META,
   shortProject,
   weekdayFromIso,
 } from "../utils/format";
@@ -251,7 +252,12 @@ export function DshView({
       dailyTotal: dailyAll,
       dailyByModel,
       modelSeries,
-      fallbackSeries: { key: "dsh", label: "DeepSeek Harness", color: "var(--dsh)", glyph: "dsh" },
+      fallbackSeries: {
+        key: "dsh",
+        label: PLATFORM_META.dsh.name,
+        color: PLATFORM_META.dsh.cssVar,
+        glyph: "dsh",
+      },
     });
 
     const histo = buildSessionHisto(D.sessions, st.range === "all" ? null : activeSess);
@@ -334,7 +340,7 @@ export function DshView({
       agg.modelRows.map((r) => ({
         key: r.key,
         label: r.name,
-        color: agg.colorMap.get(r.key) || "var(--dsh)",
+        color: agg.colorMap.get(r.key) || PLATFORM_META.dsh.cssVar,
         tok: r.tok,
         cost: r.cost,
         reqs: r.n,
@@ -345,7 +351,7 @@ export function DshView({
   return (
     <div className="sheet">
       <AgentFilterBar<TokMode>
-        accentVar="var(--dsh)"
+        accentVar={PLATFORM_META.dsh.cssVar}
         range={st.range}
         onRangeChange={st.setRange}
         metric={st.metric}
@@ -362,7 +368,7 @@ export function DshView({
 
       <AgentCoreSections
         platform="dsh"
-        accentVar="var(--dsh)"
+        accentVar={PLATFORM_META.dsh.cssVar}
         firstDay={D.first_day}
         dayCount={D.day_count}
         range={st.range}
@@ -440,7 +446,7 @@ export function DshView({
         <div className="split-2">
           <RankBarList
             title="推理通道"
-            accentVar="var(--dsh)"
+            accentVar={PLATFORM_META.dsh.cssVar}
             items={agg.provRows.map((r) => {
               const pTps = calcTps(r.tpsOut, r.tpsMs);
               const pDec = calcTps(r.decOut, r.decMs);

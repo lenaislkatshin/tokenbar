@@ -5,6 +5,7 @@ pub mod common;
 pub mod dsh;
 pub mod kimi;
 pub mod minimax;
+pub mod thinking_agent;
 pub mod zcode;
 
 use crate::models::{
@@ -107,8 +108,8 @@ pub struct UsageEngine {
     cl_agg: Option<claude::ClaudeAggregateResult>,
     zc_agg: Option<zcode::ZcodeAggregateResult>,
     dsh_agg: Option<dsh::DshAggregateResult>,
-    km_agg: Option<kimi::KimiAggregateResult>,
-    mm_agg: Option<minimax::MinimaxAggregateResult>,
+    km_agg: Option<thinking_agent::ThinkingAgentAggregate>,
+    mm_agg: Option<thinking_agent::ThinkingAgentAggregate>,
     last_day: Option<NaiveDate>,
     pub pricing: PricingTable,
     pub preferences: AppPreferences,

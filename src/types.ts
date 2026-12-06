@@ -440,7 +440,8 @@ export interface DshDetail {
   sessions: DshSessionRow[];
 }
 
-export interface MinimaxSessionRow extends BaseSessionRow {
+/** Kimi Code 与 MiniMax Code 共用的会话明细行 */
+export interface ThinkingSessionRow extends BaseSessionRow {
   reqs: number;
   tools: number;
   in: number;
@@ -451,7 +452,8 @@ export interface MinimaxSessionRow extends BaseSessionRow {
   top_think_idx: number;
 }
 
-export type MinimaxUsageRow = readonly [
+/** Kimi Code 与 MiniMax Code 共用的用量明细行 */
+export type ThinkingUsageRow = readonly [
   dayIdx: number,
   hour: number,
   projIdx: number,
@@ -476,7 +478,8 @@ export type MinimaxUsageRow = readonly [
   ttftN: number,
 ];
 
-export interface MinimaxDetail {
+/** Kimi Code 与 MiniMax Code 共用的深度专项数据 */
+export interface ThinkingAgentDetail {
   first_day: string;
   today: string;
   day_count: number;
@@ -484,66 +487,13 @@ export interface MinimaxDetail {
   models: string[];
   thinkings: string[];
   tools: [string, string][];
-  usage: MinimaxUsageRow[];
+  usage: ThinkingUsageRow[];
   prompts: [dayIdx: number, hour: number, projIdx: number, cnt: number][];
   active: [dayIdx: number, hour: number, projIdx: number, mins: number][];
   tool_calls: [dayIdx: number, projIdx: number, toolIdx: number, cnt: number][];
   events: [dayIdx: number, compactions: number, aborts: number, errors: number][];
   session_days: [dayIdx: number, sessIdx: number][];
-  sessions: MinimaxSessionRow[];
-}
-
-export interface KimiSessionRow extends BaseSessionRow {
-  reqs: number;
-  tools: number;
-  in: number;
-  cr: number;
-  cw: number;
-  out: number;
-  top_model_idx: number;
-  top_think_idx: number;
-}
-
-export type KimiUsageRow = readonly [
-  dayIdx: number,
-  hour: number,
-  projIdx: number,
-  modelIdx: number,
-  thinkIdx: number,
-  n: number,
-  inp: number,
-  cr: number,
-  cw: number,
-  out: number,
-  cost: number,
-  ci: number,
-  ccr: number,
-  ccw: number,
-  co: number,
-  cacheSaved: number,
-  tpsOut: number,
-  tpsMs: number,
-  decOut: number,
-  decMs: number,
-  ttftMs: number,
-  ttftN: number,
-];
-
-export interface KimiDetail {
-  first_day: string;
-  today: string;
-  day_count: number;
-  projects: string[];
-  models: string[];
-  thinkings: string[];
-  tools: [string, string][];
-  usage: KimiUsageRow[];
-  prompts: [dayIdx: number, hour: number, projIdx: number, cnt: number][];
-  active: [dayIdx: number, hour: number, projIdx: number, mins: number][];
-  tool_calls: [dayIdx: number, projIdx: number, toolIdx: number, cnt: number][];
-  events: [dayIdx: number, compactions: number, aborts: number, errors: number][];
-  session_days: [dayIdx: number, sessIdx: number][];
-  sessions: KimiSessionRow[];
+  sessions: ThinkingSessionRow[];
 }
 
 export interface DashboardSnapshot {
@@ -557,7 +507,7 @@ export interface DashboardSnapshot {
   claude: ClaudeDetail;
   codex: CodexDetail;
   dsh: DshDetail;
-  kimi: KimiDetail;
-  minimax: MinimaxDetail;
+  kimi: ThinkingAgentDetail;
+  minimax: ThinkingAgentDetail;
   zcode: ZcodeDetail;
 }

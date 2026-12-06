@@ -68,8 +68,8 @@ pub struct DashboardSnapshot {
     pub claude: ClaudeDetail,
     pub codex: CodexDetail,
     pub dsh: DshDetail,
-    pub kimi: KimiDetail,
-    pub minimax: MinimaxDetail,
+    pub kimi: ThinkingAgentDetail,
+    pub minimax: ThinkingAgentDetail,
     pub zcode: ZcodeDetail,
 }
 
@@ -591,9 +591,9 @@ pub struct DshSessionRow {
     pub title: String,
 }
 
-/// MiniMax Code 用量明细行：[dayIdx, hour, projIdx, modelIdx, thinkIdx, n, in, cr, cw, out, cost, ci, ccr, ccw, co, cacheSaved, tpsOut, tpsMs, decOut, decMs, ttftMs, ttftN]
+/// Kimi Code 与 MiniMax Code 共用的用量明细行：[dayIdx, hour, projIdx, modelIdx, thinkIdx, n, in, cr, cw, out, cost, ci, ccr, ccw, co, cacheSaved, tpsOut, tpsMs, decOut, decMs, ttftMs, ttftN]
 #[derive(Debug, Clone, Serialize)]
-pub struct MinimaxUsageRow(
+pub struct ThinkingUsageRow(
     pub i64,
     pub u32,
     pub usize,
@@ -618,7 +618,7 @@ pub struct MinimaxUsageRow(
     pub u64,
 );
 
-impl MinimaxUsageRow {
+impl ThinkingUsageRow {
     pub fn reqs(&self) -> u64 {
         self.5
     }
@@ -630,9 +630,9 @@ impl MinimaxUsageRow {
     }
 }
 
-/// MiniMax Code 深度专项数据
+/// Kimi Code 与 MiniMax Code 共用的深度专项数据
 #[derive(Debug, Clone, Serialize)]
-pub struct MinimaxDetail {
+pub struct ThinkingAgentDetail {
     pub first_day: String,
     pub today: String,
     pub day_count: i64,
@@ -640,98 +640,18 @@ pub struct MinimaxDetail {
     pub models: Vec<String>,
     pub thinkings: Vec<String>,
     pub tools: Vec<(String, String)>,
-    pub usage: Vec<MinimaxUsageRow>,
+    pub usage: Vec<ThinkingUsageRow>,
     pub prompts: Vec<(i64, u32, usize, u64)>,
     pub active: Vec<(i64, u32, usize, f64)>,
     pub tool_calls: Vec<(i64, usize, usize, u64)>,
     /// [dayIdx, compactions, aborts, errors]
     pub events: Vec<(i64, u64, u64, u64)>,
     pub session_days: Vec<(i64, usize)>,
-    pub sessions: Vec<MinimaxSessionRow>,
+    pub sessions: Vec<ThinkingSessionRow>,
 }
 
 #[derive(Debug, Clone, Serialize)]
-pub struct MinimaxSessionRow {
-    pub id: String,
-    pub proj_idx: usize,
-    pub day_idx: i64,
-    pub hour: u32,
-    pub minute: u32,
-    pub prompts: u64,
-    pub active_min: f64,
-    pub reqs: u64,
-    pub tools: u64,
-    pub r#in: u64,
-    pub cr: u64,
-    pub cw: u64,
-    pub out: u64,
-    pub cost: f64,
-    pub top_model_idx: i64,
-    pub top_think_idx: usize,
-    pub title: String,
-}
-
-/// Kimi Code 用量明细行：[dayIdx, hour, projIdx, modelIdx, thinkIdx, n, in, cr, cw, out, cost, ci, ccr, ccw, co, cacheSaved, tpsOut, tpsMs, decOut, decMs, ttftMs, ttftN]
-#[derive(Debug, Clone, Serialize)]
-pub struct KimiUsageRow(
-    pub i64,
-    pub u32,
-    pub usize,
-    pub usize,
-    pub usize,
-    pub u64,
-    pub u64,
-    pub u64,
-    pub u64,
-    pub u64,
-    pub f64,
-    pub f64,
-    pub f64,
-    pub f64,
-    pub f64,
-    pub f64,
-    pub u64,
-    pub u64,
-    pub u64,
-    pub u64,
-    pub u64,
-    pub u64,
-);
-
-impl KimiUsageRow {
-    pub fn reqs(&self) -> u64 {
-        self.5
-    }
-    pub fn total_tokens(&self) -> u64 {
-        self.6 + self.7 + self.8 + self.9
-    }
-    pub fn tps_sample(&self) -> (u64, u64) {
-        (self.16, self.17)
-    }
-}
-
-/// Kimi Code 深度专项数据
-#[derive(Debug, Clone, Serialize)]
-pub struct KimiDetail {
-    pub first_day: String,
-    pub today: String,
-    pub day_count: i64,
-    pub projects: Vec<String>,
-    pub models: Vec<String>,
-    pub thinkings: Vec<String>,
-    pub tools: Vec<(String, String)>,
-    pub usage: Vec<KimiUsageRow>,
-    pub prompts: Vec<(i64, u32, usize, u64)>,
-    pub active: Vec<(i64, u32, usize, f64)>,
-    pub tool_calls: Vec<(i64, usize, usize, u64)>,
-    /// [dayIdx, compactions, aborts, errors]
-    pub events: Vec<(i64, u64, u64, u64)>,
-    pub session_days: Vec<(i64, usize)>,
-    pub sessions: Vec<KimiSessionRow>,
-}
-
-#[derive(Debug, Clone, Serialize)]
-pub struct KimiSessionRow {
+pub struct ThinkingSessionRow {
     pub id: String,
     pub proj_idx: usize,
     pub day_idx: i64,

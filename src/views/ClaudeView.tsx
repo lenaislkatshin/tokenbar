@@ -7,6 +7,7 @@ import {
   fmtSessionTime,
   fmtTok,
   fmtUSD,
+  PLATFORM_META,
   shortProject,
   weekdayFromIso,
 } from "../utils/format";
@@ -223,7 +224,12 @@ export function ClaudeView({
       dailyTotal: dailyAll,
       dailyByModel,
       modelSeries,
-      fallbackSeries: { key: "cl", label: "Claude Code", color: "var(--cl)", glyph: "claude" },
+      fallbackSeries: {
+        key: "cl",
+        label: PLATFORM_META.claude.name,
+        color: PLATFORM_META.claude.cssVar,
+        glyph: "claude",
+      },
     });
 
     const histo = buildSessionHisto(D.sessions, st.range === "all" ? null : activeSess);
@@ -315,7 +321,7 @@ export function ClaudeView({
       agg.modelRows.map((r) => ({
         key: r.key,
         label: r.name,
-        color: agg.colorMap.get(r.key) || "var(--cl)",
+        color: agg.colorMap.get(r.key) || PLATFORM_META.claude.cssVar,
         tok: r.tok,
         cost: r.cost,
         reqs: r.n,
@@ -384,7 +390,7 @@ export function ClaudeView({
   return (
     <div className="sheet">
       <AgentFilterBar<TokMode>
-        accentVar="var(--cl)"
+        accentVar={PLATFORM_META.claude.cssVar}
         range={st.range}
         onRangeChange={st.setRange}
         metric={st.metric}
@@ -402,7 +408,7 @@ export function ClaudeView({
 
       <AgentCoreSections
         platform="claude"
-        accentVar="var(--cl)"
+        accentVar={PLATFORM_META.claude.cssVar}
         firstDay={D.first_day}
         dayCount={D.day_count}
         range={st.range}
@@ -446,7 +452,7 @@ export function ClaudeView({
             <div className="split-2">
               <RankBarList
                 title="推理强度"
-                accentVar="var(--cl)"
+                accentVar={PLATFORM_META.claude.cssVar}
                 items={agg.effRows.map((e) => ({
                   key: e.name,
                   label: e.name,

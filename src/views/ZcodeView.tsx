@@ -7,6 +7,7 @@ import {
   fmtSessionTime,
   fmtTok,
   fmtUSD,
+  PLATFORM_META,
   shortProject,
   weekdayFromIso,
 } from "../utils/format";
@@ -203,7 +204,12 @@ export function ZcodeView({
       dailyTotal: dailyAll,
       dailyByModel,
       modelSeries,
-      fallbackSeries: { key: "zc", label: "Zcode", color: "var(--zc)", glyph: "zcode" },
+      fallbackSeries: {
+        key: "zc",
+        label: PLATFORM_META.zcode.name,
+        color: PLATFORM_META.zcode.cssVar,
+        glyph: "zcode",
+      },
     });
 
     const histo = buildSessionHisto(D.sessions, st.range === "all" ? null : activeSess);
@@ -283,7 +289,7 @@ export function ZcodeView({
       agg.modelRows.map((r) => ({
         key: r.key,
         label: r.name,
-        color: agg.colorMap.get(r.key) || "var(--zc)",
+        color: agg.colorMap.get(r.key) || PLATFORM_META.zcode.cssVar,
         tok: r.tok,
         cost: r.cost,
         reqs: r.n,
@@ -294,7 +300,7 @@ export function ZcodeView({
   return (
     <div className="sheet">
       <AgentFilterBar<TokMode>
-        accentVar="var(--zc)"
+        accentVar={PLATFORM_META.zcode.cssVar}
         range={st.range}
         onRangeChange={st.setRange}
         metric={st.metric}
@@ -312,7 +318,7 @@ export function ZcodeView({
 
       <AgentCoreSections
         platform="zcode"
-        accentVar="var(--zc)"
+        accentVar={PLATFORM_META.zcode.cssVar}
         firstDay={D.first_day}
         dayCount={D.day_count}
         range={st.range}
@@ -387,7 +393,7 @@ export function ZcodeView({
           />
           <RankBarList
             title="运行模式"
-            accentVar="var(--zc)"
+            accentVar={PLATFORM_META.zcode.cssVar}
             items={agg.modeRows.map((r) => ({
               key: r.name,
               label: r.name,
