@@ -55,11 +55,12 @@ fn current_slot() -> i64 {
 }
 
 /// 后台监听本机七家 AI 工具的日志目录，合并 450ms 内的密集写入后回调刷新。
-/// 跨日与跨时间槽的刷新由 30 秒巡检触发，不依赖文件监听是否创建成功。
-/// `on_change` 返回仍需重读的平台（如 SQLite 降级读取），在下一次巡检时重试
-pub fn start_watcher<F>(on_change: F)
+/// 跨日、跨时间槽与降级平台重读由 30 秒巡检触发，不依赖文件监听是否创建成功。
+/// `stale_platforms` 在每次巡检时向引擎查询当前需重读的平台（如启动或手动刷新期间触发的 SQLite 降级读取）
+pub fn start_watcher<F, S>(on_change: F, stale_platforms: S)
 where
-    F: Fn(RefreshScope) -> Vec<String> + Send + 'static,
+    F: Fn(RefreshScope) + Send + 'static,
+    S: Fn() -> Vec<String> + Send + 'static,
 {
     thread::spawn(move || {
         let watch_targets = home_dir()
@@ -93,7 +94,6 @@ where
         let mut last_housekeeping_at = Instant::now();
         let mut last_day = chrono::Local::now().date_naive();
         let mut last_slot = current_slot();
-        let mut stale: BTreeSet<String> = BTreeSet::new();
 
         loop {
             let timeout = if last_event_at.is_some() {
@@ -143,19 +143,17 @@ where
                     pending.clear();
                     first_event_at = None;
                     last_event_at = None;
-                    stale = on_change(RefreshScope::DayRollover).into_iter().collect();
+                    on_change(RefreshScope::DayRollover);
                     continue;
                 }
                 let mut targets = newly_attached;
-                targets.append(&mut stale);
+                targets.extend(stale_platforms());
                 if !targets.is_empty() {
                     last_slot = now_slot;
-                    stale = on_change(RefreshScope::Platforms(targets.into_iter().collect()))
-                        .into_iter()
-                        .collect();
+                    on_change(RefreshScope::Platforms(targets.into_iter().collect()));
                 } else if now_slot != last_slot {
                     last_slot = now_slot;
-                    stale = on_change(RefreshScope::SlotRollover).into_iter().collect();
+                    on_change(RefreshScope::SlotRollover);
                 }
             }
 
@@ -168,9 +166,7 @@ where
                     first_event_at = None;
                     last_event_at = None;
                     last_slot = current_slot();
-                    stale = on_change(RefreshScope::Platforms(platforms))
-                        .into_iter()
-                        .collect();
+                    on_change(RefreshScope::Platforms(platforms));
                 }
             }
         }

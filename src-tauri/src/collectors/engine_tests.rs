@@ -4,6 +4,7 @@ use super::antigravity::fixture::{write_conv, Gen};
 use super::{minimax, zcode, RefreshScope, UsageEngine, PLATFORMS};
 use crate::models::{DashboardSnapshot, PlatformDayBucket, SummaryDailyRow};
 use crate::pricing::{AppPreferences, PricingTable};
+use chrono::{Local, TimeZone};
 use rusqlite::{params, Connection};
 use serde_json::json;
 use std::fs;
@@ -377,7 +378,13 @@ fn verify_fixture_home_consistency_and_cache_retention() {
         assert!(unpriced.is_empty(), "夹具模型应全部有单价：{unpriced:?}");
     }
 
-    assert_eq!(snap.summary.range_start, "2026-12-05");
+    let expected_start = Local
+        .timestamp_millis_opt(T0)
+        .single()
+        .unwrap()
+        .format("%Y-%m-%d")
+        .to_string();
+    assert_eq!(snap.summary.range_start, expected_start);
     assert_eq!(snap.claude.projects, vec!["~/work/app"]);
     assert_eq!(snap.codex.sessions.len(), 1);
     assert_eq!(snap.dsh.projects, vec!["~/work/api"]);
@@ -387,18 +394,85 @@ fn verify_fixture_home_consistency_and_cache_retention() {
     assert_eq!(snap.antigravity.sessions.len(), 2);
     assert_eq!(snap.antigravity.prompts.len(), 1);
 
-    // 目录列举失败属于瞬态错误，强制重算时沿用缓存，不得清空数据
-    fs::set_permissions(&claude_dir, fs::Permissions::from_mode(0o000)).unwrap();
+    // 目录列举或路径探测失败属于瞬态错误，无论增量刷新还是强制重聚合都必须保留缓存，不得清空数据
+    let ag_dir = home.join(".gemini/antigravity/conversations");
+    let kimi_dir = home.join(".kimi-code/sessions");
+    let minimax_dir = home.join(".minimax/v2/sqlite");
+    let zcode_dir = home.join(".zcode/cli/db");
+    let locked_dirs = [&claude_dir, &ag_dir, &kimi_dir, &minimax_dir, &zcode_dir];
+    for dir in locked_dirs {
+        fs::set_permissions(dir, fs::Permissions::from_mode(0o000)).unwrap();
+    }
     let locked = engine.refresh(RefreshScope::All);
-    fs::set_permissions(&claude_dir, fs::Permissions::from_mode(0o755)).unwrap();
-    assert_eq!(daily_tokens(&locked, "claude"), 8300);
+    let locked_forced = engine.refresh(RefreshScope::PricingChanged);
+    for dir in locked_dirs {
+        fs::set_permissions(dir, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    for (platform, tokens) in expected_tokens {
+        assert_eq!(
+            daily_tokens(&locked, platform),
+            tokens,
+            "{platform} 增量刷新目录不可读时应保留缓存"
+        );
+        assert_eq!(
+            daily_tokens(&locked_forced, platform),
+            tokens,
+            "{platform} 强制重聚合目录不可读时应保留缓存"
+        );
+    }
     assert!(locked.revision > snap.revision);
+    assert!(locked_forced.revision > locked.revision);
 
-    // 文件真实删除后数据随之移除
+    // 文件与目录真实删除后数据随之移除
     fs::remove_dir_all(&claude_dir).unwrap();
-    let removed = engine.refresh(RefreshScope::Platforms(vec!["claude".into()]));
+    fs::remove_file(minimax_dir.join("runtime-state.sqlite")).unwrap();
+    let removed = engine.refresh(RefreshScope::Platforms(vec![
+        "claude".into(),
+        "minimax".into(),
+    ]));
     assert_eq!(daily_tokens(&removed, "claude"), 0);
+    assert_eq!(daily_tokens(&removed, "minimax"), 0);
     assert_snapshot_consistent(&removed);
+
+    let _ = fs::remove_dir_all(&home);
+}
+
+#[test]
+fn verify_sqlite_immutable_fallback_marks_and_clears_stale() {
+    let home = std::env::temp_dir().join(format!("tokenbar_stale_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&home);
+    write_minimax(&home);
+
+    let sqlite_dir = home.join(".minimax/v2/sqlite");
+    let db_path = sqlite_dir.join("runtime-state.sqlite");
+    // 切换为 WAL 模式后关闭连接，使数据库保持 WAL 头部；随后将目录设为只读，标准只读打开因无法创建 -shm 触发 immutable 降级
+    {
+        let conn = Connection::open(&db_path).unwrap();
+        let mode: String = conn
+            .query_row("PRAGMA journal_mode=WAL", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(mode.to_lowercase(), "wal");
+    }
+    let _ = fs::remove_file(sqlite_dir.join("runtime-state.sqlite-shm"));
+    fs::set_permissions(&sqlite_dir, fs::Permissions::from_mode(0o555)).unwrap();
+
+    let mut engine = UsageEngine::with_config(
+        home.clone(),
+        PricingTable::default_table(),
+        AppPreferences::default(),
+    );
+    let cold = engine.refresh(RefreshScope::All);
+    let stale_after_cold = engine.stale_platforms();
+    fs::set_permissions(&sqlite_dir, fs::Permissions::from_mode(0o755)).unwrap();
+
+    assert_eq!(daily_tokens(&cold, "minimax"), 3500);
+    assert_eq!(stale_after_cold, vec!["minimax"]);
+
+    // 恢复权限后，巡检按引擎报告的 stale_platforms 重读并清除待重读标记
+    let recovered = engine.refresh(RefreshScope::Platforms(stale_after_cold));
+    assert!(engine.stale_platforms().is_empty());
+    assert_eq!(daily_tokens(&recovered, "minimax"), 3500);
+    assert_snapshot_consistent(&recovered);
 
     let _ = fs::remove_dir_all(&home);
 }

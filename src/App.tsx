@@ -83,6 +83,7 @@ export function App() {
   const mainCanvasRef = useRef<HTMLElement | null>(null);
   const navBtnRefs = useRef<Record<string, HTMLButtonElement | null>>({});
   const navMeasuredRef = useRef(false);
+  const revisionRef = useRef(-1);
   const [navPill, setNavPill] = useState<{
     top: number;
     height: number;
@@ -97,9 +98,11 @@ export function App() {
 
   const isDark = theme === "dark" || (theme === "system" && systemDark);
 
-  // 命令返回与实时推送可能乱序到达，只接受版本号不低于当前的快照；收到新快照说明刷新已恢复
+  // 命令返回与实时推送可能乱序到达，只接受版本号严格递增的快照；仅接受新快照时清除刷新报错
   const acceptSnapshot = useCallback((snap: DashboardSnapshot) => {
-    setData((prev) => (prev && prev.revision > snap.revision ? prev : snap));
+    if (snap.revision <= revisionRef.current) return;
+    revisionRef.current = snap.revision;
+    setData(snap);
     setError("");
   }, []);
   const enabledPlatforms = useMemo(

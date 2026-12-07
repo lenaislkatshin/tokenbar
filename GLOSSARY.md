@@ -6,7 +6,7 @@
 
 所有平台名称统一从 [format.ts](src/utils/format.ts) 中的 `PLATFORM_META` 读取，不在视图中硬编码。
 
-| `PlatformId` | 完整名（`name`） | 侧栏与明细表显示名（`navName`） | 紧凑显示名（`short`，筛选、设置、六列分栏、图例与调用流水） |
+| `PlatformId` | 完整名（`name`） | 侧栏与明细表显示名（`navName`） | 紧凑显示名（`short`，筛选、设置、总览分栏、图例与调用流水） |
 |---|---|---|---|
 | `antigravity` | Antigravity | Antigravity | Antigravity |
 | `claude` | Claude Code | Claude Code | Claude |

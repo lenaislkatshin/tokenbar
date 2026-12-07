@@ -342,35 +342,49 @@ pub fn sync_and_aggregate(
 ) -> Option<ZcodeAggregateResult> {
     let db_path = home.join(".zcode/cli/db/db.sqlite");
 
-    if home.as_os_str().is_empty() || !db_path.exists() {
-        let was_some = cache.is_some();
-        *cache = None;
-        if !force_reaggregate && !was_some {
-            return None;
-        }
-        return Some(empty_result(today));
-    }
-
-    let wal_path = PathBuf::from(format!("{}-wal", db_path.display()));
-    let (db_mtime_ms, db_size) = file_meta_sig(&db_path);
-    let (wal_mtime_ms, wal_size) = file_meta_sig(&wal_path);
-    let sig = ZcodeDbSig {
-        db_mtime_ms,
-        db_size,
-        wal_mtime_ms,
-        wal_size,
+    let exists = if home.as_os_str().is_empty() {
+        Ok(false)
+    } else {
+        db_path.try_exists()
     };
+    match exists {
+        Ok(false) => {
+            let was_some = cache.is_some();
+            *cache = None;
+            if !force_reaggregate && !was_some {
+                return None;
+            }
+            return Some(empty_result(today));
+        }
+        Err(_) => {
+            // 路径访问出错（如目录临时无权限）时保留旧缓存，避免瞬态失败清空数据
+            if !force_reaggregate {
+                return None;
+            }
+        }
+        Ok(true) => {
+            let wal_path = PathBuf::from(format!("{}-wal", db_path.display()));
+            let (db_mtime_ms, db_size) = file_meta_sig(&db_path);
+            let (wal_mtime_ms, wal_size) = file_meta_sig(&wal_path);
+            let sig = ZcodeDbSig {
+                db_mtime_ms,
+                db_size,
+                wal_mtime_ms,
+                wal_size,
+            };
 
-    let changed = cache.as_ref().is_none_or(|c| c.sig != sig || c.stale);
-    if !changed && !force_reaggregate {
-        return None;
-    }
-    if changed {
-        // 瞬态读取失败（如 SQLite checkpoint 写锁）时保留旧缓存，避免界面数据闪空
-        if let Some(parsed) = parse_db(&db_path, sig, home) {
-            *cache = Some(parsed);
-        } else if !force_reaggregate {
-            return None;
+            let changed = cache.as_ref().is_none_or(|c| c.sig != sig || c.stale);
+            if !changed && !force_reaggregate {
+                return None;
+            }
+            if changed {
+                // 瞬态读取失败（如 SQLite checkpoint 写锁）时保留旧缓存，避免界面数据闪空
+                if let Some(parsed) = parse_db(&db_path, sig, home) {
+                    *cache = Some(parsed);
+                } else if !force_reaggregate {
+                    return None;
+                }
+            }
         }
     }
 

@@ -478,7 +478,7 @@ pub fn sync_and_aggregate(
 ) -> Option<ThinkingAgentAggregate> {
     let sessions_root = home.join(".kimi-code/sessions");
 
-    if home.as_os_str().is_empty() || !sessions_root.exists() {
+    if home.as_os_str().is_empty() {
         let had_data = !cache.is_empty();
         cache.clear();
         if !force_reaggregate && !had_data {

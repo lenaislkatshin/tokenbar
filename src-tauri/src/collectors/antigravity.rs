@@ -456,48 +456,53 @@ pub fn sync_and_aggregate(
     let conv_dir = home.join(".gemini/antigravity/conversations");
     let brain_dir = home.join(".gemini/antigravity/brain");
 
-    let mut db_files: Vec<PathBuf> = if home.as_os_str().is_empty() {
-        Vec::new()
+    let (db_files, listed_ok) = if home.as_os_str().is_empty() {
+        (Vec::new(), true)
+    } else if let Some(files) = list_files(&conv_dir, 1, |p| {
+        p.extension().and_then(|s| s.to_str()) == Some("db")
+    }) {
+        (files, true)
     } else {
-        // 目录列举出错时沿用已缓存的文件，避免瞬态失败清空数据
-        list_files(&conv_dir, 1, |p| {
-            p.extension().and_then(|s| s.to_str()) == Some("db")
-        })
-        .unwrap_or_else(|| cache.keys().cloned().collect())
+        // 目录列举出错时沿用已缓存的文件，不触发无效重扫与无意义重聚合
+        let mut cached: Vec<PathBuf> = cache.keys().cloned().collect();
+        cached.sort();
+        (cached, false)
     };
-    db_files.sort();
 
-    let prev_len = cache.len();
-    let live_set: HashSet<PathBuf> = db_files.iter().cloned().collect();
-    cache.retain(|k, _| live_set.contains(k));
-    let removed_any = cache.len() != prev_len;
-
+    let mut removed_any = false;
     let mut to_parse: Vec<(PathBuf, PathBuf, AgFileSig)> = Vec::new();
-    for db_path in &db_files {
-        let cid = db_path
-            .file_stem()
-            .map(|s| s.to_string_lossy().to_string())
-            .unwrap_or_default();
-        let wal_path = PathBuf::from(format!("{}-wal", db_path.display()));
-        let tx_path = brain_dir
-            .join(&cid)
-            .join(".system_generated/logs/transcript.jsonl");
-        let (db_mtime_ms, db_size) = file_meta_sig(db_path);
-        let (wal_mtime_ms, wal_size) = file_meta_sig(&wal_path);
-        let (tx_mtime_ms, tx_size) = file_meta_sig(&tx_path);
-        let sig = AgFileSig {
-            db_mtime_ms,
-            db_size,
-            wal_mtime_ms,
-            wal_size,
-            tx_mtime_ms,
-            tx_size,
-        };
-        if cache
-            .get(db_path)
-            .is_none_or(|entry| entry.sig != sig || entry.stale)
-        {
-            to_parse.push((db_path.clone(), tx_path, sig));
+    if listed_ok {
+        let prev_len = cache.len();
+        let live_set: HashSet<PathBuf> = db_files.iter().cloned().collect();
+        cache.retain(|k, _| live_set.contains(k));
+        removed_any = cache.len() != prev_len;
+
+        for db_path in &db_files {
+            let cid = db_path
+                .file_stem()
+                .map(|s| s.to_string_lossy().to_string())
+                .unwrap_or_default();
+            let wal_path = PathBuf::from(format!("{}-wal", db_path.display()));
+            let tx_path = brain_dir
+                .join(&cid)
+                .join(".system_generated/logs/transcript.jsonl");
+            let (db_mtime_ms, db_size) = file_meta_sig(db_path);
+            let (wal_mtime_ms, wal_size) = file_meta_sig(&wal_path);
+            let (tx_mtime_ms, tx_size) = file_meta_sig(&tx_path);
+            let sig = AgFileSig {
+                db_mtime_ms,
+                db_size,
+                wal_mtime_ms,
+                wal_size,
+                tx_mtime_ms,
+                tx_size,
+            };
+            if cache
+                .get(db_path)
+                .is_none_or(|entry| entry.sig != sig || entry.stale)
+            {
+                to_parse.push((db_path.clone(), tx_path, sig));
+            }
         }
     }
 
