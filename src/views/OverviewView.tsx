@@ -1,4 +1,4 @@
-import { CSSProperties, useMemo, useState } from "react";
+import { useMemo, useState } from "react";
 import { ArrowRight } from "lucide-react";
 import { DashboardSnapshot, PlatformFilter, PlatformId, RangeKey } from "../types";
 import {
@@ -12,6 +12,7 @@ import {
   fmtUSD,
   fmtUSDAxis,
   PLATFORM_META,
+  platformGridCols,
   resolveEnabledPlatforms,
 } from "../utils/format";
 import { AnimatedNumber } from "../components/AnimatedNumber";
@@ -239,7 +240,7 @@ export function OverviewView({
     () => buildPlatformFilterOptions(enabledPlatforms),
     [enabledPlatforms]
   );
-  const platColsStyle = { "--plat-cols": enabledPlatforms.length } as CSSProperties;
+  const gridCols = platformGridCols(enabledPlatforms.length);
 
   return (
     <div className="sheet">
@@ -269,12 +270,16 @@ export function OverviewView({
       </div>
 
       <section className="band band-tight">
-        <div className="hero-ledger" data-cols={enabledPlatforms.length}>
+        <div className="hero-ledger" data-grid-cols={gridCols}>
           <div
             className="hero-lead"
             {...tip.bind(
               <TipCard
-                rows={[{ label: "均次 Token", value: t.n ? fmtTok(totalTok / t.n) : "0" }]}
+                rows={[
+                  { label: "日均 Token", value: fmtTok(dayAvgTok) },
+                  { label: "均次 Token", value: t.n ? fmtTok(totalTok / t.n) : "0" },
+                  { label: "活跃天数", value: `${agg.activeDays} / ${filteredDaily.length} 天` },
+                ]}
               />
             )}
           >
@@ -308,21 +313,6 @@ export function OverviewView({
               <span className="kpi-label">API 请求</span>
               <span className="kpi-val">
                 <AnimatedNumber value={t.n} formatter={fmtInt} />
-              </span>
-            </div>
-            <div
-              className="kpi-col"
-              {...tip.bind(
-                <TipCard
-                  rows={[
-                    { label: "活跃天数", value: `${agg.activeDays} / ${filteredDaily.length} 天` },
-                  ]}
-                />
-              )}
-            >
-              <span className="kpi-label">日均 Token</span>
-              <span className="kpi-val">
-                <AnimatedNumber value={dayAvgTok} formatter={(v) => fmtTok(v)} />
               </span>
             </div>
             <div
@@ -389,7 +379,7 @@ export function OverviewView({
             })}
         </div>
 
-        <div className="ledger-cols" data-cols={enabledPlatforms.length} style={platColsStyle}>
+        <div className="ledger-cols" data-grid-cols={gridCols}>
           {enabledPlatforms.map((pid) => {
             const pm = PLATFORM_META[pid];
             const b = agg.byP[pid];
@@ -472,7 +462,7 @@ export function OverviewView({
                     <Sparkline
                       values={sparklines[pid]}
                       color={pm.cssVar}
-                      width={enabledPlatforms.length >= 7 ? 42 : 52}
+                      width={gridCols >= 5 ? 46 : 52}
                       height={18}
                     />
                   </div>

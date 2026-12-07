@@ -457,6 +457,12 @@ export function detectModelFamily(modelName: string, fallback: PlatformId): Plat
   return fallback;
 }
 
+/** 计算平台网格每行列数：每行最多 5 列，超过 5 个按最少行数均分 */
+export function platformGridCols(count: number): number {
+  if (count <= 1) return 1;
+  return Math.ceil(count / Math.ceil(count / 5));
+}
+
 /** 按同家族内的模型数量自适应抽取阶度（模型少时拉开阶差，模型多时平滑过渡） */
 export function pickFamilyShade(
   family: PlatformId,

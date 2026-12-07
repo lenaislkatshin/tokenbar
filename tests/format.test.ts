@@ -15,6 +15,7 @@ import {
   fmtUSDAxis,
   fmtUSDCompact,
   PLATFORM_META,
+  platformGridCols,
   resolveActiveSeriesKeys,
   resolveEnabledPlatforms,
   STACK_ORDER,
@@ -188,5 +189,12 @@ describe("format 工具函数", () => {
     assert.equal(fmtDurationAxis(30), "30m");
     assert.equal(fmtDurationAxis(60), "1h");
     assert.equal(fmtDurationAxis(90), "1.5h");
+  });
+
+  it("平台网格列数在 1–12 个平台下每行不超过 5 列且尽量均衡", () => {
+    assert.deepEqual(
+      [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12].map(platformGridCols),
+      [1, 2, 3, 4, 5, 3, 4, 4, 5, 5, 4, 4]
+    );
   });
 });

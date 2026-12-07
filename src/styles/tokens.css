@@ -808,57 +808,27 @@ select {
   color: var(--muted-data);
 }
 
-/* 头版数字舞台：按已启用平台数量与下方分栏共享网格轨线，上下竖线严丝合缝 */
+/* 顶部核心指标区（一主三副）：与下方平台网格共用列数和 20px 列间距，主分隔线精确对齐 */
 .hero-ledger {
   display: grid;
-  grid-template-columns: repeat(6, minmax(0, 1fr));
+  grid-template-columns: repeat(4, minmax(0, 1fr));
   column-gap: 20px;
   align-items: stretch;
 }
-.hero-ledger[data-cols="7"] {
-  grid-template-columns: repeat(7, minmax(0, 1fr));
-  column-gap: 16px;
+.hero-ledger[data-grid-cols="3"] {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
 }
-.hero-ledger[data-cols="8"] {
-  grid-template-columns: repeat(8, minmax(0, 1fr));
-  column-gap: 16px;
-}
-.hero-ledger[data-cols="5"] {
+.hero-ledger[data-grid-cols="5"] {
   grid-template-columns: repeat(5, minmax(0, 1fr));
 }
-/* 平台不足 5 个时无法与下方平台列对齐，总计格与 4 个指标各占一格 */
-.hero-ledger[data-cols="4"],
-.hero-ledger[data-cols="3"],
-.hero-ledger[data-cols="2"],
-.hero-ledger[data-cols="1"] {
-  grid-template-columns: minmax(190px, 1.35fr) repeat(4, minmax(0, 1fr));
-}
 
-/* 总计格占"平台数 - 4"列，右侧 4 个指标与下方平台列逐列对齐 */
 .hero-lead {
-  grid-column: span 2;
+  grid-column: span 1;
   display: grid;
   grid-template-rows: 18px 40px;
   align-items: center;
   row-gap: 6px;
   min-width: 0;
-}
-.hero-ledger[data-cols="7"] .hero-lead {
-  grid-column: span 3;
-}
-.hero-ledger[data-cols="8"] .hero-lead {
-  grid-column: span 4;
-}
-.hero-ledger[data-cols="7"] .kpi-col::before,
-.hero-ledger[data-cols="8"] .kpi-col::before {
-  left: -8px;
-}
-.hero-ledger[data-cols="5"] .hero-lead,
-.hero-ledger[data-cols="4"] .hero-lead,
-.hero-ledger[data-cols="3"] .hero-lead,
-.hero-ledger[data-cols="2"] .hero-lead,
-.hero-ledger[data-cols="1"] .hero-lead {
-  grid-column: span 1;
 }
 
 .kicker {
@@ -884,8 +854,29 @@ select {
   font-weight: 600;
 }
 
+/* 右侧三项次级指标容器：默认跨 3 列（4 列时与下方逐列对齐），3/5 列时仅保留最左主分隔线 */
 .kpi-columns {
-  display: contents;
+  grid-column: span 3;
+  position: relative;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  column-gap: 20px;
+  min-width: 0;
+}
+.kpi-columns::before {
+  content: "";
+  position: absolute;
+  left: -10px;
+  top: 0;
+  bottom: 0;
+  width: 1px;
+  background: var(--line);
+}
+.hero-ledger[data-grid-cols="3"] .kpi-columns {
+  grid-column: span 2;
+}
+.hero-ledger[data-grid-cols="5"] .kpi-columns {
+  grid-column: span 4;
 }
 
 .kpi-col {
@@ -898,7 +889,7 @@ select {
   row-gap: 6px;
   min-width: 0;
 }
-.kpi-col::before {
+.kpi-col + .kpi-col::before {
   content: "";
   position: absolute;
   left: -10px;
@@ -906,6 +897,11 @@ select {
   bottom: 0;
   width: 1px;
   background: var(--line);
+}
+/* 3 列与 5 列时右侧三项均分剩余宽度，隐藏内部竖线避免与下方平台列线错位 */
+.hero-ledger[data-grid-cols="3"] .kpi-col + .kpi-col::before,
+.hero-ledger[data-grid-cols="5"] .kpi-col + .kpi-col::before {
+  display: none;
 }
 .kpi-label {
   font-size: 12px;
@@ -917,7 +913,7 @@ select {
 }
 .kpi-val {
   font-family: var(--display);
-  /* 随列宽缩放，保证 7 列对齐时金额也能完整显示 */
+  /* 随列宽自适应缩放，保证窄窗口下大额金额也能完整显示 */
   font-size: clamp(18px, 16.5cqi, 27px);
   font-weight: 600;
   letter-spacing: -0.024em;
@@ -957,20 +953,25 @@ select {
   opacity: 0.26;
 }
 
-/* 实时动态页：全宽动态平台分栏（紧贴比例直尺下方，与上方轨线完全对齐） */
+/* 实时动态页：全宽动态平台分栏（紧贴比例条下方，与顶部指标共用网格列数） */
 .live-plat-strip {
   display: grid;
-  grid-template-columns: repeat(var(--plat-cols, 7), minmax(0, 1fr));
+  grid-template-columns: repeat(4, minmax(0, 1fr));
   column-gap: 20px;
+  row-gap: 10px;
   margin-top: 8px;
 }
-.live-plat-strip[data-cols="7"],
-.live-plat-strip[data-cols="8"] {
-  column-gap: 16px;
+.live-plat-strip[data-grid-cols="1"] {
+  grid-template-columns: minmax(0, 1fr);
 }
-.live-plat-strip[data-cols="7"] .live-plat-cell + .live-plat-cell::before,
-.live-plat-strip[data-cols="8"] .live-plat-cell + .live-plat-cell::before {
-  left: -8px;
+.live-plat-strip[data-grid-cols="2"] {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+.live-plat-strip[data-grid-cols="3"] {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+.live-plat-strip[data-grid-cols="5"] {
+  grid-template-columns: repeat(5, minmax(0, 1fr));
 }
 .live-plat-cell {
   position: relative;
@@ -985,6 +986,12 @@ select {
   bottom: 2px;
   width: 1px;
   background: var(--line);
+}
+.live-plat-strip[data-grid-cols="2"] > .live-plat-cell + .live-plat-cell:nth-child(2n + 1)::before,
+.live-plat-strip[data-grid-cols="3"] > .live-plat-cell + .live-plat-cell:nth-child(3n + 1)::before,
+.live-plat-strip[data-grid-cols="4"] > .live-plat-cell + .live-plat-cell:nth-child(4n + 1)::before,
+.live-plat-strip[data-grid-cols="5"] > .live-plat-cell + .live-plat-cell:nth-child(5n + 1)::before {
+  display: none;
 }
 .live-plat-btn {
   border: 0;
@@ -1069,16 +1076,21 @@ select {
 
 .ledger-cols {
   display: grid;
-  grid-template-columns: repeat(var(--plat-cols, 7), minmax(0, 1fr));
+  grid-template-columns: repeat(4, minmax(0, 1fr));
   column-gap: 20px;
+  row-gap: 14px;
 }
-.ledger-cols[data-cols="7"],
-.ledger-cols[data-cols="8"] {
-  column-gap: 16px;
+.ledger-cols[data-grid-cols="1"] {
+  grid-template-columns: minmax(0, 1fr);
 }
-.ledger-cols[data-cols="7"] > .lcol + .lcol::before,
-.ledger-cols[data-cols="8"] > .lcol + .lcol::before {
-  left: -8px;
+.ledger-cols[data-grid-cols="2"] {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+.ledger-cols[data-grid-cols="3"] {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+.ledger-cols[data-grid-cols="5"] {
+  grid-template-columns: repeat(5, minmax(0, 1fr));
 }
 .ledger-cols > .lcol {
   position: relative;
@@ -1094,102 +1106,35 @@ select {
   width: 1px;
   background: var(--line);
 }
-
-/* 八个平台时每格更窄，提前折成两行四格 */
-@media (max-width: 1440px) {
-  .live-plat-strip[data-cols="8"] {
-    grid-template-columns: repeat(4, minmax(0, 1fr));
-    column-gap: 20px;
-    row-gap: 10px;
-  }
-  .live-plat-strip[data-cols="8"] .live-plat-cell + .live-plat-cell::before {
-    left: -10px;
-  }
-  .live-plat-strip[data-cols="8"] .live-plat-cell:nth-child(5)::before {
-    display: none;
-  }
+.ledger-cols[data-grid-cols="2"] > .lcol + .lcol:nth-child(2n + 1)::before,
+.ledger-cols[data-grid-cols="3"] > .lcol + .lcol:nth-child(3n + 1)::before,
+.ledger-cols[data-grid-cols="4"] > .lcol + .lcol:nth-child(4n + 1)::before,
+.ledger-cols[data-grid-cols="5"] > .lcol + .lcol:nth-child(5n + 1)::before {
+  display: none;
 }
 
-@media (max-width: 1280px) {
-  .live-plat-strip[data-cols="7"] {
-    grid-template-columns: repeat(4, minmax(0, 1fr));
-    column-gap: 20px;
-    row-gap: 10px;
-  }
-  .live-plat-strip[data-cols="7"] .live-plat-cell + .live-plat-cell::before {
-    left: -10px;
-  }
-  .live-plat-strip[data-cols="7"] .live-plat-cell:nth-child(5)::before {
-    display: none;
-  }
-}
-
-@media (max-width: 1220px) {
-  .live-plat-strip[data-cols="6"],
-  .live-plat-strip[data-cols="5"] {
+/* 窗口窄于 1120px 时将 5 列折为 3 列，避免单格过窄并保持主分隔线对齐 */
+@media (max-width: 1120px) {
+  .hero-ledger[data-grid-cols="5"] {
     grid-template-columns: repeat(3, minmax(0, 1fr));
-    row-gap: 10px;
   }
-  .live-plat-strip[data-cols="6"] .live-plat-cell:nth-child(4)::before,
-  .live-plat-strip[data-cols="5"] .live-plat-cell:nth-child(4)::before {
-    display: none;
+  .hero-ledger[data-grid-cols="5"] .kpi-columns {
+    grid-column: span 2;
   }
-}
-
-/* 平台列宽不足 120px 时：总计格与 4 个指标排成一行，平台卡片折行。八个平台在 1340px 以下即不足 */
-@media (max-width: 1340px) {
-  .hero-ledger[data-cols="8"] {
-    grid-template-columns: minmax(0, 1.35fr) repeat(4, minmax(0, 1fr));
-    column-gap: 20px;
-  }
-  .hero-ledger[data-cols="8"] .hero-lead {
-    grid-column: span 1;
-  }
-  .hero-ledger[data-cols="8"] .kpi-col::before {
-    left: -10px;
-  }
-  .ledger-cols[data-cols="8"] {
-    grid-template-columns: repeat(4, minmax(0, 1fr));
-    column-gap: 20px;
-    row-gap: 14px;
-  }
-  .ledger-cols[data-cols="8"] > .lcol + .lcol::before {
-    left: -10px;
-  }
-  .ledger-cols[data-cols="8"] > .lcol:nth-child(5)::before {
-    display: none;
-  }
-}
-
-@media (max-width: 1180px) {
-  .hero-ledger[data-cols] {
-    grid-template-columns: minmax(0, 1.35fr) repeat(4, minmax(0, 1fr));
-    column-gap: 20px;
-  }
-  .hero-ledger[data-cols] .hero-lead {
-    grid-column: span 1;
-  }
-  .hero-ledger[data-cols] .kpi-col::before {
-    left: -10px;
-  }
-  .ledger-cols[data-cols="7"] {
-    grid-template-columns: repeat(4, minmax(0, 1fr));
-    column-gap: 20px;
-    row-gap: 14px;
-  }
-  .ledger-cols[data-cols="7"] > .lcol + .lcol::before {
-    left: -10px;
-  }
-  .ledger-cols[data-cols="7"] > .lcol:nth-child(5)::before {
-    display: none;
-  }
-  .ledger-cols[data-cols="6"],
-  .ledger-cols[data-cols="5"] {
+  .ledger-cols[data-grid-cols="5"],
+  .live-plat-strip[data-grid-cols="5"] {
     grid-template-columns: repeat(3, minmax(0, 1fr));
-    row-gap: 14px;
   }
-  .ledger-cols[data-cols="6"] > .lcol:nth-child(4)::before,
-  .ledger-cols[data-cols="5"] > .lcol:nth-child(4)::before {
+  .ledger-cols[data-grid-cols="5"] > .lcol + .lcol:nth-child(5n + 1)::before,
+  .live-plat-strip[data-grid-cols="5"]
+    > .live-plat-cell
+    + .live-plat-cell:nth-child(5n + 1)::before {
+    display: block;
+  }
+  .ledger-cols[data-grid-cols="5"] > .lcol + .lcol:nth-child(3n + 1)::before,
+  .live-plat-strip[data-grid-cols="5"]
+    > .live-plat-cell
+    + .live-plat-cell:nth-child(3n + 1)::before {
     display: none;
   }
 }
@@ -2206,18 +2151,6 @@ tfoot td {
   .split-2,
   .split-3 {
     grid-template-columns: 1fr;
-  }
-  .live-plat-strip[data-cols="7"],
-  .live-plat-strip[data-cols="8"] {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-  .live-plat-strip[data-cols="7"] .live-plat-cell:nth-child(5)::before,
-  .live-plat-strip[data-cols="8"] .live-plat-cell:nth-child(5)::before {
-    display: block;
-  }
-  .live-plat-strip[data-cols="7"] .live-plat-cell:nth-child(odd)::before,
-  .live-plat-strip[data-cols="8"] .live-plat-cell:nth-child(odd)::before {
-    display: none;
   }
   .ribbon-cols {
     grid-template-columns: repeat(2, minmax(0, 1fr));

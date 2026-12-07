@@ -1,4 +1,4 @@
-import { CSSProperties, useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { ArrowRight } from "lucide-react";
 import { DashboardSnapshot, PlatformFilter, PlatformId } from "../types";
 import {
@@ -12,6 +12,7 @@ import {
   fmtUSD,
   fmtUSDAxis,
   PLATFORM_META,
+  platformGridCols,
   resolveEnabledPlatforms,
   shortProject,
 } from "../utils/format";
@@ -164,7 +165,7 @@ export function LiveView({ data, onNavigate }: LiveViewProps) {
     [enabledPlatforms]
   );
   const lastEventTs = enabledEvents[0]?.ts_ms ?? null;
-  const platColsStyle = { "--plat-cols": enabledPlatforms.length } as CSSProperties;
+  const gridCols = platformGridCols(enabledPlatforms.length);
 
   return (
     <div className="sheet">
@@ -193,7 +194,7 @@ export function LiveView({ data, onNavigate }: LiveViewProps) {
       </div>
 
       <section className="band band-tight">
-        <div className="hero-ledger" data-cols={enabledPlatforms.length}>
+        <div className="hero-ledger" data-grid-cols={gridCols}>
           <div
             className="hero-lead"
             {...tip.bind(
@@ -328,11 +329,7 @@ export function LiveView({ data, onNavigate }: LiveViewProps) {
         </div>
 
         {effectivePlatFilter === "all" ? (
-          <div
-            className="live-plat-strip"
-            data-cols={enabledPlatforms.length}
-            style={platColsStyle}
-          >
+          <div className="live-plat-strip" data-grid-cols={gridCols}>
             {enabledPlatforms.map((p) => {
               const pm = PLATFORM_META[p];
               const tok = live.today_tokens_by_platform[p];
