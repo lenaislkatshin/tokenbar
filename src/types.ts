@@ -33,6 +33,7 @@ export interface PricingTable {
 }
 
 export type TrayMode = "today" | "icon_only";
+export type ThemeChoice = "system" | "light" | "dark";
 
 export interface AppPreferences {
   tray_mode: TrayMode;
@@ -91,13 +92,9 @@ export interface LiveSessionItem {
 
 export interface LiveTelemetry {
   today_date: string;
-  today_cost: number;
-  today_requests: number;
-  today_tokens: number;
   today_by_platform: PlatformMap<number>;
   today_tokens_by_platform: PlatformMap<number>;
   today_requests_by_platform: PlatformMap<number>;
-  last_event_ts_ms: number | null;
   rolling_24h: RollingSlot[];
   recent_events: LiveEventItem[];
   active_sessions: LiveSessionItem[];
@@ -155,9 +152,6 @@ export interface RangeCountMap {
 }
 
 export interface SummaryData {
-  days: number;
-  range_start: string;
-  range_end: string;
   d90_start: string;
   d30_start: string;
   week_start: string;
@@ -215,7 +209,6 @@ export type AgUsageRow = readonly [
 
 export interface AntigravityDetail {
   first_day: string;
-  today: string;
   day_count: number;
   projects: string[];
   models: string[];
@@ -265,7 +258,6 @@ export type CodexUsageRow = readonly [
 
 export interface CodexDetail {
   first_day: string;
-  today: string;
   day_count: number;
   projects: string[];
   models: string[];
@@ -319,7 +311,6 @@ export type ClaudeUsageRow = readonly [
 
 export interface ClaudeDetail {
   first_day: string;
-  today: string;
   day_count: number;
   projects: string[];
   models: string[];
@@ -378,7 +369,6 @@ export type ZcodeUsageRow = readonly [
 
 export interface ZcodeDetail {
   first_day: string;
-  today: string;
   day_count: number;
   projects: string[];
   models: string[];
@@ -430,7 +420,6 @@ export type DshUsageRow = readonly [
 
 export interface DshDetail {
   first_day: string;
-  today: string;
   day_count: number;
   projects: string[];
   models: string[];
@@ -486,7 +475,6 @@ export type ThinkingUsageRow = readonly [
 /** Grok Build、Kimi Code 与 MiniMax Code 共用的深度专项数据 */
 export interface ThinkingAgentDetail {
   first_day: string;
-  today: string;
   day_count: number;
   projects: string[];
   models: string[];

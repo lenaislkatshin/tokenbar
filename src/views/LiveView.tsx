@@ -435,7 +435,7 @@ export function LiveView({ data, onNavigate }: LiveViewProps) {
           trimEmptyEdges={false}
           seriesNoun="平台"
           showLegend
-          emptyText="过去 24 小时暂无调用"
+          emptyText="过去 24 小时暂无请求"
         />
       </section>
 
@@ -509,11 +509,11 @@ export function LiveView({ data, onNavigate }: LiveViewProps) {
 
       <section className="band">
         <div className="band-head">
-          <h2 className="band-title">调用流水</h2>
+          <h2 className="band-title">请求流水</h2>
           <span className="band-meta num">{filteredEvents.length}</span>
         </div>
         {filteredEvents.length === 0 ? (
-          <div className="empty-note">暂无调用流水</div>
+          <div className="empty-note">暂无请求流水</div>
         ) : (
           <div>
             <div className="event-row head-row">

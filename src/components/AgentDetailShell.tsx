@@ -1,5 +1,5 @@
 import { ReactNode, useMemo, useState } from "react";
-import { PlatformId, RangeKey } from "../types";
+import { BaseSessionRow, PlatformId, RangeKey } from "../types";
 import {
   AxisScaleMode,
   fmtDuration,
@@ -31,6 +31,38 @@ export type AgentMetricId = "tokens" | "cost" | "reqs" | "prompts" | "active";
 export type AgentSessSort = "tokens" | "cost" | "recent" | "reqs" | "active";
 
 const DEFAULT_SESSION_LIMIT = 80;
+
+/** 平台专项页统一会话范围筛选、关键词过滤与排序 */
+export function filterAndSortSessions<T extends BaseSessionRow>(
+  sessions: T[],
+  projects: string[],
+  params: {
+    range: DetailRangeId;
+    activeSessSet: Set<number>;
+    search: string;
+    sort: AgentSessSort;
+    tokensOf: (s: T) => number;
+    reqsOf: (s: T) => number;
+  }
+): T[] {
+  const q = params.search.trim().toLowerCase();
+  return sessions
+    .filter((s, idx) => {
+      if (params.range !== "all" && !params.activeSessSet.has(idx)) return false;
+      if (!q) return true;
+      const proj = (projects[s.proj_idx] || "").toLowerCase();
+      return proj.includes(q) || s.title.toLowerCase().includes(q);
+    })
+    .sort((a, b) => {
+      if (params.sort === "tokens") return params.tokensOf(b) - params.tokensOf(a);
+      if (params.sort === "recent") {
+        return b.day_idx - a.day_idx || b.hour - a.hour || b.minute - a.minute;
+      }
+      if (params.sort === "reqs") return params.reqsOf(b) - params.reqsOf(a);
+      if (params.sort === "active") return b.active_min - a.active_min;
+      return b.cost - a.cost;
+    });
+}
 
 /** 平台专项页统一筛选与排序状态 Hook */
 export function useAgentDetailState<TTokMode extends string>(

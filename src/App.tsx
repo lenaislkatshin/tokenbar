@@ -14,8 +14,17 @@ import {
   PreferencesPatch,
   PricingTable,
   RangeKey,
+  ThemeChoice,
 } from "./types";
-import { fmtInt, fmtTok, fmtUSD, PLATFORM_META, resolveEnabledPlatforms } from "./utils/format";
+import {
+  fmtInt,
+  fmtTok,
+  fmtUSD,
+  PLATFORM_META,
+  readSavedTheme,
+  resolveEnabledPlatforms,
+  THEME_STORAGE_KEY,
+} from "./utils/format";
 import { AnimatedNumber } from "./components/AnimatedNumber";
 import { PlatformLogo } from "./components/PlatformLogo";
 import { TipCard, TipLine, useTip } from "./components/Tooltip";
@@ -28,7 +37,7 @@ import { ClaudeView } from "./views/ClaudeView";
 import { ZcodeView } from "./views/ZcodeView";
 import { DshView } from "./views/DshView";
 import { ThinkingAgentView } from "./views/ThinkingAgentView";
-import { SettingsModal, ThemeChoice } from "./views/SettingsModal";
+import { SettingsModal } from "./views/SettingsModal";
 
 type NavView =
   | "overview"
@@ -73,10 +82,7 @@ export function App() {
   const [refreshing, setRefreshing] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [autostart, setAutostart] = useState(false);
-  const [theme, setTheme] = useState<ThemeChoice>(() => {
-    const saved = localStorage.getItem("tokenbar-theme");
-    return saved === "light" || saved === "dark" || saved === "system" ? saved : "system";
-  });
+  const [theme, setTheme] = useState<ThemeChoice>(readSavedTheme);
   const [systemDark, setSystemDark] = useState(
     () => window.matchMedia("(prefers-color-scheme: dark)").matches
   );
@@ -156,7 +162,7 @@ export function App() {
     }
     themeInitializedRef.current = true;
     root.setAttribute("data-theme", isDark ? "dark" : "light");
-    localStorage.setItem("tokenbar-theme", theme);
+    localStorage.setItem(THEME_STORAGE_KEY, theme);
   }, [theme, isDark]);
 
   useEffect(() => {

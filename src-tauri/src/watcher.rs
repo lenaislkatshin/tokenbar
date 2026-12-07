@@ -47,6 +47,9 @@ fn is_usage_file(path: &Path) -> bool {
         // Grok Build 在轮次结束时整体重写这两个会话文件
         "/usage.json",
         "/summary.json",
+        // Kimi Code 会话元数据与延迟日志
+        "/state.json",
+        "/kimi-code.log",
     ]
     .iter()
     .any(|ext| s.ends_with(ext))

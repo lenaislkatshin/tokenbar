@@ -1,7 +1,7 @@
 use super::common::{
     build_ranked_index, compute_active_minutes, day_offset, fallback_session_title, file_sig,
-    find_first_day, list_files, resolve_project_root, round1, round2, round4, top_key_stable,
-    valid_agg_duration_ms, FileSig,
+    find_first_day, list_files, read_maybe_zstd_text, resolve_project_root, round1, round2, round4,
+    top_key_stable, valid_agg_duration_ms, FileSig,
 };
 use super::UnifiedEvent;
 use crate::models::{CodexDetail, CodexSessionRow, CodexUsageRow};
@@ -10,7 +10,6 @@ use chrono::{DateTime, Local, NaiveDate, TimeZone, Timelike};
 use rayon::prelude::*;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
-use std::io::Cursor;
 use std::path::{Path, PathBuf};
 
 pub const EFFORT_ORDER: [&str; 7] = ["low", "medium", "high", "xhigh", "ultra", "max", "未记录"];
@@ -124,7 +123,7 @@ fn entry_label(originator: &str, thread_source: &str) -> String {
     }
 }
 
-fn extract_human_text(pl: &serde_json::Value) -> String {
+fn extract_human_text(pl: &serde_json::Map<String, serde_json::Value>) -> String {
     let mut parts: Vec<&str> = Vec::new();
     match pl.get("content") {
         Some(serde_json::Value::String(s)) => parts.push(s.as_str()),
@@ -153,17 +152,6 @@ fn extract_human_text(pl: &serde_json::Value) -> String {
     }
     let collapsed: String = trimmed.split_whitespace().collect::<Vec<_>>().join(" ");
     collapsed.chars().take(120).collect()
-}
-
-fn read_codex_text(path: &Path) -> Option<String> {
-    let name = path.file_name()?.to_string_lossy();
-    let raw = fs::read(path).ok()?;
-    if name.ends_with(".jsonl.zst") {
-        let decoded = zstd::stream::decode_all(Cursor::new(raw)).ok()?;
-        Some(String::from_utf8_lossy(&decoded).into_owned())
-    } else {
-        Some(String::from_utf8_lossy(&raw).into_owned())
-    }
 }
 
 fn parse_ts_ms(ts_str: &str) -> Option<i64> {
@@ -406,8 +394,7 @@ pub(crate) fn parse_codex_text(
                         tc_last_model_ms = None;
                     }
                     if title.is_empty() {
-                        let pl_val = serde_json::Value::Object(pl.clone());
-                        let txt = extract_human_text(&pl_val);
+                        let txt = extract_human_text(pl);
                         if !txt.is_empty() {
                             title = txt;
                         }
@@ -566,7 +553,7 @@ pub(crate) fn parse_codex_text(
 }
 
 fn parse_single_file(path: &Path, sig: FileSig, home: &Path) -> Option<ParsedCodexFile> {
-    let text = read_codex_text(path)?;
+    let text = read_maybe_zstd_text(path)?;
     Some(parse_codex_text(&text, sid_from_path(path), sig, home))
 }
 
@@ -667,7 +654,7 @@ pub fn sync_and_aggregate(
         HashMap::new();
     let mut prompts_map: HashMap<(String, u32, String, String), u64> = HashMap::new();
     let mut tools_map: HashMap<(String, String, String), u64> = HashMap::new();
-    // events[day] = (auto_review, compactions, aborts, long_ctx)
+    // 按日运行事件：(自动审查, 上下文压缩, 回合中止, 长上下文)
     let mut events_map: BTreeMap<String, (u64, u64, u64, u64)> = BTreeMap::new();
     let mut session_days: HashSet<(String, String)> = HashSet::new();
     let mut activity: Vec<(i64, String, String)> = Vec::new();
@@ -882,7 +869,12 @@ pub fn sync_and_aggregate(
         .into_values()
         .filter(|s| s.start_ts.is_some() && (s.requests > 0 || s.prompts > 0))
         .collect();
-    valid_sessions.sort_by_key(|s| s.start_ts.unwrap_or(0));
+    valid_sessions.sort_by(|a, b| {
+        a.start_ts
+            .unwrap_or(0)
+            .cmp(&b.start_ts.unwrap_or(0))
+            .then_with(|| a.id.cmp(&b.id))
+    });
 
     let first_day = find_first_day(
         today,
@@ -890,7 +882,8 @@ pub fn sync_and_aggregate(
             .keys()
             .map(|k| k.0.as_str())
             .chain(prompts_map.keys().map(|k| k.0.as_str()))
-            .chain(tools_map.keys().map(|k| k.0.as_str())),
+            .chain(tools_map.keys().map(|k| k.0.as_str()))
+            .chain(events_map.keys().map(String::as_str)),
     );
 
     let mut proj_score: HashMap<String, u64> = HashMap::new();
@@ -1056,7 +1049,6 @@ pub fn sync_and_aggregate(
 
     let detail = CodexDetail {
         first_day: first_day.format("%Y-%m-%d").to_string(),
-        today: today.format("%Y-%m-%d").to_string(),
         day_count: (today - first_day).num_days() + 1,
         projects,
         models,

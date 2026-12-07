@@ -2,7 +2,6 @@
   /* 中性白与墨：极克制的高对比中性体系 */
   --bg: #fafafa;
   --sidebar: #f4f4f4;
-  --surface: #fafafa;
   --surface-elev: #ffffff;
   --surface-2: #efefef;
   --surface-hover: #e6e6e6;
@@ -71,7 +70,6 @@
   --mm-5: #f5d5e0;
   --neu-1: #232529;
   --neu-2: #525760;
-  --neu-3: #838994;
   --neu-4: #bfc4cd;
   --live: #2f7d57;
   --warn: #9a6d2a;
@@ -95,7 +93,6 @@
 :root[data-theme="dark"] {
   --bg: #111214;
   --sidebar: #0c0d0f;
-  --surface: #111214;
   --surface-elev: #17191c;
   --surface-2: #1b1d21;
   --surface-hover: #23262b;
@@ -164,7 +161,6 @@
   --mm-5: #744456;
   --neu-1: #e4e2dc;
   --neu-2: #a8a6a0;
-  --neu-3: #75746f;
   --neu-4: #44454a;
   --live: #5ea882;
   --warn: #cca855;
@@ -2208,7 +2204,7 @@ tfoot td {
   }
 }
 
-/* ── 顶部菜单栏轻量 Popover 面板 ── */
+/* 顶部菜单栏轻量账本面板 */
 :root.tray-mode,
 :root.tray-mode body,
 :root.tray-mode #root {

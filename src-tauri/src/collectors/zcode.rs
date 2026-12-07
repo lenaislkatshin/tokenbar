@@ -1,22 +1,14 @@
 use super::common::{
-    build_ranked_index, compute_active_minutes, day_offset, fallback_session_title, file_meta_sig,
-    find_first_day, open_sqlite_readonly, resolve_project_root, round1, round2, round4,
-    should_replace_db_cache, top_key_stable, valid_agg_duration_ms, DbReadState, ReadonlyDb,
+    build_ranked_index, compute_active_minutes, day_offset, fallback_session_title, find_first_day,
+    open_sqlite_readonly, resolve_project_root, round1, round2, round4, should_replace_db_cache,
+    top_key_stable, valid_agg_duration_ms, DbReadState, ReadonlyDb, SqliteFileSig,
 };
 use super::UnifiedEvent;
 use crate::models::{ZcodeDetail, ZcodeSessionRow, ZcodeUsageRow};
 use crate::pricing::{CostBreakdown, PricingTable};
 use chrono::{Local, NaiveDate, TimeZone, Timelike};
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::path::{Path, PathBuf};
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ZcodeDbSig {
-    pub db_mtime_ms: u128,
-    pub db_size: u64,
-    pub wal_mtime_ms: u128,
-    pub wal_size: u64,
-}
+use std::path::Path;
 
 #[derive(Debug, Clone)]
 pub struct RawZcodeSession {
@@ -57,7 +49,7 @@ pub struct RawZcodeTool {
 
 #[derive(Debug, Clone)]
 pub struct ParsedZcodeDb {
-    pub sig: ZcodeDbSig,
+    pub sig: SqliteFileSig,
     /// 数据来自降级读取，可能缺少 WAL 中的最新写入
     pub degraded: bool,
     /// 待重读：降级读取的结果，或因降级读取而保留的上一次完整结果；即使文件签名未变也需要重读
@@ -111,7 +103,7 @@ fn tool_category(name: &str) -> &'static str {
     }
 }
 
-fn parse_db(db_path: &Path, sig: ZcodeDbSig, home: &Path) -> Option<ParsedZcodeDb> {
+fn parse_db(db_path: &Path, sig: SqliteFileSig, home: &Path) -> Option<ParsedZcodeDb> {
     let ReadonlyDb { conn, degraded } =
         open_sqlite_readonly(db_path, "SELECT count(*) FROM session")?;
 
@@ -377,15 +369,7 @@ pub fn sync_and_aggregate(
             }
         }
         Ok(true) => {
-            let wal_path = PathBuf::from(format!("{}-wal", db_path.display()));
-            let (db_mtime_ms, db_size) = file_meta_sig(&db_path);
-            let (wal_mtime_ms, wal_size) = file_meta_sig(&wal_path);
-            let sig = ZcodeDbSig {
-                db_mtime_ms,
-                db_size,
-                wal_mtime_ms,
-                wal_size,
-            };
+            let sig = SqliteFileSig::of(&db_path);
 
             let changed = cache.as_ref().is_none_or(|c| c.sig != sig || c.stale);
             if !changed && !force_reaggregate {
@@ -603,7 +587,7 @@ pub fn sync_and_aggregate(
         .into_values()
         .filter(|s| s.reqs > 0 || s.prompts > 0)
         .collect();
-    valid_sessions.sort_by_key(|s| s.start_ts);
+    valid_sessions.sort_by(|a, b| a.start_ts.cmp(&b.start_ts).then_with(|| a.id.cmp(&b.id)));
 
     let first_day = find_first_day(
         today,
@@ -754,7 +738,6 @@ pub fn sync_and_aggregate(
         events: unified_events,
         detail: ZcodeDetail {
             first_day: first_day.format("%Y-%m-%d").to_string(),
-            today: today.format("%Y-%m-%d").to_string(),
             day_count: (today - first_day).num_days() + 1,
             projects,
             models,
@@ -782,8 +765,7 @@ fn empty_result(today: NaiveDate) -> ZcodeAggregateResult {
     ZcodeAggregateResult {
         events: Vec::new(),
         detail: ZcodeDetail {
-            first_day: ts.clone(),
-            today: ts,
+            first_day: ts,
             day_count: 1,
             projects: Vec::new(),
             models: Vec::new(),
@@ -836,7 +818,7 @@ mod tests {
         let bad_db = dir.join("corrupt.sqlite");
         fs::write(&bad_db, b"not a sqlite file").unwrap();
 
-        let sig = ZcodeDbSig {
+        let sig = SqliteFileSig {
             db_mtime_ms: 1,
             db_size: 17,
             wal_mtime_ms: 0,
@@ -900,7 +882,7 @@ mod tests {
         .unwrap();
         drop(conn);
 
-        let sig = ZcodeDbSig {
+        let sig = SqliteFileSig {
             db_mtime_ms: 1,
             db_size: 1,
             wal_mtime_ms: 0,

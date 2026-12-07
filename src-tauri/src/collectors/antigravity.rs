@@ -764,7 +764,12 @@ pub fn sync_and_aggregate(
         .into_values()
         .filter(|s| s.start_ts.is_some() && (s.calls > 0 || s.prompts > 0))
         .collect();
-    valid_sessions.sort_by_key(|s| s.start_ts.unwrap_or(0));
+    valid_sessions.sort_by(|a, b| {
+        a.start_ts
+            .unwrap_or(0)
+            .cmp(&b.start_ts.unwrap_or(0))
+            .then_with(|| a.id.cmp(&b.id))
+    });
 
     let first_day = find_first_day(
         today,
@@ -772,7 +777,8 @@ pub fn sync_and_aggregate(
             .keys()
             .map(|k| k.0.as_str())
             .chain(prompts_map.keys().map(|k| k.0.as_str()))
-            .chain(tools_map.keys().map(|k| k.0.as_str())),
+            .chain(tools_map.keys().map(|k| k.0.as_str()))
+            .chain(events_map.keys().map(String::as_str)),
     );
 
     let mut proj_score: HashMap<String, u64> = HashMap::new();
@@ -923,7 +929,6 @@ pub fn sync_and_aggregate(
 
     let detail = AntigravityDetail {
         first_day: first_day.format("%Y-%m-%d").to_string(),
-        today: today.format("%Y-%m-%d").to_string(),
         day_count: (today - first_day).num_days() + 1,
         projects,
         models,

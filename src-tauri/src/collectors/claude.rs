@@ -587,7 +587,7 @@ pub fn sync_and_aggregate(
     let mut prompts_map: HashMap<(String, u32, String, String), u64> = HashMap::new();
     let mut lines_map: HashMap<(String, u32, String), (u64, u64)> = HashMap::new();
     let mut tools_map: HashMap<(String, String, String), u64> = HashMap::new();
-    // events[day] = [interrupts, api_errors, compactions, refusals, images]
+    // 按日运行事件：[中断, API 错误, 上下文压缩, 拒绝回退, 含截图提问]
     let mut events_map: BTreeMap<String, [u64; 5]> = BTreeMap::new();
     let mut session_days: HashSet<(String, String)> = HashSet::new();
     let mut activity: Vec<(i64, String, String)> = Vec::new();
@@ -972,7 +972,8 @@ pub fn sync_and_aggregate(
             .keys()
             .map(|k| k.0.as_str())
             .chain(usage_map.keys().map(|k| k.0.as_str()))
-            .chain(tools_map.keys().map(|k| k.0.as_str())),
+            .chain(tools_map.keys().map(|k| k.0.as_str()))
+            .chain(events_map.keys().map(String::as_str)),
     );
 
     let mut proj_score: HashMap<String, u64> = HashMap::new();
@@ -1192,7 +1193,6 @@ pub fn sync_and_aggregate(
 
     let detail = ClaudeDetail {
         first_day: first_day.format("%Y-%m-%d").to_string(),
-        today: today.format("%Y-%m-%d").to_string(),
         day_count: (today - first_day).num_days() + 1,
         projects: projects_disp,
         models: models_disp,

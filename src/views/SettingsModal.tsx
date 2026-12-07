@@ -1,12 +1,20 @@
 import { useEffect, useRef, useState } from "react";
 import { Plus, RotateCcw, Save, Trash2, X } from "lucide-react";
-import { DashboardSnapshot, PlatformId, PreferencesPatch, PricingTable, TrayMode } from "../types";
+import {
+  ClaudeRate,
+  DashboardSnapshot,
+  OpenAiRate,
+  PlatformId,
+  PreferencesPatch,
+  PricingTable,
+  StandardRate,
+  ThemeChoice,
+  TrayMode,
+} from "../types";
 import { ALL_PLATFORMS, PLATFORM_META, resolveEnabledPlatforms } from "../utils/format";
 import { SegmentedControl } from "../components/SegmentedControl";
 import { PlatformLogo } from "../components/PlatformLogo";
 import { useTip } from "../components/Tooltip";
-
-export type ThemeChoice = "system" | "light" | "dark";
 
 interface SettingsModalProps {
   open: boolean;
@@ -230,9 +238,55 @@ export function SettingsModal({
     });
   };
 
-  const renderSimpleTable = (
-    group: "gemini" | "zcode" | "deepseek" | "grok" | "kimi" | "minimax"
-  ) => (
+  type SimplePriceGroup = "gemini" | "zcode" | "deepseek" | "grok" | "kimi" | "minimax";
+
+  const updateSimpleField = (
+    group: SimplePriceGroup,
+    name: string,
+    field: keyof StandardRate,
+    raw: string
+  ) => {
+    const v = safeNonNeg(raw);
+    setDraft((p) => {
+      const n = structuredClone(p);
+      n[group][name][field] = v;
+      return n;
+    });
+  };
+
+  const updateOpenAiField = (name: string, field: keyof OpenAiRate, raw: string) => {
+    const v = field === "long_ctx" ? Math.round(safeNonNeg(raw)) * 1000 : safeNonNeg(raw);
+    setDraft((p) => {
+      const n = structuredClone(p);
+      n.openai[name][field] = v;
+      return n;
+    });
+  };
+
+  const updateClaudeField = (
+    name: string,
+    field: Exclude<keyof ClaudeRate, "display">,
+    raw: string
+  ) => {
+    const v = safeNonNeg(raw);
+    setDraft((p) => {
+      const n = structuredClone(p);
+      const cur = n.claude[name];
+      if (field === "input") {
+        const oldIn = cur.input;
+        const sync5 = Math.abs(cur.cache_write_5m - oldIn * 1.25) < 1e-6;
+        const sync1 = Math.abs(cur.cache_write_1h - oldIn * 2.0) < 1e-6;
+        cur.input = v;
+        if (sync5) cur.cache_write_5m = Number((v * 1.25).toFixed(4));
+        if (sync1) cur.cache_write_1h = Number((v * 2.0).toFixed(4));
+      } else {
+        cur[field] = v;
+      }
+      return n;
+    });
+  };
+
+  const renderSimpleTable = (group: SimplePriceGroup) => (
     <div className="table-wrap">
       <table>
         <thead>
@@ -257,14 +311,7 @@ export function SettingsModal({
                   step="0.05"
                   className="num price-input"
                   value={r.input}
-                  onChange={(e) => {
-                    const v = safeNonNeg(e.target.value);
-                    setDraft((p) => {
-                      const n = structuredClone(p);
-                      n[group][name].input = v;
-                      return n;
-                    });
-                  }}
+                  onChange={(e) => updateSimpleField(group, name, "input", e.target.value)}
                 />
               </td>
               <td>
@@ -274,14 +321,7 @@ export function SettingsModal({
                   step="0.001"
                   className="num price-input"
                   value={r.cache_read}
-                  onChange={(e) => {
-                    const v = safeNonNeg(e.target.value);
-                    setDraft((p) => {
-                      const n = structuredClone(p);
-                      n[group][name].cache_read = v;
-                      return n;
-                    });
-                  }}
+                  onChange={(e) => updateSimpleField(group, name, "cache_read", e.target.value)}
                 />
               </td>
               <td>
@@ -291,14 +331,7 @@ export function SettingsModal({
                   step="0.1"
                   className="num price-input"
                   value={r.output}
-                  onChange={(e) => {
-                    const v = safeNonNeg(e.target.value);
-                    setDraft((p) => {
-                      const n = structuredClone(p);
-                      n[group][name].output = v;
-                      return n;
-                    });
-                  }}
+                  onChange={(e) => updateSimpleField(group, name, "output", e.target.value)}
                 />
               </td>
               <td>
@@ -490,14 +523,7 @@ export function SettingsModal({
                             step="0.1"
                             className="num price-input"
                             value={r.input}
-                            onChange={(e) => {
-                              const v = safeNonNeg(e.target.value);
-                              setDraft((p) => {
-                                const n = structuredClone(p);
-                                n.openai[name].input = v;
-                                return n;
-                              });
-                            }}
+                            onChange={(e) => updateOpenAiField(name, "input", e.target.value)}
                           />
                         </td>
                         <td>
@@ -507,14 +533,7 @@ export function SettingsModal({
                             step="0.01"
                             className="num price-input"
                             value={r.cache_read}
-                            onChange={(e) => {
-                              const v = safeNonNeg(e.target.value);
-                              setDraft((p) => {
-                                const n = structuredClone(p);
-                                n.openai[name].cache_read = v;
-                                return n;
-                              });
-                            }}
+                            onChange={(e) => updateOpenAiField(name, "cache_read", e.target.value)}
                           />
                         </td>
                         <td>
@@ -524,14 +543,7 @@ export function SettingsModal({
                             step="0.1"
                             className="num price-input"
                             value={r.output}
-                            onChange={(e) => {
-                              const v = safeNonNeg(e.target.value);
-                              setDraft((p) => {
-                                const n = structuredClone(p);
-                                n.openai[name].output = v;
-                                return n;
-                              });
-                            }}
+                            onChange={(e) => updateOpenAiField(name, "output", e.target.value)}
                           />
                         </td>
                         <td>
@@ -541,14 +553,7 @@ export function SettingsModal({
                             step="1"
                             className="num price-input price-input-sm"
                             value={Math.round((r.long_ctx || 0) / 1000)}
-                            onChange={(e) => {
-                              const v = Math.round(safeNonNeg(e.target.value)) * 1000;
-                              setDraft((p) => {
-                                const n = structuredClone(p);
-                                n.openai[name].long_ctx = v;
-                                return n;
-                              });
-                            }}
+                            onChange={(e) => updateOpenAiField(name, "long_ctx", e.target.value)}
                           />
                         </td>
                         <td>
@@ -596,20 +601,7 @@ export function SettingsModal({
                             step="0.1"
                             className="num price-input price-input-sm"
                             value={r.input}
-                            onChange={(e) => {
-                              const v = safeNonNeg(e.target.value);
-                              setDraft((p) => {
-                                const n = structuredClone(p);
-                                const cur = n.claude[name];
-                                const oldIn = cur.input;
-                                const sync5 = Math.abs(cur.cache_write_5m - oldIn * 1.25) < 1e-6;
-                                const sync1 = Math.abs(cur.cache_write_1h - oldIn * 2.0) < 1e-6;
-                                cur.input = v;
-                                if (sync5) cur.cache_write_5m = Number((v * 1.25).toFixed(4));
-                                if (sync1) cur.cache_write_1h = Number((v * 2.0).toFixed(4));
-                                return n;
-                              });
-                            }}
+                            onChange={(e) => updateClaudeField(name, "input", e.target.value)}
                           />
                         </td>
                         <td>
@@ -619,14 +611,9 @@ export function SettingsModal({
                             step="0.05"
                             className="num price-input price-input-sm"
                             value={r.cache_write_5m}
-                            onChange={(e) => {
-                              const v = safeNonNeg(e.target.value);
-                              setDraft((p) => {
-                                const n = structuredClone(p);
-                                n.claude[name].cache_write_5m = v;
-                                return n;
-                              });
-                            }}
+                            onChange={(e) =>
+                              updateClaudeField(name, "cache_write_5m", e.target.value)
+                            }
                           />
                         </td>
                         <td>
@@ -636,14 +623,9 @@ export function SettingsModal({
                             step="0.1"
                             className="num price-input price-input-sm"
                             value={r.cache_write_1h}
-                            onChange={(e) => {
-                              const v = safeNonNeg(e.target.value);
-                              setDraft((p) => {
-                                const n = structuredClone(p);
-                                n.claude[name].cache_write_1h = v;
-                                return n;
-                              });
-                            }}
+                            onChange={(e) =>
+                              updateClaudeField(name, "cache_write_1h", e.target.value)
+                            }
                           />
                         </td>
                         <td>
@@ -653,14 +635,7 @@ export function SettingsModal({
                             step="0.01"
                             className="num price-input price-input-sm"
                             value={r.cache_read}
-                            onChange={(e) => {
-                              const v = safeNonNeg(e.target.value);
-                              setDraft((p) => {
-                                const n = structuredClone(p);
-                                n.claude[name].cache_read = v;
-                                return n;
-                              });
-                            }}
+                            onChange={(e) => updateClaudeField(name, "cache_read", e.target.value)}
                           />
                         </td>
                         <td>
@@ -670,14 +645,7 @@ export function SettingsModal({
                             step="0.1"
                             className="num price-input price-input-sm"
                             value={r.output}
-                            onChange={(e) => {
-                              const v = safeNonNeg(e.target.value);
-                              setDraft((p) => {
-                                const n = structuredClone(p);
-                                n.claude[name].output = v;
-                                return n;
-                              });
-                            }}
+                            onChange={(e) => updateClaudeField(name, "output", e.target.value)}
                           />
                         </td>
                         <td>

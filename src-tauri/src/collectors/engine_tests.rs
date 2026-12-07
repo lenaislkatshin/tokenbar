@@ -29,17 +29,21 @@ fn day_bucket<'a>(row: &'a SummaryDailyRow, platform: &str) -> &'a PlatformDayBu
     }
 }
 
-/// 专项页 usage 的总 Token 与速度样本（输出 Token, 耗时毫秒）
+/// 专项页 usage 的总请求数、总 Token 与速度样本（输出 Token, 耗时毫秒）
 macro_rules! usage_totals {
     ($rows:expr) => {
-        $rows.iter().fold((0u64, (0u64, 0u64)), |acc, u| {
+        $rows.iter().fold((0u64, 0u64, (0u64, 0u64)), |acc, u| {
             let (out, ms) = u.tps_sample();
-            (acc.0 + u.total_tokens(), (acc.1 .0 + out, acc.1 .1 + ms))
+            (
+                acc.0 + u.reqs(),
+                acc.1 + u.total_tokens(),
+                (acc.2 .0 + out, acc.2 .1 + ms),
+            )
         })
     };
 }
 
-fn detail_usage_totals(snap: &DashboardSnapshot, platform: &str) -> (u64, (u64, u64)) {
+fn detail_usage_totals(snap: &DashboardSnapshot, platform: &str) -> (u64, u64, (u64, u64)) {
     match platform {
         "antigravity" => usage_totals!(snap.antigravity.usage),
         "claude" => usage_totals!(snap.claude.usage),
@@ -69,22 +73,27 @@ fn daily_requests(snap: &DashboardSnapshot, platform: &str) -> u64 {
         .sum()
 }
 
-/// 校验每个平台的总览按日 Token、模型账单 `models["all"]` 与专项页 usage 三处口径一致，请求数与速度样本一致
+/// 校验每个平台的总览按日、模型账单 `models["all"]` 与专项页 usage 三处请求数、Token 与速度样本一致
 fn assert_snapshot_consistent(snap: &DashboardSnapshot) {
     for p in &PLATFORMS {
+        let daily_reqs = daily_requests(snap, p.id);
         let model_reqs: u64 = snap.summary.models["all"]
             .iter()
             .filter(|m| m.platform == p.id)
             .map(|m| m.n)
             .sum();
+        let (detail_reqs, detail_tok, detail_tps) = detail_usage_totals(snap, p.id);
         assert_eq!(
-            daily_requests(snap, p.id),
-            model_reqs,
+            daily_reqs, detail_reqs,
+            "{}：总览按日请求数与专项页不一致",
+            p.name
+        );
+        assert_eq!(
+            daily_reqs, model_reqs,
             "{}：总览按日请求数与模型账单不一致",
             p.name
         );
         let daily = daily_tokens(snap, p.id);
-        let (detail_tok, detail_tps) = detail_usage_totals(snap, p.id);
         let (model_tok, model_tps) = snap.summary.models["all"]
             .iter()
             .filter(|m| m.platform == p.id)
@@ -413,7 +422,7 @@ fn verify_fixture_home_consistency_and_cache_retention() {
         .unwrap()
         .format("%Y-%m-%d")
         .to_string();
-    assert_eq!(snap.summary.range_start, expected_start);
+    assert_eq!(snap.summary.daily.first().unwrap().d, expected_start);
     assert_eq!(snap.claude.projects, vec!["~/work/app"]);
     assert_eq!(snap.codex.sessions.len(), 1);
     assert_eq!(snap.dsh.projects, vec!["~/work/api"]);
@@ -653,8 +662,15 @@ fn verify_local_scan_consistency_and_speed() {
         snap2.summary.daily.len(),
         "slot rollover changed day range"
     );
+    let today_tokens = |snap: &DashboardSnapshot| -> u64 {
+        PLATFORMS
+            .iter()
+            .map(|p| *snap.live.today_tokens_by_platform.get(p.id))
+            .sum()
+    };
     assert_eq!(
-        snap_slot.live.today_tokens, snap2.live.today_tokens,
+        today_tokens(&snap_slot),
+        today_tokens(&snap2),
         "slot rollover rescanned files"
     );
 
@@ -670,11 +686,17 @@ fn verify_local_scan_consistency_and_speed() {
             format!("{}=${cost:.2}", p.name)
         })
         .collect();
+    let range_start = snap1
+        .summary
+        .daily
+        .first()
+        .map(|r| r.d.as_str())
+        .unwrap_or(&snap1.summary.today_date);
     println!(
         "[COLD {cold_ms}ms | WARM {warm_ms}ms] range={}..{} | {}",
-        snap1.summary.range_start,
-        snap1.summary.range_end,
+        range_start,
+        snap1.summary.today_date,
         costs.join(" | ")
     );
-    assert!(snap1.summary.days >= 1);
+    assert!(!snap1.summary.daily.is_empty());
 }

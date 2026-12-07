@@ -2,12 +2,18 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { ArrowUpRight, Power, RefreshCw } from "lucide-react";
-import { DashboardSnapshot, PlatformId, PreferencesPatch, TrayMode } from "../types";
-import { fmtInt, fmtTok, fmtUSD, PLATFORM_META, resolveEnabledPlatforms } from "../utils/format";
+import { DashboardSnapshot, PlatformId, PreferencesPatch, ThemeChoice, TrayMode } from "../types";
+import {
+  fmtInt,
+  fmtTok,
+  fmtUSD,
+  PLATFORM_META,
+  readSavedTheme,
+  resolveEnabledPlatforms,
+  THEME_STORAGE_KEY,
+} from "../utils/format";
 import { PlatformLogo } from "../components/PlatformLogo";
 import { TipLine, useTip } from "../components/Tooltip";
-
-type ThemeChoice = "system" | "light" | "dark";
 
 /** 面板内可重试的操作：首次读取快照、手动刷新、保存顶栏显示设置 */
 type TrayAction = "load" | "refresh" | "save";
@@ -21,11 +27,6 @@ const FAILURE_LABEL: Record<TrayAction, string> = {
 interface TrayFailure {
   action: TrayAction;
   detail: string;
-}
-
-function readSavedTheme(): ThemeChoice {
-  const saved = localStorage.getItem("tokenbar-theme");
-  return saved === "light" || saved === "dark" || saved === "system" ? saved : "system";
 }
 
 /** 顶部菜单栏轻量账本面板：展示今日汇总与各平台明细，点击直达主面板对应视图 */
@@ -77,7 +78,7 @@ export function TrayPopover() {
     const onSystemChange = (e: MediaQueryListEvent) => setSystemDark(e.matches);
     const syncTheme = () => setTheme(readSavedTheme());
     const onStorage = (e: StorageEvent) => {
-      if (e.key === "tokenbar-theme") syncTheme();
+      if (e.key === THEME_STORAGE_KEY) syncTheme();
     };
     mq.addEventListener("change", onSystemChange);
     window.addEventListener("storage", onStorage);

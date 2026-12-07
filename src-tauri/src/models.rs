@@ -82,16 +82,12 @@ pub struct DashboardSnapshot {
 #[derive(Debug, Clone, Serialize)]
 pub struct LiveTelemetry {
     pub today_date: String,
-    pub today_cost: f64,
-    pub today_requests: u64,
-    pub today_tokens: u64,
     pub today_by_platform: PlatformMap<f64>,
     pub today_tokens_by_platform: PlatformMap<u64>,
     pub today_requests_by_platform: PlatformMap<u64>,
-    pub last_event_ts_ms: Option<i64>,
     /// 最近 24 小时按 30 分钟分箱（固定 48 槽）
     pub rolling_24h: Vec<RollingSlot>,
-    /// 最近 60 条调用事件，按时间倒序
+    /// 最近 60 条请求事件，按时间倒序
     pub recent_events: Vec<LiveEventItem>,
     /// 今日各平台最新活跃会话
     pub active_sessions: Vec<LiveSessionItem>,
@@ -148,9 +144,6 @@ pub struct LiveSessionItem {
 /// 各平台统一总览数据
 #[derive(Debug, Clone, Serialize)]
 pub struct SummaryData {
-    pub days: usize,
-    pub range_start: String,
-    pub range_end: String,
     pub d90_start: String,
     pub d30_start: String,
     pub week_start: String,
@@ -251,6 +244,9 @@ pub struct AgUsageRow(
 );
 
 impl AgUsageRow {
+    pub fn reqs(&self) -> u64 {
+        self.5
+    }
     pub fn total_tokens(&self) -> u64 {
         self.6 + self.7 + self.8
     }
@@ -263,7 +259,6 @@ impl AgUsageRow {
 #[derive(Debug, Clone, Serialize)]
 pub struct AntigravityDetail {
     pub first_day: String,
-    pub today: String,
     pub day_count: i64,
     pub projects: Vec<String>,
     pub models: Vec<String>,
@@ -323,6 +318,9 @@ pub struct CodexUsageRow(
 );
 
 impl CodexUsageRow {
+    pub fn reqs(&self) -> u64 {
+        self.5
+    }
     pub fn total_tokens(&self) -> u64 {
         self.6 + self.7 + self.8 + self.9
     }
@@ -335,7 +333,6 @@ impl CodexUsageRow {
 #[derive(Debug, Clone, Serialize)]
 pub struct CodexDetail {
     pub first_day: String,
-    pub today: String,
     pub day_count: i64,
     pub projects: Vec<String>,
     pub models: Vec<String>,
@@ -396,6 +393,9 @@ pub struct ClaudeUsageRow(
 );
 
 impl ClaudeUsageRow {
+    pub fn reqs(&self) -> u64 {
+        self.4
+    }
     pub fn total_tokens(&self) -> u64 {
         self.5 + self.6 + self.7 + self.8 + self.9
     }
@@ -408,7 +408,6 @@ impl ClaudeUsageRow {
 #[derive(Debug, Clone, Serialize)]
 pub struct ClaudeDetail {
     pub first_day: String,
-    pub today: String,
     pub day_count: i64,
     pub projects: Vec<String>,
     pub models: Vec<String>,
@@ -485,7 +484,6 @@ impl ZcodeUsageRow {
 #[derive(Debug, Clone, Serialize)]
 pub struct ZcodeDetail {
     pub first_day: String,
-    pub today: String,
     pub day_count: i64,
     pub projects: Vec<String>,
     pub models: Vec<String>,
@@ -562,7 +560,6 @@ impl DshUsageRow {
 #[derive(Debug, Clone, Serialize)]
 pub struct DshDetail {
     pub first_day: String,
-    pub today: String,
     pub day_count: i64,
     pub projects: Vec<String>,
     pub models: Vec<String>,
@@ -572,7 +569,7 @@ pub struct DshDetail {
     pub prompts: Vec<(i64, u32, usize, u64)>,
     pub active: Vec<(i64, u32, usize, f64)>,
     pub tool_calls: Vec<(i64, usize, usize, u64)>,
-    /// [dayIdx, retries, compactions, aborts, errors]
+    /// 按日运行事件：[dayIdx, 重试, 上下文压缩, 回合中止, 报错]
     pub events: Vec<(i64, u64, u64, u64, u64)>,
     pub session_days: Vec<(i64, usize)>,
     pub sessions: Vec<DshSessionRow>,
@@ -642,7 +639,6 @@ impl ThinkingUsageRow {
 #[derive(Debug, Clone, Serialize)]
 pub struct ThinkingAgentDetail {
     pub first_day: String,
-    pub today: String,
     pub day_count: i64,
     pub projects: Vec<String>,
     pub models: Vec<String>,
@@ -652,7 +648,7 @@ pub struct ThinkingAgentDetail {
     pub prompts: Vec<(i64, u32, usize, u64)>,
     pub active: Vec<(i64, u32, usize, f64)>,
     pub tool_calls: Vec<(i64, usize, usize, u64)>,
-    /// [dayIdx, compactions, aborts, errors]
+    /// 按日运行事件：[dayIdx, 上下文压缩, 回合中止, 报错]
     pub events: Vec<(i64, u64, u64, u64)>,
     pub session_days: Vec<(i64, usize)>,
     pub sessions: Vec<ThinkingSessionRow>,

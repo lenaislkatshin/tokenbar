@@ -26,7 +26,7 @@ use std::path::PathBuf;
 
 pub struct PlatformInfo {
     pub id: &'static str,
-    /// 菜单栏显示名，与前端 `PLATFORM_META` 的 `navName` 一致
+    /// 显示名，与前端 `PLATFORM_META` 的 `navName` 一致
     pub name: &'static str,
 }
 
@@ -434,9 +434,6 @@ impl UsageEngine {
         let live = build_live_telemetry(&all_events, &now, &today_str);
 
         let summary = SummaryData {
-            days: span_days,
-            range_start: start_day.format("%Y-%m-%d").to_string(),
-            range_end: today_str.clone(),
             d90_start: d90_start_str,
             d30_start: d30_start_str,
             week_start: week_start_str,
@@ -584,8 +581,6 @@ fn build_live_telemetry(
     let mut today_by = PlatformMap::<f64>::default();
     let mut today_tokens_by = PlatformMap::<u64>::default();
     let mut today_reqs_by = PlatformMap::<u64>::default();
-    let mut today_requests: u64 = 0;
-    let mut today_tokens: u64 = 0;
 
     let now_sec = now.timestamp();
     let cur_slot_sec = now_sec - now_sec.rem_euclid(1800);
@@ -611,8 +606,6 @@ fn build_live_telemetry(
     for (idx, &e) in all_events.iter().enumerate() {
         let tok = e.input + e.cache_read + e.cache_write + e.output;
         if e.date == today_str {
-            today_requests += e.requests;
-            today_tokens += tok;
             *today_by.get_mut(e.platform) += e.cost;
             *today_tokens_by.get_mut(e.platform) += tok;
             *today_reqs_by.get_mut(e.platform) += e.requests;
@@ -656,7 +649,6 @@ fn build_live_telemetry(
     }
 
     dated_indices.sort_by(|a, b| b.0.cmp(&a.0));
-    let last_event_ts_ms = dated_indices.first().map(|x| x.0);
 
     let recent_events: Vec<LiveEventItem> = dated_indices
         .into_iter()
@@ -706,18 +698,13 @@ fn build_live_telemetry(
         .collect();
     active_sessions.sort_by(|a, b| b.last_ts_ms.cmp(&a.last_ts_ms));
 
-    let today_cost: f64 = PLATFORMS.iter().map(|p| *today_by.get(p.id)).sum();
     round_platform_costs(&mut today_by);
 
     LiveTelemetry {
         today_date: today_str.to_string(),
-        today_cost: round4(today_cost),
-        today_requests,
-        today_tokens,
         today_by_platform: today_by,
         today_tokens_by_platform: today_tokens_by,
         today_requests_by_platform: today_reqs_by,
-        last_event_ts_ms,
         rolling_24h,
         recent_events,
         active_sessions,

@@ -1,6 +1,6 @@
 use super::common::{
-    file_meta_sig, open_sqlite_readonly, resolve_project_root, should_replace_db_cache,
-    DbReadState, ReadonlyDb,
+    open_sqlite_readonly, resolve_project_root, should_replace_db_cache, DbReadState, ReadonlyDb,
+    SqliteFileSig,
 };
 use super::thinking_agent::{
     self, AgentEvent, AgentEventKind, AgentPrompt, AgentRecords, AgentRequest, AgentSession,
@@ -9,7 +9,7 @@ use super::thinking_agent::{
 use crate::pricing::{CostBreakdown, PricingTable};
 use chrono::NaiveDate;
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 const SPEC: ThinkingAgentSpec = ThinkingAgentSpec {
     platform: "minimax",
@@ -29,14 +29,6 @@ fn request_cost(pricing: &PricingTable, a: &AgentRequest) -> Option<CostBreakdow
     )
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct MinimaxDbSig {
-    pub db_mtime_ms: u128,
-    pub db_size: u64,
-    pub wal_mtime_ms: u128,
-    pub wal_size: u64,
-}
-
 /// 会话元数据，解析阶段用于补齐消息缺失的模型与思考强度
 struct RawMinimaxSession {
     id: String,
@@ -49,7 +41,7 @@ struct RawMinimaxSession {
 
 #[derive(Debug, Clone)]
 pub struct ParsedMinimaxDb {
-    pub sig: MinimaxDbSig,
+    pub sig: SqliteFileSig,
     /// 数据来自降级读取，可能缺少 WAL 中的最新写入
     pub degraded: bool,
     /// 待重读：降级读取的结果，或因降级读取而保留的上一次完整结果；即使文件签名未变也需要重读
@@ -146,7 +138,7 @@ fn tool_category(name: &str) -> &'static str {
     }
 }
 
-pub fn parse_db(db_path: &Path, sig: MinimaxDbSig, home: &Path) -> Option<ParsedMinimaxDb> {
+pub fn parse_db(db_path: &Path, sig: SqliteFileSig, home: &Path) -> Option<ParsedMinimaxDb> {
     let ReadonlyDb { conn, degraded } =
         open_sqlite_readonly(db_path, "SELECT count(*) FROM local_runtime_sessions")?;
 
@@ -564,15 +556,7 @@ pub fn sync_and_aggregate(
             }
         }
         Ok(true) => {
-            let wal_path = PathBuf::from(format!("{}-wal", db_path.display()));
-            let (db_mtime_ms, db_size) = file_meta_sig(&db_path);
-            let (wal_mtime_ms, wal_size) = file_meta_sig(&wal_path);
-            let sig = MinimaxDbSig {
-                db_mtime_ms,
-                db_size,
-                wal_mtime_ms,
-                wal_size,
-            };
+            let sig = SqliteFileSig::of(&db_path);
 
             let changed = cache.as_ref().is_none_or(|c| c.sig != sig || c.stale);
             if !changed && !force_reaggregate {
@@ -651,7 +635,7 @@ mod tests {
         let bad_db = dir.join("corrupt.sqlite");
         fs::write(&bad_db, b"not a sqlite file").unwrap();
 
-        let sig = MinimaxDbSig {
+        let sig = SqliteFileSig {
             db_mtime_ms: 1,
             db_size: 17,
             wal_mtime_ms: 0,
@@ -729,7 +713,7 @@ mod tests {
         .unwrap();
         drop(conn);
 
-        let sig = MinimaxDbSig {
+        let sig = SqliteFileSig {
             db_mtime_ms: 1,
             db_size: 100,
             wal_mtime_ms: 0,
@@ -740,7 +724,7 @@ mod tests {
         assert_eq!(rec.prompts.len(), 1);
         assert_eq!(rec.tools.len(), 1);
         assert_eq!(rec.events.len(), 1);
-        // 1 normal + 1 compaction + 1 unmatched ledger = 3
+        // 1 条常规请求 + 1 条上下文压缩摘要 + 1 条未配对的后台账本请求 = 3
         assert_eq!(rec.requests.len(), 3);
         assert_eq!(rec.requests[0].model, "MiniMax-M4");
         assert_eq!(rec.requests[0].e2e_ms, Some(6000));

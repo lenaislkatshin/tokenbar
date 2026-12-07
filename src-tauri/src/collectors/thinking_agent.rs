@@ -494,7 +494,6 @@ pub fn aggregate<'a>(
         events: unified_events,
         detail: ThinkingAgentDetail {
             first_day: first_day.format("%Y-%m-%d").to_string(),
-            today: today.format("%Y-%m-%d").to_string(),
             day_count: (today - first_day).num_days() + 1,
             projects,
             models,

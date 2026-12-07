@@ -20,6 +20,8 @@ import {
   fmtTps,
   fmtUSD,
   pickFamilyShade,
+  pickTokenRoleShade,
+  TokenBreakdownRole,
 } from "../utils/format";
 
 export type DetailRangeId = "all" | "90" | "30" | "7" | "1";
@@ -380,39 +382,12 @@ export interface ModelRankItem {
   reqs: number;
 }
 
-export type TokenBreakdownRole = "output" | "input" | "cache_read";
-
 export interface TokenBreakdownPart {
   label: string;
   tok: number;
   cost: number;
   role: TokenBreakdownRole;
   detail?: string;
-}
-
-const PLATFORM_VAR_PREFIX: Record<PlatformId | "neutral", string> = {
-  antigravity: "ag",
-  claude: "cl",
-  codex: "cx",
-  dsh: "dsh",
-  grok: "gk",
-  kimi: "km",
-  minimax: "mm",
-  zcode: "zc",
-  neutral: "neu",
-};
-
-/** 按 Token 单价层级映射同色系阶度（输出最深、未缓存输入居中、缓存读最轻柔） */
-function roleShadeVar(platform: PlatformId | "neutral", role: TokenBreakdownRole): string {
-  const pre = PLATFORM_VAR_PREFIX[platform];
-  switch (role) {
-    case "output":
-      return `var(--${pre}-1)`;
-    case "input":
-      return `var(--${pre}-2)`;
-    case "cache_read":
-      return `var(--${pre}-4)`;
-  }
 }
 
 /** 模型条状排名面板（最多展示 6 行：<=6 项全展，>6 项展示 Top 5 + 其余 N 项汇总） */
@@ -571,7 +546,7 @@ export function TokenBreakdownPane({
   const hasCost = totalCost > 0;
   const coloredParts = parts.map((p) => ({
     ...p,
-    color: roleShadeVar(platform, p.role),
+    color: pickTokenRoleShade(platform, p.role),
     tokPct: (p.tok / tokSum) * 100,
     costPct: hasCost ? (p.cost / costSum) * 100 : 0,
   }));

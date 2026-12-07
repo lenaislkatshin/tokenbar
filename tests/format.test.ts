@@ -13,25 +13,15 @@ import {
   fmtSessionTime,
   fmtTokAxis,
   fmtUSDAxis,
-  fmtUSDCompact,
+  pickTokenRoleShade,
   PLATFORM_META,
   platformGridCols,
   resolveActiveSeriesKeys,
   resolveEnabledPlatforms,
-  STACK_ORDER,
   toggleSeriesSelection,
 } from "../src/utils/format.ts";
 
 describe("format 工具函数", () => {
-  it("fmtUSDCompact 使用大写 K 且保留合适小数位", () => {
-    assert.equal(fmtUSDCompact(0), "$0");
-    assert.equal(fmtUSDCompact(0.42), "$0.42");
-    assert.equal(fmtUSDCompact(12.34), "$12.3");
-    assert.equal(fmtUSDCompact(256.7), "$257");
-    assert.equal(fmtUSDCompact(1250), "$1.25K");
-    assert.equal(fmtUSDCompact(12500), "$12.5K");
-  });
-
   it("fmtDuration 统一输出中文时长", () => {
     assert.equal(fmtDuration(45), "45 分钟");
     assert.equal(fmtDuration(120), "2 小时");
@@ -103,8 +93,7 @@ describe("format 工具函数", () => {
     assert.equal(resolveActiveSeriesKeys(["codex"], ["codex"]), null);
   });
 
-  it("STACK_ORDER 与 ALL_PLATFORMS 保持统一字母顺序且紧凑名称无缩写代号", () => {
-    assert.deepEqual(STACK_ORDER, ALL_PLATFORMS);
+  it("ALL_PLATFORMS 保持统一字母顺序且紧凑名称无缩写代号", () => {
     assert.deepEqual(ALL_PLATFORMS, [
       "antigravity",
       "claude",
@@ -139,6 +128,10 @@ describe("format 工具函数", () => {
       "minimax",
       "zcode",
     ]);
+    assert.equal(pickTokenRoleShade("claude", "output"), "var(--cl-1)");
+    assert.equal(pickTokenRoleShade("claude", "input"), "var(--cl-2)");
+    assert.equal(pickTokenRoleShade("claude", "cache_read"), "var(--cl-4)");
+    assert.equal(pickTokenRoleShade("neutral", "cache_read"), "var(--neu-4)");
   });
 
   it("buildNiceAxisTicks 生成等差整洁纵轴刻度", () => {

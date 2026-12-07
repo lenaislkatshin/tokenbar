@@ -2,7 +2,7 @@ use chrono::{Local, NaiveDate, TimeZone, Timelike};
 use rusqlite::{Connection, OpenFlags};
 use std::collections::HashMap;
 use std::fs;
-use std::io::ErrorKind;
+use std::io::{Cursor, ErrorKind};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, UNIX_EPOCH};
 use walkdir::WalkDir;
@@ -24,6 +24,28 @@ pub struct FileSig {
     pub size: u64,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SqliteFileSig {
+    pub db_mtime_ms: u128,
+    pub db_size: u64,
+    pub wal_mtime_ms: u128,
+    pub wal_size: u64,
+}
+
+impl SqliteFileSig {
+    pub fn of(db_path: &Path) -> Self {
+        let wal_path = PathBuf::from(format!("{}-wal", db_path.display()));
+        let (db_mtime_ms, db_size) = file_meta_sig(db_path);
+        let (wal_mtime_ms, wal_size) = file_meta_sig(&wal_path);
+        Self {
+            db_mtime_ms,
+            db_size,
+            wal_mtime_ms,
+            wal_size,
+        }
+    }
+}
+
 pub fn home_dir() -> Option<PathBuf> {
     let raw = std::env::var_os("HOME")?;
     if raw.is_empty() {
@@ -33,18 +55,7 @@ pub fn home_dir() -> Option<PathBuf> {
 }
 
 pub fn file_meta_sig(path: &Path) -> (u128, u64) {
-    match fs::metadata(path) {
-        Ok(m) => {
-            let mtime = m
-                .modified()
-                .ok()
-                .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-                .map(|d| d.as_millis())
-                .unwrap_or(0);
-            (mtime, m.len())
-        }
-        Err(_) => (0, 0),
-    }
+    file_sig(path).map_or((0, 0), |s| (s.mtime_ms, s.size))
 }
 
 pub fn file_sig(path: &Path) -> Option<FileSig> {
@@ -141,6 +152,18 @@ pub fn find_git_root_path(path: &Path, home: &Path) -> PathBuf {
         }
     }
     path.to_path_buf()
+}
+
+/// 读取普通或 zstd 压缩（`.zst` / `.zstd`）文本文件，读取或解压失败时返回 `None`
+pub fn read_maybe_zstd_text(path: &Path) -> Option<String> {
+    let name = path.file_name()?.to_string_lossy();
+    let raw = fs::read(path).ok()?;
+    if name.ends_with(".zstd") || name.ends_with(".zst") {
+        let decoded = zstd::stream::decode_all(Cursor::new(raw)).ok()?;
+        Some(String::from_utf8_lossy(&decoded).into_owned())
+    } else {
+        Some(String::from_utf8_lossy(&raw).into_owned())
+    }
 }
 
 /// 读取可能不存在的文本文件（非 UTF-8 字节按替换字符解码）。

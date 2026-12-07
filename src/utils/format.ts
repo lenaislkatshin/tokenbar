@@ -1,4 +1,19 @@
-import type { PlatformId } from "../types";
+import type { PlatformId, RangeKey, ThemeChoice } from "../types";
+
+export const THEME_STORAGE_KEY = "tokenbar-theme";
+
+export function readSavedTheme(): ThemeChoice {
+  const saved = localStorage.getItem(THEME_STORAGE_KEY);
+  return saved === "light" || saved === "dark" || saved === "system" ? saved : "system";
+}
+
+export const SUMMARY_RANGE_OPTIONS: { value: RangeKey; label: string }[] = [
+  { value: "all", label: "全部" },
+  { value: "d90", label: "90 天" },
+  { value: "d30", label: "30 天" },
+  { value: "week", label: "7 天" },
+  { value: "today", label: "今日" },
+];
 
 const intFmt = new Intl.NumberFormat("en-US");
 
@@ -15,14 +30,6 @@ export function fmtUSD(v: number, digits = 2): string {
       maximumFractionDigits: digits,
     })
   );
-}
-
-export function fmtUSDCompact(v: number): string {
-  if (v >= 1000) return "$" + (v / 1000).toFixed(v >= 10000 ? 1 : 2) + "K";
-  if (v >= 100) return "$" + Math.round(v);
-  if (v >= 1) return "$" + v.toFixed(1);
-  if (v > 0) return "$" + v.toFixed(2);
-  return "$0";
 }
 
 export function fmtTok(v: number): string {
@@ -345,8 +352,6 @@ export const ALL_PLATFORMS: PlatformId[] = [
   "zcode",
 ];
 
-export const STACK_ORDER: PlatformId[] = ALL_PLATFORMS;
-
 /** 按规范字母顺序解析当前已启用平台列表，缺省或为空时回退全启用 */
 export function resolveEnabledPlatforms(enabled?: PlatformId[]): PlatformId[] {
   if (!enabled || enabled.length === 0) return ALL_PLATFORMS;
@@ -482,4 +487,27 @@ export function pickFamilyShade(
             : [0, 1, 2, 3, 4];
   const slotIdx = slots[Math.min(indexInFamily, slots.length - 1)];
   return shades[slotIdx];
+}
+
+export type TokenBreakdownRole = "output" | "input" | "cache_read";
+
+const NEUTRAL_ROLE_SHADES: Record<TokenBreakdownRole, string> = {
+  output: "var(--neu-1)",
+  input: "var(--neu-2)",
+  cache_read: "var(--neu-4)",
+};
+
+const ROLE_SHADE_INDEX: Record<TokenBreakdownRole, number> = {
+  output: 0,
+  input: 1,
+  cache_read: 3,
+};
+
+/** 按 Token 单价层级映射同色系阶度（输出最深、未缓存输入居中、缓存读最轻柔） */
+export function pickTokenRoleShade(
+  platform: PlatformId | "neutral",
+  role: TokenBreakdownRole
+): string {
+  if (platform === "neutral") return NEUTRAL_ROLE_SHADES[role];
+  return FAMILY_SHADE_VARS[platform][ROLE_SHADE_INDEX[role]];
 }

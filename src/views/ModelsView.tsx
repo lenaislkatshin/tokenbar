@@ -12,6 +12,7 @@ import {
   fmtUSD,
   PLATFORM_META,
   resolveEnabledPlatforms,
+  SUMMARY_RANGE_OPTIONS,
 } from "../utils/format";
 import { assignModelColors } from "../components/AgentAnalytics";
 import { SegmentedControl } from "../components/SegmentedControl";
@@ -259,13 +260,7 @@ export function ModelsView({
             variant="tabs"
             value={range}
             onChange={onRangeChange}
-            options={[
-              { value: "all", label: "全部" },
-              { value: "d90", label: "90 天" },
-              { value: "d30", label: "30 天" },
-              { value: "week", label: "7 天" },
-              { value: "today", label: "今日" },
-            ]}
+            options={SUMMARY_RANGE_OPTIONS}
           />
           {enabledPlatforms.length > 1 && (
             <>

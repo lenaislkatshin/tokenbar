@@ -1,7 +1,7 @@
 use super::common::{
     build_ranked_index, compute_active_minutes, day_offset, fallback_session_title, file_sig,
-    find_first_day, list_files, resolve_project_root, round1, round2, round4, top_key_stable,
-    valid_agg_duration_ms, valid_ttft_ms, FileSig,
+    find_first_day, list_files, read_maybe_zstd_text, resolve_project_root, round1, round2, round4,
+    top_key_stable, valid_agg_duration_ms, valid_ttft_ms, FileSig,
 };
 use super::UnifiedEvent;
 use crate::models::{DshDetail, DshSessionRow, DshUsageRow};
@@ -9,8 +9,6 @@ use crate::pricing::{CostBreakdown, PricingTable};
 use chrono::{Local, NaiveDate, TimeZone, Timelike};
 use rayon::prelude::*;
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::fs;
-use std::io::Cursor;
 use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone)]
@@ -79,17 +77,6 @@ fn provider_label(p: &str) -> String {
     }
 }
 
-fn read_dsh_text(path: &Path) -> Option<String> {
-    let name = path.file_name()?.to_string_lossy();
-    let raw = fs::read(path).ok()?;
-    if name.ends_with(".zstd") || name.ends_with(".zst") {
-        let decoded = zstd::stream::decode_all(Cursor::new(raw)).ok()?;
-        Some(String::from_utf8_lossy(&decoded).into_owned())
-    } else {
-        Some(String::from_utf8_lossy(&raw).into_owned())
-    }
-}
-
 fn extract_user_text(data: &serde_json::Map<String, serde_json::Value>) -> String {
     if let Some(arr) = data.get("content").and_then(|v| v.as_array()) {
         for block in arr {
@@ -107,7 +94,7 @@ fn extract_user_text(data: &serde_json::Map<String, serde_json::Value>) -> Strin
 }
 
 fn parse_single_file(path: &Path, sig: FileSig, home: &Path) -> Option<ParsedDshFile> {
-    let text = read_dsh_text(path)?;
+    let text = read_maybe_zstd_text(path)?;
     let fallback_sid = path
         .parent()
         .and_then(|p| p.file_name())
@@ -472,7 +459,7 @@ pub fn sync_and_aggregate(
         HashMap::new();
     let mut prompts_map: HashMap<(String, u32, String), u64> = HashMap::new();
     let mut tools_map: HashMap<(String, String, String), u64> = HashMap::new();
-    // events[day] = (retries, compactions, aborts, errors)
+    // 按日运行事件：(重试, 上下文压缩, 回合中止, 报错)
     let mut events_map: BTreeMap<String, (u64, u64, u64, u64)> = BTreeMap::new();
     let mut session_days: HashSet<(String, String)> = HashSet::new();
     let mut activity: Vec<(i64, String, String)> = Vec::new();
@@ -678,7 +665,7 @@ pub fn sync_and_aggregate(
         .into_values()
         .filter(|s| s.reqs > 0 || s.prompts > 0)
         .collect();
-    sessions.sort_by_key(|s| s.start_ts);
+    sessions.sort_by(|a, b| a.start_ts.cmp(&b.start_ts).then_with(|| a.id.cmp(&b.id)));
 
     let first_day = find_first_day(
         today,
@@ -686,7 +673,8 @@ pub fn sync_and_aggregate(
             .keys()
             .map(|k| k.0.as_str())
             .chain(prompts_map.keys().map(|k| k.0.as_str()))
-            .chain(tools_map.keys().map(|k| k.0.as_str())),
+            .chain(tools_map.keys().map(|k| k.0.as_str()))
+            .chain(events_map.keys().map(String::as_str)),
     );
 
     let mut proj_score: HashMap<String, u64> = HashMap::new();
@@ -842,7 +830,6 @@ pub fn sync_and_aggregate(
         events: unified_events,
         detail: DshDetail {
             first_day: first_day.format("%Y-%m-%d").to_string(),
-            today: today.format("%Y-%m-%d").to_string(),
             day_count: (today - first_day).num_days() + 1,
             projects,
             models,
@@ -869,6 +856,8 @@ pub fn sync_and_aggregate(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
+    use std::io::Cursor;
 
     #[test]
     fn verify_dsh_parse_zstd_retry_timing_and_compaction() {

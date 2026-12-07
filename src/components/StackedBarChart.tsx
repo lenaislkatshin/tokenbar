@@ -21,7 +21,6 @@ export interface ChartBin {
   fullLabel: string;
   values: Record<string, number>;
   total: number;
-  extra?: string;
 }
 
 interface StackedBarChartProps {
@@ -40,7 +39,6 @@ interface StackedBarChartProps {
   emptyText?: string;
   showLegend?: boolean;
   seriesNoun?: string;
-  onSelectBin?: (bin: ChartBin, idx: number) => void;
 }
 
 export function StackedBarChart({
@@ -59,7 +57,6 @@ export function StackedBarChart({
   emptyText = "当前范围暂无记录",
   showLegend = false,
   seriesNoun = "系列",
-  onSelectBin,
 }: StackedBarChartProps) {
   const [hoverIdx, setHoverIdx] = useState(-1);
   const [hoverSeries, setHoverSeries] = useState<string | null>(null);
@@ -118,21 +115,13 @@ export function StackedBarChart({
   );
 
   // 支持按需隐藏所有零值周期，或在保留中间空日期时裁掉首尾大段空白，让有效趋势自然铺满
-  const { displayBins, origIndices } = useMemo(() => {
-    if (bins.length === 0) return { displayBins: bins, origIndices: [] as number[] };
+  const displayBins = useMemo(() => {
+    if (bins.length === 0) return bins;
     if (hideEmptyBins) {
-      const kept: ChartBin[] = [];
-      const indices: number[] = [];
-      for (let i = 0; i < bins.length; i++) {
-        if (binTotalOf(bins[i]) > 0) {
-          kept.push(bins[i]);
-          indices.push(i);
-        }
-      }
-      return { displayBins: kept, origIndices: indices };
+      return bins.filter((bin) => binTotalOf(bin) > 0);
     }
     if (!trimEmptyEdges) {
-      return { displayBins: bins, origIndices: bins.map((_, i) => i) };
+      return bins;
     }
     let first = -1;
     let last = -1;
@@ -142,14 +131,10 @@ export function StackedBarChart({
         last = i;
       }
     }
-    if (first === -1) return { displayBins: bins, origIndices: bins.map((_, i) => i) };
+    if (first === -1) return bins;
     const trailingEmpty = bins.length - 1 - last;
     const end = activeSet !== null || trailingEmpty > 7 ? last + 1 : bins.length;
-    const sliced = first === 0 && end === bins.length ? bins : bins.slice(first, end);
-    return {
-      displayBins: sliced,
-      origIndices: sliced.map((_, i) => first + i),
-    };
+    return first === 0 && end === bins.length ? bins : bins.slice(first, end);
   }, [bins, binTotalOf, activeSet, trimEmptyEdges, hideEmptyBins]);
 
   const totalBins = displayBins.length;
@@ -554,14 +539,9 @@ export function StackedBarChart({
             <g
               key={bin.fullLabel + idx}
               style={{
-                cursor: dragging ? "grabbing" : onSelectBin ? "pointer" : "crosshair",
+                cursor: dragging ? "grabbing" : "crosshair",
                 opacity: dimmed ? 0.3 : 1,
                 transition: "opacity 0.16s var(--ease-out)",
-              }}
-              onClick={() => {
-                if (!dragRef.current?.moved) {
-                  onSelectBin?.(bin, origIndices[startIdx + idx] ?? startIdx + idx);
-                }
               }}
               onMouseMove={(e) => {
                 if (dragRef.current?.moved) return;
@@ -613,11 +593,6 @@ export function StackedBarChart({
                             其余 {hiddenItems.length} 个{seriesNoun}
                           </span>
                           <span className="num">{formatValue(hiddenSum)}</span>
-                        </div>
-                      )}
-                      {bin.extra && (
-                        <div style={{ marginTop: 4, fontSize: 11, color: "var(--muted)" }}>
-                          {bin.extra}
                         </div>
                       )}
                       {curTotal <= 0 && <div style={{ color: "var(--muted)" }}>无记录</div>}

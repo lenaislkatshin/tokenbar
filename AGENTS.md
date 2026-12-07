@@ -14,14 +14,14 @@
 
 ## Rust 后端关键不变量
 
-- **采集器共享逻辑**：文件签名、家目录路径、目录列举（`list_files` / `read_dir_entries`）、SQLite 只读打开、活跃时长（`IDLE_GAP_SECS = 600`）、项目根路径解析、排序索引构建、平票稳定选取（`top_key_stable`）、空标题 12 字符回退、延迟有效性判定与 `round1/2/4` 统一位于 `src-tauri/src/collectors/common.rs`，不要在单个采集器内重新复制。
+- **采集器共享逻辑**：文件签名（含 `SqliteFileSig`）、家目录路径、目录列举（`list_files` / `read_dir_entries`）、文本与 zstd 读取（`read_text_if_exists` / `read_maybe_zstd_text`）、SQLite 只读打开、活跃时长（`IDLE_GAP_SECS = 600`）、项目根路径解析、排序索引构建、平票稳定选取（`top_key_stable`）、空标题 12 字符回退、延迟有效性判定与 `round1/2/4` 统一位于 `src-tauri/src/collectors/common.rs`，不要在单个采集器内重新复制。
 - **家目录注入与测试**：家目录由 `UsageEngine`（`with_config` 的 `home`）经 `sync_and_aggregate` 的 `home` 参数传给采集器，采集器内不得直接调用 `home_dir()`。解析器测试放在各采集器模块内；引擎级测试在 `collectors/engine_tests.rs`，用隔离的夹具家目录校验各平台口径一致（`assert_snapshot_consistent`），新增平台或改动口径时同步补充夹具。
 - **各平台数据口径一致**：
   - 所有采集器直接输出 `collectors::UnifiedEvent`。请求数一律累加 `UnifiedEvent::requests`（`AgentRequest::requests`），不得按事件条数计数：Grok Build 只按轮次记录用量，一个事件可包含多次请求。
   - Grok Build、Kimi Code 与 MiniMax Code 的采集器只负责解析为 `thinking_agent::AgentRecords`，聚合统一由 `thinking_agent::aggregate` 完成，平台差异（计价函数、工具分类、回退项目名）通过 `ThinkingAgentSpec` 传入。
   - Grok Build 子代理会话（`session_kind` 为 `subagent`、`subagent_resume`、`subagent_fork`）的用量已计入父会话的 `usage.json`，只采集其工具调用与运行事件并归属至父会话，不得再计入请求与 Token；`summary.json` / `usage.json` 写入半截导致解析失败时必须按瞬态失败保留旧缓存。
   - 项目排名统一按总 Token 降序。
-  - `first_day` 必须同时覆盖 `usage`、`prompts` 与 `tools` 事件日期。
+  - `first_day` 必须同时覆盖 `usage`、`prompts`、`tools` 与 `events` 事件日期。
   - 所有出现在会话、提问、活跃时长或工具记录中的项目必须进入 `proj_score`，不得静默回退到索引 `0`。
   - 所有 `*SessionRow` 必须携带稳定的 `id` 与精确到分的 `minute`。
   - 读取数据库、日志文件或列举目录发生瞬态失败时，必须保留原有缓存，不得清空。目录或文件不存在视为没有数据，其他读取错误（含权限错误）视为瞬态失败：解析返回 `None` 并保留上次结果，不得把读取失败当作空数据写入缓存；可能不存在的文件统一用 `read_text_if_exists` 读取。SQLite 走 `immutable` 降级打开时（`ReadonlyDb::degraded`），结果标记为待重读（`stale`），由 `UsageEngine::stale_platforms` 交给下一次巡检重试；已有完整结果时由 `should_replace_db_cache` 保留完整结果，降级结果不得覆盖它。
@@ -35,8 +35,8 @@
 
 ## 前端关键不变量
 
-- **平台元数据唯一来源**：平台完整名、侧栏简称、筛选标签、配色变量与堆叠顺序均从 `src/utils/format.ts` 读取，不在视图中硬编码。
-- **平台专项页复用骨架**：`AntigravityView`、`ClaudeView`、`CodexView`、`DshView`、`ThinkingAgentView`（Grok Build、Kimi Code 与 MiniMax Code 共用）、`ZcodeView` 共享 `src/components/AgentDetailShell.tsx` 的筛选状态、头部筛选条、通用排行列表、核心区块与会话明细（含超过 80 条展开和空态提示）。
+- **平台元数据唯一来源**：平台完整名、侧栏简称、筛选标签、配色变量与平台排序（`ALL_PLATFORMS`）均从 `src/utils/format.ts` 读取，不在视图中硬编码。
+- **平台专项页复用骨架**：`AntigravityView`、`ClaudeView`、`CodexView`、`DshView`、`ThinkingAgentView`（Grok Build、Kimi Code 与 MiniMax Code 共用）、`ZcodeView` 共享 `src/components/AgentDetailShell.tsx` 的筛选状态、会话筛选排序（`filterAndSortSessions`）、头部筛选条、通用排行列表、核心区块与会话明细（含超过 80 条展开和空态提示）。
 - **状态同步边界**：
   - `SettingsModal` 仅在抽屉打开时同步单价草稿，打开期间不得被后台实时推送的 `data.pricing` 覆盖用户输入。
   - 5 秒相对时间刷新定时器仅保留在 `LiveView` 内部，不提升到 `App.tsx`。

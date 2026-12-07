@@ -472,30 +472,18 @@ impl PricingTable {
         if let Some(path) = Self::config_path() {
             if let Ok(content) = fs::read_to_string(&path) {
                 if let Ok(saved) = serde_json::from_str::<PricingTable>(&content) {
-                    for (k, v) in saved.gemini {
-                        base.gemini.insert(k, sanitize_standard(v));
-                    }
+                    merge_standard_rates(&mut base.gemini, saved.gemini, false);
                     for (k, v) in saved.openai {
                         base.openai.insert(k, sanitize_openai(v));
                     }
                     for (k, v) in saved.claude {
                         base.claude.insert(k, sanitize_claude(v));
                     }
-                    for (k, v) in saved.zcode {
-                        base.zcode.insert(k.to_lowercase(), sanitize_standard(v));
-                    }
-                    for (k, v) in saved.deepseek {
-                        base.deepseek.insert(k.to_lowercase(), sanitize_standard(v));
-                    }
-                    for (k, v) in saved.grok {
-                        base.grok.insert(k.to_lowercase(), sanitize_standard(v));
-                    }
-                    for (k, v) in saved.kimi {
-                        base.kimi.insert(k.to_lowercase(), sanitize_standard(v));
-                    }
-                    for (k, v) in saved.minimax {
-                        base.minimax.insert(k.to_lowercase(), sanitize_standard(v));
-                    }
+                    merge_standard_rates(&mut base.zcode, saved.zcode, true);
+                    merge_standard_rates(&mut base.deepseek, saved.deepseek, true);
+                    merge_standard_rates(&mut base.grok, saved.grok, true);
+                    merge_standard_rates(&mut base.kimi, saved.kimi, true);
+                    merge_standard_rates(&mut base.minimax, saved.minimax, true);
                 }
             }
         }
@@ -505,80 +493,31 @@ impl PricingTable {
     /// 仅持久化与内置默认表存在差异的条目，避免软件更新默认单价时被旧全量文件覆盖
     pub fn diff_from_default(&self) -> PricingTable {
         let defaults = Self::default_table();
-        let mut diff = PricingTable {
-            checked_on: String::new(),
-            gemini: BTreeMap::new(),
-            openai: BTreeMap::new(),
-            claude: BTreeMap::new(),
-            zcode: BTreeMap::new(),
-            deepseek: BTreeMap::new(),
-            grok: BTreeMap::new(),
-            kimi: BTreeMap::new(),
-            minimax: BTreeMap::new(),
-        };
-
-        for (k, v) in &self.gemini {
-            let clean = sanitize_standard(v.clone());
-            if defaults.gemini.get(k).is_none_or(|d| !d.approx_eq(&clean)) {
-                diff.gemini.insert(k.clone(), clean);
-            }
-        }
+        let mut openai = BTreeMap::new();
         for (k, v) in &self.openai {
             let clean = sanitize_openai(v.clone());
             if defaults.openai.get(k).is_none_or(|d| !d.approx_eq(&clean)) {
-                diff.openai.insert(k.clone(), clean);
+                openai.insert(k.clone(), clean);
             }
         }
+        let mut claude = BTreeMap::new();
         for (k, v) in &self.claude {
             let clean = sanitize_claude(v.clone());
             if defaults.claude.get(k).is_none_or(|d| !d.approx_eq(&clean)) {
-                diff.claude.insert(k.clone(), clean);
+                claude.insert(k.clone(), clean);
             }
         }
-        for (k, v) in &self.zcode {
-            let lk = k.to_lowercase();
-            let clean = sanitize_standard(v.clone());
-            if defaults.zcode.get(&lk).is_none_or(|d| !d.approx_eq(&clean)) {
-                diff.zcode.insert(lk, clean);
-            }
+        PricingTable {
+            checked_on: String::new(),
+            gemini: diff_standard_rates(&self.gemini, &defaults.gemini, false),
+            openai,
+            claude,
+            zcode: diff_standard_rates(&self.zcode, &defaults.zcode, true),
+            deepseek: diff_standard_rates(&self.deepseek, &defaults.deepseek, true),
+            grok: diff_standard_rates(&self.grok, &defaults.grok, true),
+            kimi: diff_standard_rates(&self.kimi, &defaults.kimi, true),
+            minimax: diff_standard_rates(&self.minimax, &defaults.minimax, true),
         }
-        for (k, v) in &self.deepseek {
-            let lk = k.to_lowercase();
-            let clean = sanitize_standard(v.clone());
-            if defaults
-                .deepseek
-                .get(&lk)
-                .is_none_or(|d| !d.approx_eq(&clean))
-            {
-                diff.deepseek.insert(lk, clean);
-            }
-        }
-        for (k, v) in &self.grok {
-            let lk = k.to_lowercase();
-            let clean = sanitize_standard(v.clone());
-            if defaults.grok.get(&lk).is_none_or(|d| !d.approx_eq(&clean)) {
-                diff.grok.insert(lk, clean);
-            }
-        }
-        for (k, v) in &self.kimi {
-            let lk = k.to_lowercase();
-            let clean = sanitize_standard(v.clone());
-            if defaults.kimi.get(&lk).is_none_or(|d| !d.approx_eq(&clean)) {
-                diff.kimi.insert(lk, clean);
-            }
-        }
-        for (k, v) in &self.minimax {
-            let lk = k.to_lowercase();
-            let clean = sanitize_standard(v.clone());
-            if defaults
-                .minimax
-                .get(&lk)
-                .is_none_or(|d| !d.approx_eq(&clean))
-            {
-                diff.minimax.insert(lk, clean);
-            }
-        }
-        diff
     }
 
     pub fn is_empty(&self) -> bool {
@@ -744,6 +683,43 @@ impl PricingTable {
         ))
     }
 
+    /// 多模型客户端（Zcode / Kimi Code / MiniMax Code）未命中本平台单价时的跨平台回退计费
+    #[allow(clippy::too_many_arguments)]
+    fn fallback_cross_platform_cost(
+        &self,
+        lower: &str,
+        ts_ms: i64,
+        raw_in: u64,
+        inp: u64,
+        cache_read: u64,
+        cache_write: u64,
+        out: u64,
+    ) -> Option<CostBreakdown> {
+        if self.deepseek.contains_key(lower) {
+            return self.deepseek_cost(lower, ts_ms, inp, cache_read, cache_write, out);
+        }
+        for table in [&self.kimi, &self.minimax, &self.zcode] {
+            if let Some(rates) = table.get(lower) {
+                return Some(standard_cost(rates, 1.0, inp, cache_read, cache_write, out));
+            }
+        }
+        if let Some((key, _)) = self
+            .openai
+            .iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case(lower))
+        {
+            return self.openai_cost(key, raw_in, cache_read, cache_write, out);
+        }
+        if let Some((key, _)) = self
+            .claude
+            .iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case(lower))
+        {
+            return self.claude_cost(key, inp, cache_write, 0, cache_read, out);
+        }
+        None
+    }
+
     /// Zcode 支持原生 GLM 以及配置的第三方模型（DeepSeek / Kimi / MiniMax / OpenAI / Claude）
     pub fn zcode_cost(
         &self,
@@ -759,30 +735,7 @@ impl PricingTable {
         if let Some(rates) = self.zcode.get(&lower) {
             return Some(standard_cost(rates, 1.0, inp, cache_read, cache_write, out));
         }
-        if self.deepseek.contains_key(&lower) {
-            return self.deepseek_cost(&lower, ts_ms, inp, cache_read, cache_write, out);
-        }
-        if let Some(rates) = self.kimi.get(&lower) {
-            return Some(standard_cost(rates, 1.0, inp, cache_read, cache_write, out));
-        }
-        if let Some(rates) = self.minimax.get(&lower) {
-            return Some(standard_cost(rates, 1.0, inp, cache_read, cache_write, out));
-        }
-        if let Some((key, _)) = self
-            .openai
-            .iter()
-            .find(|(k, _)| k.eq_ignore_ascii_case(&lower))
-        {
-            return self.openai_cost(key, raw_in, cache_read, cache_write, out);
-        }
-        if let Some((key, _)) = self
-            .claude
-            .iter()
-            .find(|(k, _)| k.eq_ignore_ascii_case(&lower))
-        {
-            return self.claude_cost(key, inp, cache_write, 0, cache_read, out);
-        }
-        None
+        self.fallback_cross_platform_cost(&lower, ts_ms, raw_in, inp, cache_read, cache_write, out)
     }
 
     /// Grok Build 按轮次记录用量：以本轮平均每次请求的提示 Token 判定长上下文档，
@@ -825,31 +778,8 @@ impl PricingTable {
         if let Some(rates) = self.kimi.get(&lower) {
             return Some(standard_cost(rates, 1.0, inp, cache_read, cache_write, out));
         }
-        if self.deepseek.contains_key(&lower) {
-            return self.deepseek_cost(&lower, ts_ms, inp, cache_read, cache_write, out);
-        }
-        if let Some(rates) = self.minimax.get(&lower) {
-            return Some(standard_cost(rates, 1.0, inp, cache_read, cache_write, out));
-        }
-        if let Some(rates) = self.zcode.get(&lower) {
-            return Some(standard_cost(rates, 1.0, inp, cache_read, cache_write, out));
-        }
-        if let Some((key, _)) = self
-            .openai
-            .iter()
-            .find(|(k, _)| k.eq_ignore_ascii_case(&lower))
-        {
-            let raw_in = inp.saturating_add(cache_read).saturating_add(cache_write);
-            return self.openai_cost(key, raw_in, cache_read, cache_write, out);
-        }
-        if let Some((key, _)) = self
-            .claude
-            .iter()
-            .find(|(k, _)| k.eq_ignore_ascii_case(&lower))
-        {
-            return self.claude_cost(key, inp, cache_write, 0, cache_read, out);
-        }
-        None
+        let raw_in = inp.saturating_add(cache_read).saturating_add(cache_write);
+        self.fallback_cross_platform_cost(&lower, ts_ms, raw_in, inp, cache_read, cache_write, out)
     }
 
     /// MiniMax Code 默认使用原生 MiniMax 模型，也兼容配置的其他主流模型单价回退
@@ -866,31 +796,8 @@ impl PricingTable {
         if let Some(rates) = self.minimax.get(&lower) {
             return Some(standard_cost(rates, 1.0, inp, cache_read, cache_write, out));
         }
-        if let Some(rates) = self.kimi.get(&lower) {
-            return Some(standard_cost(rates, 1.0, inp, cache_read, cache_write, out));
-        }
-        if self.deepseek.contains_key(&lower) {
-            return self.deepseek_cost(&lower, ts_ms, inp, cache_read, cache_write, out);
-        }
-        if let Some(rates) = self.zcode.get(&lower) {
-            return Some(standard_cost(rates, 1.0, inp, cache_read, cache_write, out));
-        }
-        if let Some((key, _)) = self
-            .openai
-            .iter()
-            .find(|(k, _)| k.eq_ignore_ascii_case(&lower))
-        {
-            let raw_in = inp.saturating_add(cache_read).saturating_add(cache_write);
-            return self.openai_cost(key, raw_in, cache_read, cache_write, out);
-        }
-        if let Some((key, _)) = self
-            .claude
-            .iter()
-            .find(|(k, _)| k.eq_ignore_ascii_case(&lower))
-        {
-            return self.claude_cost(key, inp, cache_write, 0, cache_read, out);
-        }
-        None
+        let raw_in = inp.saturating_add(cache_read).saturating_add(cache_write);
+        self.fallback_cross_platform_cost(&lower, ts_ms, raw_in, inp, cache_read, cache_write, out)
     }
 
     pub fn claude_display(&self, model_id: &str) -> String {
@@ -935,6 +842,37 @@ fn clamp_non_neg(v: f64) -> f64 {
     } else {
         0.0
     }
+}
+
+fn merge_standard_rates(
+    dst: &mut BTreeMap<String, StandardRate>,
+    src: BTreeMap<String, StandardRate>,
+    lowercase: bool,
+) {
+    for (k, v) in src {
+        let key = if lowercase { k.to_lowercase() } else { k };
+        dst.insert(key, sanitize_standard(v));
+    }
+}
+
+fn diff_standard_rates(
+    cur: &BTreeMap<String, StandardRate>,
+    defaults: &BTreeMap<String, StandardRate>,
+    lowercase: bool,
+) -> BTreeMap<String, StandardRate> {
+    let mut diff = BTreeMap::new();
+    for (k, v) in cur {
+        let key = if lowercase {
+            k.to_lowercase()
+        } else {
+            k.clone()
+        };
+        let clean = sanitize_standard(v.clone());
+        if defaults.get(&key).is_none_or(|d| !d.approx_eq(&clean)) {
+            diff.insert(key, clean);
+        }
+    }
+    diff
 }
 
 fn sanitize_standard(r: StandardRate) -> StandardRate {
@@ -1090,5 +1028,26 @@ mod tests {
         assert!((mm.c_cr - 0.05).abs() < 1e-9);
         assert!((mm.c_out - 3.10).abs() < 1e-9);
         assert!((mm.cache_saved - 0.75).abs() < 1e-9);
+
+        // 跨平台回退计费：Zcode 调用 DeepSeek / OpenAI，Kimi 调用 MiniMax，MiniMax 调用 Zcode
+        let zc_ds = tbl
+            .zcode_cost("deepseek-flash", off_ms, 1_000_000, 0, 0, 1_000_000)
+            .unwrap();
+        assert!((zc_ds.total() - 0.75).abs() < 1e-9);
+        let zc_oa = tbl
+            .zcode_cost("gpt-5.6-sol", peak_ms, 100_000, 50_000, 0, 10_000)
+            .unwrap();
+        assert!((zc_oa.total() - gpt56.total()).abs() < 1e-9);
+        let km_mm = tbl
+            .kimi_cost("MiniMax-M4", peak_ms, 1_000_000, 1_000_000, 0, 1_000_000)
+            .unwrap();
+        assert!((km_mm.total() - mm.total()).abs() < 1e-9);
+        let mm_zc = tbl
+            .minimax_cost("glm-5.4", peak_ms, 1_000_000, 0, 0, 1_000_000)
+            .unwrap();
+        let zc_native = tbl
+            .zcode_cost("glm-5.4", peak_ms, 1_000_000, 0, 0, 1_000_000)
+            .unwrap();
+        assert!((mm_zc.total() - zc_native.total()).abs() < 1e-9);
     }
 }

@@ -23,6 +23,7 @@ import {
   AgentCoreSections,
   AgentFilterBar,
   AgentSessionsBand,
+  filterAndSortSessions,
   KvMetricList,
   RankBarList,
   useAgentDetailState,
@@ -286,29 +287,18 @@ export function ClaudeView({
     };
   }, [D, st.range, st.minDay, st.metric, st.tokMode, st.grain]);
 
-  const filteredSessions = useMemo(() => {
-    const q = st.sessSearch.trim().toLowerCase();
-    return D.sessions
-      .filter((s, idx) => {
-        if (st.range !== "all" && !agg.activeSessSet.has(idx)) return false;
-        if (!q) return true;
-        const proj = (D.projects[s.proj_idx] || "").toLowerCase();
-        return proj.includes(q) || s.title.toLowerCase().includes(q);
-      })
-      .sort((a, b) => {
-        if (st.sessSort === "tokens") {
-          return (
-            b.in + b.cw_5m + b.cw_1h + b.cr + b.out - (a.in + a.cw_5m + a.cw_1h + a.cr + a.out)
-          );
-        }
-        if (st.sessSort === "recent") {
-          return b.day_idx - a.day_idx || b.hour - a.hour || b.minute - a.minute;
-        }
-        if (st.sessSort === "reqs") return b.reqs - a.reqs;
-        if (st.sessSort === "active") return b.active_min - a.active_min;
-        return b.cost - a.cost;
-      });
-  }, [D.sessions, D.projects, st.range, agg.activeSessSet, st.sessSearch, st.sessSort]);
+  const filteredSessions = useMemo(
+    () =>
+      filterAndSortSessions(D.sessions, D.projects, {
+        range: st.range,
+        activeSessSet: agg.activeSessSet,
+        search: st.sessSearch,
+        sort: st.sessSort,
+        tokensOf: (s) => s.in + s.cw_5m + s.cw_1h + s.cr + s.out,
+        reqsOf: (s) => s.reqs,
+      }),
+    [D.sessions, D.projects, st.range, agg.activeSessSet, st.sessSearch, st.sessSort]
+  );
 
   const rawIn = agg.inp + agg.cw5 + agg.cw1 + agg.cr;
   const totalTok = rawIn + agg.out;

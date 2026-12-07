@@ -4,6 +4,7 @@ import { DashboardSnapshot, PlatformFilter, PlatformId, RangeKey } from "../type
 import {
   aggregateDailyToMonthly,
   aggregateDailyToWeekly,
+  ALL_PLATFORMS,
   DailySeriesPoint,
   fmtInt,
   fmtPct,
@@ -14,6 +15,7 @@ import {
   PLATFORM_META,
   platformGridCols,
   resolveEnabledPlatforms,
+  SUMMARY_RANGE_OPTIONS,
 } from "../utils/format";
 import { AnimatedNumber } from "../components/AnimatedNumber";
 import { buildPlatformFilterOptions, ModelLogo, PlatformLogo } from "../components/PlatformLogo";
@@ -102,16 +104,10 @@ export function OverviewView({
       ccw: 0,
       co: 0,
     });
-    const byP: Record<PlatformId, ReturnType<typeof zero>> = {
-      antigravity: zero(),
-      claude: zero(),
-      codex: zero(),
-      dsh: zero(),
-      grok: zero(),
-      kimi: zero(),
-      minimax: zero(),
-      zcode: zero(),
-    };
+    const byP = Object.fromEntries(ALL_PLATFORMS.map((p) => [p, zero()])) as Record<
+      PlatformId,
+      ReturnType<typeof zero>
+    >;
     const tot = zero();
     let activeDays = 0;
 
@@ -156,16 +152,9 @@ export function OverviewView({
     const tail = S.daily.slice(-14);
     const tokOf = (b: { in: number; cr: number; cw: number; out: number }) =>
       b.in + b.cr + b.cw + b.out;
-    return {
-      antigravity: tail.map((r) => tokOf(r.antigravity)),
-      claude: tail.map((r) => tokOf(r.claude)),
-      codex: tail.map((r) => tokOf(r.codex)),
-      dsh: tail.map((r) => tokOf(r.dsh)),
-      grok: tail.map((r) => tokOf(r.grok)),
-      kimi: tail.map((r) => tokOf(r.kimi)),
-      minimax: tail.map((r) => tokOf(r.minimax)),
-      zcode: tail.map((r) => tokOf(r.zcode)),
-    };
+    return Object.fromEntries(
+      ALL_PLATFORMS.map((p) => [p, tail.map((r) => tokOf(r[p]))])
+    ) as Record<PlatformId, number[]>;
   }, [S.daily]);
 
   const trendBins: ChartBin[] = useMemo(() => {
@@ -250,13 +239,7 @@ export function OverviewView({
           variant="tabs"
           value={range}
           onChange={onRangeChange}
-          options={[
-            { value: "all", label: "全部" },
-            { value: "d90", label: "90 天" },
-            { value: "d30", label: "30 天" },
-            { value: "week", label: "7 天" },
-            { value: "today", label: "今日" },
-          ]}
+          options={SUMMARY_RANGE_OPTIONS}
         />
         {enabledPlatforms.length > 1 && (
           <SegmentedControl<PlatformFilter>
