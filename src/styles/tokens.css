@@ -543,7 +543,7 @@ select {
   flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 6px 16px;
+  gap: 6px 24px;
   padding: 0;
   border-bottom: 1px solid var(--line);
   background: var(--bg);
@@ -566,19 +566,21 @@ select {
   gap: 0;
 }
 
-.filter-bar > .seg-tabs:first-child,
-.filter-group > .seg-tabs:first-child {
+/* 所有选项卡组统一左移 8px 抵消按钮左内边距，保证折行后各行文字与下方内容左缘对齐 */
+.filter-bar > .seg-tabs,
+.filter-group > .seg-tabs {
   margin-left: -8px;
 }
 .filter-bar > .seg-tabs:last-child {
   margin-right: -8px;
 }
 
+/* 右边距补足 8px 抵消后一组 .seg-tabs 的左负边距，单行时左右视觉间距仍对称 */
 .filter-sep {
   width: 1px;
   height: 13px;
   background: var(--line-strong);
-  margin: 0 10px;
+  margin: 0 18px 0 10px;
   flex-shrink: 0;
 }
 
