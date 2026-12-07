@@ -272,11 +272,7 @@ export function OverviewView({
             className="hero-lead"
             {...tip.bind(
               <TipCard
-                rows={[
-                  { label: "活跃天数", value: `${agg.activeDays} / ${filteredDaily.length} 天` },
-                  { label: "日均 Token", value: fmtTok(dayAvgTok) },
-                  { label: "均次 Token", value: t.n ? fmtTok(totalTok / t.n) : "0" },
-                ]}
+                rows={[{ label: "均次 Token", value: t.n ? fmtTok(totalTok / t.n) : "0" }]}
               />
             )}
           >
@@ -299,7 +295,12 @@ export function OverviewView({
             <div
               className="kpi-col"
               {...tip.bind(
-                <TipCard rows={[{ label: "日均请求", value: fmtInt(Math.round(dayAvgReqs)) }]} />
+                <TipCard
+                  rows={[
+                    { label: "日均请求", value: fmtInt(Math.round(dayAvgReqs)) },
+                    { label: "会话数", value: fmtInt(agg.sessions) },
+                  ]}
+                />
               )}
             >
               <span className="kpi-label">API 请求</span>
@@ -312,17 +313,14 @@ export function OverviewView({
               {...tip.bind(
                 <TipCard
                   rows={[
-                    {
-                      label: "每会话请求",
-                      value: agg.sessions ? (t.n / agg.sessions).toFixed(1) : "0",
-                    },
+                    { label: "活跃天数", value: `${agg.activeDays} / ${filteredDaily.length} 天` },
                   ]}
                 />
               )}
             >
-              <span className="kpi-label">会话</span>
+              <span className="kpi-label">日均 Token</span>
               <span className="kpi-val">
-                <AnimatedNumber value={agg.sessions} formatter={fmtInt} />
+                <AnimatedNumber value={dayAvgTok} formatter={(v) => fmtTok(v)} />
               </span>
             </div>
             <div
