@@ -2362,6 +2362,32 @@ tfoot td {
   text-align: center;
 }
 
+.tray-error {
+  margin: 5px 6px 0;
+  width: calc(100% - 12px);
+  height: 26px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: var(--r-sm);
+  background: color-mix(in srgb, var(--warn) 10%, transparent);
+  color: var(--warn);
+  font-size: 12px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+  text-align: left;
+  transition: background 0.16s var(--ease-out);
+}
+.tray-error:hover {
+  background: color-mix(in srgb, var(--warn) 16%, transparent);
+}
+.tray-error-retry {
+  margin-left: auto;
+  flex-shrink: 0;
+  font-weight: 600;
+}
+
 .tray-row {
   width: 100%;
   border: 0;

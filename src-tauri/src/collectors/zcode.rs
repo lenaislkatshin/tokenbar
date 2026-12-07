@@ -1,7 +1,7 @@
 use super::common::{
     build_ranked_index, compute_active_minutes, day_offset, fallback_session_title, file_meta_sig,
     find_first_day, open_sqlite_readonly, resolve_project_root, round1, round2, round4,
-    top_key_stable, valid_agg_duration_ms, ReadonlyDb,
+    should_replace_db_cache, top_key_stable, valid_agg_duration_ms, DbReadState, ReadonlyDb,
 };
 use super::UnifiedEvent;
 use crate::models::{ZcodeDetail, ZcodeSessionRow, ZcodeUsageRow};
@@ -58,13 +58,25 @@ pub struct RawZcodeTool {
 #[derive(Debug, Clone)]
 pub struct ParsedZcodeDb {
     pub sig: ZcodeDbSig,
-    /// 降级读取的结果，即使文件签名未变也需要重读
+    /// 数据来自降级读取，可能缺少 WAL 中的最新写入
+    pub degraded: bool,
+    /// 待重读：降级读取的结果，或因降级读取而保留的上一次完整结果；即使文件签名未变也需要重读
     pub stale: bool,
     pub sessions: HashMap<String, RawZcodeSession>,
     pub assistants: Vec<RawZcodeAsst>,
     pub prompts: Vec<RawZcodePrompt>,
     pub tools: Vec<RawZcodeTool>,
     pub activities: Vec<(i64, String, String)>,
+}
+
+impl DbReadState for ParsedZcodeDb {
+    fn degraded(&self) -> bool {
+        self.degraded
+    }
+
+    fn mark_stale(&mut self) {
+        self.stale = true;
+    }
 }
 
 pub struct ZcodeAggregateResult {
@@ -100,7 +112,8 @@ fn tool_category(name: &str) -> &'static str {
 }
 
 fn parse_db(db_path: &Path, sig: ZcodeDbSig, home: &Path) -> Option<ParsedZcodeDb> {
-    let ReadonlyDb { conn, stale } = open_sqlite_readonly(db_path, "SELECT count(*) FROM session")?;
+    let ReadonlyDb { conn, degraded } =
+        open_sqlite_readonly(db_path, "SELECT count(*) FROM session")?;
 
     let mut proj_cache: HashMap<String, String> = HashMap::new();
     let mut sessions: HashMap<String, RawZcodeSession> = HashMap::new();
@@ -324,7 +337,8 @@ fn parse_db(db_path: &Path, sig: ZcodeDbSig, home: &Path) -> Option<ParsedZcodeD
 
     Some(ParsedZcodeDb {
         sig,
-        stale,
+        degraded,
+        stale: degraded,
         sessions,
         assistants,
         prompts,
@@ -380,7 +394,9 @@ pub fn sync_and_aggregate(
             if changed {
                 // 瞬态读取失败（如 SQLite checkpoint 写锁）时保留旧缓存，避免界面数据闪空
                 if let Some(parsed) = parse_db(&db_path, sig, home) {
-                    *cache = Some(parsed);
+                    if should_replace_db_cache(cache.as_mut(), &parsed) {
+                        *cache = Some(parsed);
+                    }
                 } else if !force_reaggregate {
                     return None;
                 }
@@ -890,7 +906,7 @@ mod tests {
             wal_size: 0,
         };
         let parsed = parse_db(&db_path, sig, Path::new("/Users/alice")).unwrap();
-        assert!(!parsed.stale);
+        assert!(!parsed.degraded && !parsed.stale);
         assert_eq!(parsed.sessions["s1"].project, "~/work/app");
         assert_eq!(parsed.prompts.len(), 1);
         assert_eq!(parsed.tools.len(), 1);

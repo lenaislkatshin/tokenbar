@@ -1,7 +1,8 @@
 use super::common::{
     build_ranked_index, compute_active_minutes, day_offset, fallback_session_title, file_meta_sig,
-    find_first_day, list_files, open_sqlite_readonly, round1, round2, round4, shorten_home,
-    top_key_stable, valid_agg_duration_ms, valid_ttft_ms, ReadonlyDb,
+    find_first_day, list_files, open_sqlite_readonly, read_text_if_exists, round1, round2, round4,
+    shorten_home, should_replace_db_cache, top_key_stable, valid_agg_duration_ms, valid_ttft_ms,
+    DbReadState, ReadonlyDb,
 };
 use super::UnifiedEvent;
 use crate::models::{AgSessionRow, AgUsageRow, AntigravityDetail};
@@ -10,7 +11,6 @@ use chrono::{DateTime, Local, NaiveDate, TimeZone, Timelike};
 use rayon::prelude::*;
 use rusqlite::Connection;
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::fs;
 use std::path::{Path, PathBuf};
 
 pub const THINKING_ORDER: [&str; 5] = ["Low", "Medium", "High", "XHigh", "未记录"];
@@ -52,12 +52,24 @@ pub struct RawAgTranscriptItem {
 #[derive(Debug, Clone)]
 pub struct ParsedAgConv {
     pub sig: AgFileSig,
-    /// 降级读取的结果，即使文件签名未变也需要重读
+    /// 数据来自降级读取，可能缺少 WAL 中的最新写入
+    pub degraded: bool,
+    /// 待重读：降级读取的结果，或因降级读取而保留的上一次完整结果；即使文件签名未变也需要重读
     pub stale: bool,
     pub cid: String,
     pub project: String,
     pub gens: Vec<RawAgGen>,
     pub transcript: Vec<RawAgTranscriptItem>,
+}
+
+impl DbReadState for ParsedAgConv {
+    fn degraded(&self) -> bool {
+        self.degraded
+    }
+
+    fn mark_stale(&mut self) {
+        self.stale = true;
+    }
 }
 
 pub struct AgAggregateResult {
@@ -269,7 +281,7 @@ fn parse_single_conv(
     home: &Path,
 ) -> Option<ParsedAgConv> {
     let cid = db_path.file_stem()?.to_string_lossy().to_string();
-    let ReadonlyDb { conn, stale } =
+    let ReadonlyDb { conn, degraded } =
         open_sqlite_readonly(db_path, "SELECT count(*) FROM gen_metadata")?;
     let project = extract_workspace(&conn, home);
 
@@ -379,66 +391,66 @@ fn parse_single_conv(
         }
     }
 
+    // 转录读取出错时整个会话返回 None，由调用方保留上次的完整结果并在稍后重试
+    let tx_text = read_text_if_exists(tx_path)?;
     let mut transcript = Vec::new();
-    if tx_path.exists() {
-        if let Ok(content) = fs::read_to_string(tx_path) {
-            for line in content.lines() {
-                if line.trim().is_empty() {
-                    continue;
-                }
-                let Ok(obj) = serde_json::from_str::<serde_json::Value>(line) else {
-                    continue;
-                };
-                let ts_sec = obj
-                    .get("created_at")
-                    .and_then(|v| v.as_str())
-                    .and_then(|s| DateTime::parse_from_rfc3339(s).ok())
-                    .map(|dt| dt.timestamp());
-                let src = obj.get("source").and_then(|v| v.as_str()).unwrap_or("");
-                let typ = obj.get("type").and_then(|v| v.as_str()).unwrap_or("");
-                let is_user_prompt = src == "USER_EXPLICIT" && typ == "USER_INPUT";
-                let prompt_text = if is_user_prompt {
-                    let cleaned = clean_prompt_text(
-                        obj.get("content").and_then(|v| v.as_str()).unwrap_or(""),
-                    );
-                    (!cleaned.is_empty()).then_some(cleaned)
-                } else {
-                    None
-                };
-                let is_error = typ == "ERROR_MESSAGE";
-                let is_checkpoint = typ == "CHECKPOINT";
-                let mut tool_names = Vec::new();
-                if let Some(arr) = obj.get("tool_calls").and_then(|v| v.as_array()) {
-                    for tc in arr {
-                        if let Some(name) = tc.get("name").and_then(|v| v.as_str()) {
-                            if !name.is_empty() {
-                                tool_names.push(name.to_string());
-                            }
+    if let Some(content) = tx_text {
+        for line in content.lines() {
+            if line.trim().is_empty() {
+                continue;
+            }
+            let Ok(obj) = serde_json::from_str::<serde_json::Value>(line) else {
+                continue;
+            };
+            let ts_sec = obj
+                .get("created_at")
+                .and_then(|v| v.as_str())
+                .and_then(|s| DateTime::parse_from_rfc3339(s).ok())
+                .map(|dt| dt.timestamp());
+            let src = obj.get("source").and_then(|v| v.as_str()).unwrap_or("");
+            let typ = obj.get("type").and_then(|v| v.as_str()).unwrap_or("");
+            let is_user_prompt = src == "USER_EXPLICIT" && typ == "USER_INPUT";
+            let prompt_text = if is_user_prompt {
+                let cleaned =
+                    clean_prompt_text(obj.get("content").and_then(|v| v.as_str()).unwrap_or(""));
+                (!cleaned.is_empty()).then_some(cleaned)
+            } else {
+                None
+            };
+            let is_error = typ == "ERROR_MESSAGE";
+            let is_checkpoint = typ == "CHECKPOINT";
+            let mut tool_names = Vec::new();
+            if let Some(arr) = obj.get("tool_calls").and_then(|v| v.as_array()) {
+                for tc in arr {
+                    if let Some(name) = tc.get("name").and_then(|v| v.as_str()) {
+                        if !name.is_empty() {
+                            tool_names.push(name.to_string());
                         }
                     }
                 }
-                if ts_sec.is_some()
-                    || is_user_prompt
-                    || is_error
-                    || is_checkpoint
-                    || !tool_names.is_empty()
-                {
-                    transcript.push(RawAgTranscriptItem {
-                        ts_sec,
-                        is_user_prompt,
-                        prompt_text,
-                        is_error,
-                        is_checkpoint,
-                        tool_names,
-                    });
-                }
+            }
+            if ts_sec.is_some()
+                || is_user_prompt
+                || is_error
+                || is_checkpoint
+                || !tool_names.is_empty()
+            {
+                transcript.push(RawAgTranscriptItem {
+                    ts_sec,
+                    is_user_prompt,
+                    prompt_text,
+                    is_error,
+                    is_checkpoint,
+                    tool_names,
+                });
             }
         }
     }
 
     Some(ParsedAgConv {
         sig,
-        stale,
+        degraded,
+        stale: degraded,
         cid,
         project,
         gens,
@@ -520,7 +532,9 @@ pub fn sync_and_aggregate(
             .collect();
         for (p, item) in parsed {
             if let Some(conv) = item {
-                cache.insert(p, conv);
+                if should_replace_db_cache(cache.get_mut(&p), &conv) {
+                    cache.insert(p, conv);
+                }
             }
         }
     }
@@ -1048,6 +1062,7 @@ pub(crate) mod fixture {
 mod tests {
     use super::fixture::{write_conv, Gen};
     use super::*;
+    use std::fs;
 
     #[test]
     fn verify_antigravity_parse_proto_gens_and_transcript() {
@@ -1126,7 +1141,7 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
 
         assert_eq!(conv.cid, "c1");
-        assert!(!conv.stale);
+        assert!(!conv.degraded && !conv.stale);
         assert_eq!(conv.project, "~/work/app");
         assert_eq!(conv.gens.len(), 2);
 

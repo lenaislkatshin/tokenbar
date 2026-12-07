@@ -1,4 +1,7 @@
-use super::common::{file_meta_sig, open_sqlite_readonly, resolve_project_root, ReadonlyDb};
+use super::common::{
+    file_meta_sig, open_sqlite_readonly, resolve_project_root, should_replace_db_cache,
+    DbReadState, ReadonlyDb,
+};
 use super::thinking_agent::{
     self, AgentEvent, AgentEventKind, AgentPrompt, AgentRecords, AgentRequest, AgentSession,
     AgentToolCall, ThinkingAgentAggregate, ThinkingAgentSpec,
@@ -36,9 +39,21 @@ struct RawMinimaxSession {
 #[derive(Debug, Clone)]
 pub struct ParsedMinimaxDb {
     pub sig: MinimaxDbSig,
-    /// 降级读取的结果，即使文件签名未变也需要重读
+    /// 数据来自降级读取，可能缺少 WAL 中的最新写入
+    pub degraded: bool,
+    /// 待重读：降级读取的结果，或因降级读取而保留的上一次完整结果；即使文件签名未变也需要重读
     pub stale: bool,
     pub records: AgentRecords,
+}
+
+impl DbReadState for ParsedMinimaxDb {
+    fn degraded(&self) -> bool {
+        self.degraded
+    }
+
+    fn mark_stale(&mut self) {
+        self.stale = true;
+    }
 }
 
 struct TokenUsageLedgerRow {
@@ -121,7 +136,7 @@ fn tool_category(name: &str) -> &'static str {
 }
 
 pub fn parse_db(db_path: &Path, sig: MinimaxDbSig, home: &Path) -> Option<ParsedMinimaxDb> {
-    let ReadonlyDb { conn, stale } =
+    let ReadonlyDb { conn, degraded } =
         open_sqlite_readonly(db_path, "SELECT count(*) FROM local_runtime_sessions")?;
 
     let mut proj_cache: HashMap<String, String> = HashMap::new();
@@ -484,7 +499,8 @@ pub fn parse_db(db_path: &Path, sig: MinimaxDbSig, home: &Path) -> Option<Parsed
 
     Some(ParsedMinimaxDb {
         sig,
-        stale,
+        degraded,
+        stale: degraded,
         records: AgentRecords {
             sessions: sessions
                 .into_values()
@@ -550,7 +566,9 @@ pub fn sync_and_aggregate(
             }
             if changed {
                 if let Some(parsed) = parse_db(&db_path, sig, home) {
-                    *cache = Some(parsed);
+                    if should_replace_db_cache(cache.as_mut(), &parsed) {
+                        *cache = Some(parsed);
+                    }
                 } else if !force_reaggregate {
                     return None;
                 }

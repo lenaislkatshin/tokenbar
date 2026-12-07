@@ -177,7 +177,7 @@ impl UsageEngine {
         Some(snap.clone())
     }
 
-    /// 缓存中含降级读取（可能缺少 WAL 中最新写入）数据、需要稍后重读的平台
+    /// 因 SQLite 降级读取而需要稍后重读的平台：缓存为降级结果，或为降级期间保留的上一次完整结果
     pub fn stale_platforms(&self) -> Vec<String> {
         let mut out = Vec::new();
         if self.ag_cache.values().any(|c| c.stale) {

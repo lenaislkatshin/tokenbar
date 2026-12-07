@@ -9,6 +9,20 @@ import { TipLine, useTip } from "../components/Tooltip";
 
 type ThemeChoice = "system" | "light" | "dark";
 
+/** 面板内可重试的操作：首次读取快照、手动刷新、保存顶栏显示设置 */
+type TrayAction = "load" | "refresh" | "save";
+
+const FAILURE_LABEL: Record<TrayAction, string> = {
+  load: "读取本地记录失败",
+  refresh: "刷新失败",
+  save: "顶栏显示设置保存失败",
+};
+
+interface TrayFailure {
+  action: TrayAction;
+  detail: string;
+}
+
 function readSavedTheme(): ThemeChoice {
   const saved = localStorage.getItem("tokenbar-theme");
   return saved === "light" || saved === "dark" || saved === "system" ? saved : "system";
@@ -19,6 +33,7 @@ export function TrayPopover() {
   const [data, setData] = useState<DashboardSnapshot | null>(null);
   const [refreshing, setRefreshing] = useState(false);
   const [savingMode, setSavingMode] = useState(false);
+  const [failure, setFailure] = useState<TrayFailure | null>(null);
   const [theme, setTheme] = useState<ThemeChoice>(readSavedTheme);
   const [systemDark, setSystemDark] = useState(
     () => window.matchMedia("(prefers-color-scheme: dark)").matches
@@ -34,7 +49,18 @@ export function TrayPopover() {
     if (snap.revision <= revisionRef.current) return;
     revisionRef.current = snap.revision;
     setData(snap);
+    // 收到新快照说明读取已恢复；保存失败与数据无关，保留到重试成功
+    setFailure((prev) => (prev && prev.action !== "save" ? null : prev));
   }, []);
+
+  const clearFailure = (action: TrayAction) =>
+    setFailure((prev) => (prev?.action === action ? null : prev));
+
+  const loadSnapshot = useCallback(() => {
+    invoke<DashboardSnapshot>("get_snapshot")
+      .then(acceptSnapshot)
+      .catch((e) => setFailure({ action: "load", detail: String(e) }));
+  }, [acceptSnapshot]);
 
   useLayoutEffect(() => {
     const root = document.documentElement;
@@ -65,11 +91,7 @@ export function TrayPopover() {
 
   useEffect(() => {
     let active = true;
-    invoke<DashboardSnapshot>("get_snapshot")
-      .then((snap) => {
-        if (active) acceptSnapshot(snap);
-      })
-      .catch(() => {});
+    loadSnapshot();
 
     const unlistenPromise = listen<DashboardSnapshot>("usage-updated", (event) => {
       if (active) acceptSnapshot(event.payload);
@@ -87,7 +109,7 @@ export function TrayPopover() {
       window.removeEventListener("keydown", onKey);
       unlistenPromise.then((fn) => fn());
     };
-  }, [acceptSnapshot]);
+  }, [acceptSnapshot, loadSnapshot]);
 
   // 按实际渲染高度动态贴合窗口，无滚动条也无底部留白
   useLayoutEffect(() => {
@@ -142,8 +164,8 @@ export function TrayPopover() {
     try {
       const snap = await invoke<DashboardSnapshot>("refresh_now");
       acceptSnapshot(snap);
-    } catch {
-      // 刷新失败由主窗口错误提示承接，菜单栏保持当前快照
+    } catch (e) {
+      setFailure({ action: "refresh", detail: String(e) });
     } finally {
       setRefreshing(false);
     }
@@ -157,11 +179,20 @@ export function TrayPopover() {
     try {
       const snap = await invoke<DashboardSnapshot>("save_preferences", { patch });
       acceptSnapshot(snap);
-    } catch {
-      // 忽略瞬态落盘失败
+      clearFailure("save");
+    } catch (e) {
+      setFailure({ action: "save", detail: String(e) });
     } finally {
       setSavingMode(false);
     }
+  };
+
+  const retryFailure = () => {
+    if (!failure) return;
+    tip.hide();
+    if (failure.action === "load") loadSnapshot();
+    else if (failure.action === "refresh") handleRefresh();
+    else handleToggleTrayMode();
   };
 
   const handleQuit = () => {
@@ -217,9 +248,27 @@ export function TrayPopover() {
         </div>
       </div>
 
+      {failure && (
+        <button
+          type="button"
+          className="tray-error"
+          onClick={retryFailure}
+          {...tip.bind(<TipLine label="点击重试" sub={failure.detail} />, {
+            variant: "compact",
+            placement: "bottom",
+          })}
+        >
+          <span className="warn-dot" />
+          <span className="truncate">{FAILURE_LABEL[failure.action]}</span>
+          <span className="tray-error-retry">重试</span>
+        </button>
+      )}
+
       <div className="tray-list">
         {!data ? (
-          <div className="tray-loading">正在读取本地记录…</div>
+          <div className="tray-loading">
+            {failure?.action === "load" ? "暂无数据" : "正在读取本地记录…"}
+          </div>
         ) : (
           rows.map((r) => {
             const idle = r.tokens <= 0;

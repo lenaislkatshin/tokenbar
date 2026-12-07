@@ -1,4 +1,4 @@
-use super::common::{file_meta_sig, read_dir_entries, resolve_project_root};
+use super::common::{file_meta_sig, read_dir_entries, read_text_if_exists, resolve_project_root};
 use super::thinking_agent::{
     self, AgentEvent, AgentEventKind, AgentPrompt, AgentRecords, AgentRequest, AgentSession,
     AgentToolCall, ThinkingAgentAggregate, ThinkingAgentSpec,
@@ -7,6 +7,7 @@ use crate::pricing::PricingTable;
 use chrono::{DateTime, NaiveDate};
 use std::collections::{HashMap, HashSet};
 use std::fs;
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
 const SPEC: ThinkingAgentSpec = ThinkingAgentSpec {
@@ -79,9 +80,10 @@ fn tool_category(name: &str) -> &'static str {
     }
 }
 
-fn parse_kimi_log_latencies(log_path: &Path) -> Vec<LogLatencySample> {
-    let Ok(text) = fs::read_to_string(log_path) else {
-        return Vec::new();
+/// 日志不存在时没有延迟样本；其他读取错误返回 `None`
+fn parse_kimi_log_latencies(log_path: &Path) -> Option<Vec<LogLatencySample>> {
+    let Some(text) = read_text_if_exists(log_path)? else {
+        return Some(Vec::new());
     };
     let mut out = Vec::new();
     for line in text.lines() {
@@ -119,7 +121,7 @@ fn parse_kimi_log_latencies(log_path: &Path) -> Vec<LogLatencySample> {
             used: false,
         });
     }
-    out
+    Some(out)
 }
 
 /// 会话目录下各 agent 的 `(agent 名, wire.jsonl 路径)`，main 排在最前
@@ -155,9 +157,15 @@ fn collect_wire_files(session_dir: &Path) -> Option<WireFiles> {
             continue;
         }
         let wire = p.join("wire.jsonl");
-        if wire.is_file() {
-            let name = entry.file_name().to_string_lossy().into_owned();
-            wires.push((name, wire));
+        // 权限等读取错误不能当作文件不存在，否则会话会被移出缓存
+        match fs::metadata(&wire) {
+            Ok(m) if m.is_file() => {
+                let name = entry.file_name().to_string_lossy().into_owned();
+                wires.push((name, wire));
+            }
+            Ok(_) => {}
+            Err(e) if e.kind() == ErrorKind::NotFound => {}
+            Err(_) => return None,
         }
     }
     // main 优先，其余按字典序稳定遍历
@@ -211,8 +219,8 @@ pub fn parse_session_dir(
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_default();
 
-    let state_val = fs::read_to_string(session_dir.join("state.json"))
-        .ok()
+    // 任一文件读取出错时整个会话返回 None，由调用方保留上次的完整结果
+    let state_val = read_text_if_exists(&session_dir.join("state.json"))?
         .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok());
 
     let id = state_val
@@ -244,7 +252,7 @@ pub fn parse_session_dir(
         })
         .unwrap_or(0);
 
-    let mut log_samples = parse_kimi_log_latencies(&session_dir.join("logs/kimi-code.log"));
+    let mut log_samples = parse_kimi_log_latencies(&session_dir.join("logs/kimi-code.log"))?;
 
     let mut requests = Vec::new();
     let mut prompts = Vec::new();
@@ -254,7 +262,8 @@ pub fn parse_session_dir(
     let mut read_any = false;
 
     for (_, wire_path) in wires {
-        let Ok(content) = fs::read_to_string(wire_path) else {
+        // 列举后被删除的 wire 跳过
+        let Some(content) = read_text_if_exists(wire_path)? else {
             continue;
         };
         read_any = true;

@@ -10,7 +10,7 @@ use serde_json::json;
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
-use std::time::Instant;
+use std::time::{Duration, Instant, SystemTime};
 
 /// 夹具基准时刻：2026-12-05T04:00:00Z
 const T0: i64 = 1_796_443_200_000;
@@ -473,6 +473,98 @@ fn verify_sqlite_immutable_fallback_marks_and_clears_stale() {
     assert!(engine.stale_platforms().is_empty());
     assert_eq!(daily_tokens(&recovered, "minimax"), 3500);
     assert_snapshot_consistent(&recovered);
+
+    let _ = fs::remove_dir_all(&home);
+}
+
+/// 把文件修改时间推后，使采集器的文件签名变化并触发重新解析
+fn bump_mtime(path: &Path) {
+    fs::File::options()
+        .write(true)
+        .open(path)
+        .unwrap()
+        .set_modified(SystemTime::now() + Duration::from_secs(5))
+        .unwrap();
+}
+
+fn set_mode(path: &Path, mode: u32) {
+    fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+}
+
+/// 构造带未检查点 WAL 的 MiniMax 库：主库含夹具数据（3,500 Token），WAL 中另有一条 7,000 Token 的记账
+fn write_minimax_with_wal(home: &Path) {
+    let staging = home.join("staging");
+    write_minimax(&staging);
+    let src_dir = staging.join(".minimax/v2/sqlite");
+    let src = src_dir.join("runtime-state.sqlite");
+    let conn = Connection::open(&src).unwrap();
+    conn.execute_batch("PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0;")
+        .unwrap();
+    conn.execute(
+        "INSERT INTO local_runtime_token_usage (session_id, model, ts, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens) VALUES ('mm1', 'minimax/MiniMax-M4', ?1, 2000, 1000, 4000, 0)",
+        params![T0 + 3_600_000],
+    )
+    .unwrap();
+    // 连接关闭时会把 WAL 合并回主库，因此在连接打开期间复制主库与 WAL
+    let dst_dir = home.join(".minimax/v2/sqlite");
+    fs::create_dir_all(&dst_dir).unwrap();
+    for name in ["runtime-state.sqlite", "runtime-state.sqlite-wal"] {
+        fs::copy(src_dir.join(name), dst_dir.join(name)).unwrap();
+    }
+    drop(conn);
+    fs::remove_dir_all(&staging).unwrap();
+}
+
+#[test]
+fn verify_transient_read_failures_keep_complete_cache() {
+    let home = std::env::temp_dir().join(format!("tokenbar_transient_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&home);
+    write_antigravity(&home);
+    write_kimi(&home);
+    write_minimax_with_wal(&home);
+
+    let mut engine = UsageEngine::with_config(
+        home.clone(),
+        PricingTable::default_table(),
+        AppPreferences::default(),
+    );
+    let full = engine.refresh(RefreshScope::All);
+    assert_eq!(daily_tokens(&full, "minimax"), 3500 + 7000);
+    assert_eq!(daily_tokens(&full, "kimi"), 20151);
+    assert_eq!(full.antigravity.prompts.len(), 1);
+    assert!(engine.stale_platforms().is_empty());
+
+    // 1. SQLite 降级读取看不到 WAL 中的记账，不得覆盖上一次的完整结果，只标记待重读
+    let mm_dir = home.join(".minimax/v2/sqlite");
+    fs::remove_file(mm_dir.join("runtime-state.sqlite-shm")).unwrap();
+    bump_mtime(&mm_dir.join("runtime-state.sqlite"));
+    set_mode(&mm_dir, 0o555);
+    let degraded = engine.refresh(RefreshScope::All);
+    let stale = engine.stale_platforms();
+    set_mode(&mm_dir, 0o755);
+    assert_eq!(daily_tokens(&degraded, "minimax"), 3500 + 7000);
+    assert_eq!(stale, vec!["minimax"]);
+    let recovered = engine.refresh(RefreshScope::Platforms(stale));
+    assert_eq!(daily_tokens(&recovered, "minimax"), 3500 + 7000);
+    assert!(engine.stale_platforms().is_empty());
+
+    // 2. Kimi 的 agent 目录不可读属于瞬态失败，不能当作 wire 文件不存在而移除会话
+    let agent_dir = home.join(".kimi-code/sessions/ws1/sess-km/agents/main");
+    set_mode(&agent_dir, 0o000);
+    let kimi_locked = engine.refresh(RefreshScope::All);
+    set_mode(&agent_dir, 0o755);
+    assert_eq!(daily_tokens(&kimi_locked, "kimi"), 20151);
+
+    // 3. Antigravity 转录读取失败时保留上次结果；恢复权限后即使转录文件未变也能补回提问
+    let tx = home.join(".gemini/antigravity/brain/c1/.system_generated/logs/transcript.jsonl");
+    bump_mtime(&home.join(".gemini/antigravity/conversations/c1.db"));
+    set_mode(&tx, 0o000);
+    let tx_locked = engine.refresh(RefreshScope::All);
+    set_mode(&tx, 0o644);
+    let tx_recovered = engine.refresh(RefreshScope::All);
+    assert_eq!(tx_locked.antigravity.prompts.len(), 1);
+    assert_eq!(tx_recovered.antigravity.prompts.len(), 1);
+    assert_snapshot_consistent(&tx_recovered);
 
     let _ = fs::remove_dir_all(&home);
 }

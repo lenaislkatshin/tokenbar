@@ -143,10 +143,39 @@ pub fn find_git_root_path(path: &Path, home: &Path) -> PathBuf {
     path.to_path_buf()
 }
 
+/// 读取可能不存在的文本文件（非 UTF-8 字节按替换字符解码）。
+/// 文件不存在返回 `Some(None)`；其他读取错误返回 `None`，调用方据此保留缓存并在稍后重试
+pub fn read_text_if_exists(path: &Path) -> Option<Option<String>> {
+    match fs::read(path) {
+        Ok(raw) => Some(Some(String::from_utf8_lossy(&raw).into_owned())),
+        Err(e) if e.kind() == ErrorKind::NotFound => Some(None),
+        Err(_) => None,
+    }
+}
+
 pub struct ReadonlyDb {
     pub conn: Connection,
     /// 通过 `immutable=1` 降级打开：不读取 WAL，可能缺少最新写入，调用方需在稍后重读
-    pub stale: bool,
+    pub degraded: bool,
+}
+
+/// SQLite 采集器解析结果的读取状态
+pub trait DbReadState {
+    /// 数据来自降级读取
+    fn degraded(&self) -> bool;
+    /// 标记为待重读，由下一次巡检重试
+    fn mark_stale(&mut self);
+}
+
+/// 降级读取缺少 WAL 中的写入，不得覆盖已有的完整结果：此时保留完整结果并标记待重读，返回 `false`
+pub fn should_replace_db_cache<T: DbReadState>(existing: Option<&mut T>, parsed: &T) -> bool {
+    match existing {
+        Some(old) if parsed.degraded() && !old.degraded() => {
+            old.mark_stale();
+            false
+        }
+        _ => true,
+    }
 }
 
 /// SQLite URI 中 `%`、`?`、`#` 有特殊含义，路径里出现时需要转义
@@ -176,7 +205,10 @@ pub fn open_sqlite_readonly(db_path: &Path, probe_sql: &str) -> Option<ReadonlyD
     .ok()
     .and_then(probe);
     if let Some(conn) = live {
-        return Some(ReadonlyDb { conn, stale: false });
+        return Some(ReadonlyDb {
+            conn,
+            degraded: false,
+        });
     }
     Connection::open_with_flags(
         sqlite_uri(db_path),
@@ -186,7 +218,10 @@ pub fn open_sqlite_readonly(db_path: &Path, probe_sql: &str) -> Option<ReadonlyD
     )
     .ok()
     .and_then(probe)
-    .map(|conn| ReadonlyDb { conn, stale: true })
+    .map(|conn| ReadonlyDb {
+        conn,
+        degraded: true,
+    })
 }
 
 pub struct ActiveStats {
@@ -372,7 +407,7 @@ mod tests {
         drop(conn);
 
         let opened = open_sqlite_readonly(&db_path, "SELECT count(*) FROM t").unwrap();
-        assert!(!opened.stale);
+        assert!(!opened.degraded);
 
         // 降级路径的 URI 必须转义特殊字符，否则会打开错误的文件
         let immutable = Connection::open_with_flags(
