@@ -27,6 +27,7 @@ import {
   RankBarList,
   useAgentDetailState,
 } from "../components/AgentDetailShell";
+import { TipCard, useTip } from "../components/Tooltip";
 
 type TokMode = "all" | "in" | "cr" | "cw" | "out";
 
@@ -39,6 +40,7 @@ export function ClaudeView({
 }) {
   const D = data.claude;
   const st = useAgentDetailState<TokMode>(D.day_count, "all");
+  const tip = useTip();
 
   const agg = useMemo(() => {
     const pickTok = (inp: number, cw5: number, cw1: number, cr: number, out: number) => {
@@ -381,7 +383,9 @@ export function ClaudeView({
         {
           label: "主要入口",
           val: agg.entryRows[0] ? agg.entryRows[0].name : "—",
-          title: agg.entryRows[0] ? `${fmtInt(agg.entryRows[0].cnt)} 次提问` : undefined,
+          tip: agg.entryRows[0] ? (
+            <TipCard rows={[{ label: "提问次数", value: `${fmtInt(agg.entryRows[0].cnt)} 次` }]} />
+          ) : undefined,
         },
       ]}
     />
@@ -456,7 +460,14 @@ export function ClaudeView({
                 items={agg.effRows.map((e) => ({
                   key: e.name,
                   label: e.name,
-                  title: `${e.name} · ${fmtInt(e.cnt)} 次 (${((e.cnt / totalEff) * 100).toFixed(0)}%)`,
+                  tip: (
+                    <TipCard
+                      title={e.name}
+                      accent={PLATFORM_META.claude.cssVar}
+                      badge={`${((e.cnt / totalEff) * 100).toFixed(0)}%`}
+                      rows={[{ label: "使用次数", value: `${fmtInt(e.cnt)} 次` }]}
+                    />
+                  ),
                   value: e.cnt,
                   right: <strong>{fmtInt(e.cnt)}</strong>,
                 }))}
@@ -500,10 +511,10 @@ export function ClaudeView({
               <td className="num text-data-muted">
                 {fmtSessionTime(D.first_day, s.day_idx, s.hour, s.minute)}
               </td>
-              <td className="cell-proj" title={proj}>
+              <td className="cell-proj" {...tip.bind(proj)}>
                 {shortProject(proj)}
               </td>
-              <td className="cell-ellipsis" title={s.title}>
+              <td className="cell-ellipsis" {...tip.bind(s.title, { onlyWhenTruncated: true })}>
                 {s.title}
               </td>
               <td className="num text-ink2">{fmtInt(s.prompts)}</td>

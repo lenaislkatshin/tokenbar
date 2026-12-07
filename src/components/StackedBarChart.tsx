@@ -7,7 +7,7 @@ import {
   toggleSeriesSelection,
 } from "../utils/format";
 import { BrandGlyph, BrandLogo } from "./PlatformLogo";
-import { FloatingTooltip, TooltipState } from "./Tooltip";
+import { FloatingTooltip, TooltipState, useTip } from "./Tooltip";
 
 export interface ChartSeriesDef {
   key: string;
@@ -65,6 +65,7 @@ export function StackedBarChart({
   const [hoverSeries, setHoverSeries] = useState<string | null>(null);
   const [selectedSeries, setSelectedSeries] = useState<string[]>([]);
   const [tip, setTip] = useState<TooltipState | null>(null);
+  const uiTip = useTip();
   const [dragging, setDragging] = useState(false);
   const [draggingBar, setDraggingBar] = useState(false);
 
@@ -256,14 +257,19 @@ export function StackedBarChart({
                 type="button"
                 aria-pressed={isSelected}
                 className={`legend-item ${isSelected ? "focused" : ""} ${isDimmed ? "dimmed" : ""}`}
-                onMouseEnter={() => setHoverSeries(s.key)}
-                onMouseLeave={() => setHoverSeries(null)}
+                onMouseEnter={(e) => {
+                  setHoverSeries(s.key);
+                  uiTip.show(e.currentTarget, tipTitle);
+                }}
+                onMouseLeave={() => {
+                  setHoverSeries(null);
+                  uiTip.hide();
+                }}
                 onClick={(e) =>
                   setSelectedSeries((prev) =>
                     toggleSeriesSelection(prev, availableKeys, s.key, e.altKey)
                   )
                 }
-                title={tipTitle}
               >
                 {s.glyph ? (
                   <BrandLogo glyph={s.glyph} size={11} color={s.color} />
@@ -282,7 +288,7 @@ export function StackedBarChart({
                 type="button"
                 className="legend-reset"
                 onClick={() => setSelectedSeries([])}
-                title={`恢复显示全部${seriesNoun}`}
+                {...uiTip.bind(`恢复显示全部${seriesNoun}`)}
               >
                 全部
               </button>
@@ -294,7 +300,7 @@ export function StackedBarChart({
                   className="chart-pan-btn"
                   disabled={!canPanOlder}
                   onClick={() => setPan((cur) => cur + panStep)}
-                  title="更早日期（支持左右滑动）"
+                  {...uiTip.bind("更早日期（支持左右滑动）")}
                   aria-label="更早日期"
                 >
                   <ChevronLeft size={13} />
@@ -304,7 +310,7 @@ export function StackedBarChart({
                   className="chart-pan-btn"
                   disabled={!canPanNewer}
                   onClick={() => setPan((cur) => cur - panStep)}
-                  title="更近日期（支持左右滑动）"
+                  {...uiTip.bind("更近日期（支持左右滑动）")}
                   aria-label="更近日期"
                 >
                   <ChevronRight size={13} />

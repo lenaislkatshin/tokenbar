@@ -25,6 +25,7 @@ import { CalendarHeatmap } from "./CalendarHeatmap";
 import { SegOption, SegmentedControl } from "./SegmentedControl";
 import { ChartBin, ChartSeriesDef, StackedBarChart } from "./StackedBarChart";
 import { WeekdayHourMatrix } from "./WeekdayHourMatrix";
+import { TipCard, useTip } from "./Tooltip";
 
 export type AgentMetricId = "tokens" | "cost" | "reqs" | "prompts" | "active";
 export type AgentSessSort = "tokens" | "cost" | "recent" | "reqs" | "active";
@@ -169,7 +170,7 @@ export interface RankBarItem {
   label: ReactNode;
   value: number;
   right: ReactNode;
-  title?: string;
+  tip?: ReactNode;
 }
 
 /** 通用单色刻线排行面板（项目、工具、思考强度、入口来源、运行模式、推理通道统一复用） */
@@ -186,6 +187,7 @@ export function RankBarList({
   accentVar: string;
   emptyText?: string;
 }) {
+  const tip = useTip();
   const maxVal = Math.max(1, ...items.map((i) => i.value));
   return (
     <div className="pane">
@@ -198,11 +200,7 @@ export function RankBarList({
       ) : (
         <div className="rank-list">
           {items.map((item) => (
-            <div
-              className="rank-item"
-              key={item.key}
-              title={item.title ?? (typeof item.label === "string" ? item.label : undefined)}
-            >
+            <div className="rank-item" key={item.key} {...tip.bind(item.tip)}>
               <div className="rank-top">
                 <span className="rank-name">{item.label}</span>
                 <span className="num rank-val">{item.right}</span>
@@ -230,8 +228,9 @@ export function KvMetricList({
   rows,
 }: {
   title: string;
-  rows: { label: string; val: ReactNode; title?: string }[];
+  rows: { label: string; val: ReactNode; tip?: ReactNode }[];
 }) {
+  const tip = useTip();
   return (
     <div className="pane">
       <div className="band-head">
@@ -239,7 +238,7 @@ export function KvMetricList({
       </div>
       <div className="kv-list">
         {rows.map((ev) => (
-          <div className="kv-row" key={ev.label} title={ev.title}>
+          <div className="kv-row" key={ev.label} {...tip.bind(ev.tip)}>
             <span className="kv-label">{ev.label}</span>
             <strong className="kv-val num">{ev.val}</strong>
           </div>
@@ -419,7 +418,17 @@ export function AgentCoreSections({
             items={projRows.slice(0, 10).map((r) => ({
               key: r.name,
               label: shortProject(r.name),
-              title: `${r.name} · ${fmtTok(r.tok)} · ${fmtInt(r.reqs)} 次 · ${fmtUSD(r.cost)}`,
+              tip: (
+                <TipCard
+                  title={r.name}
+                  accent={accentVar}
+                  rows={[
+                    { label: "Token", value: fmtTok(r.tok) },
+                    { label: "API 等价费用", value: fmtUSD(r.cost) },
+                    { label: "API 请求", value: `${fmtInt(r.reqs)} 次` },
+                  ]}
+                />
+              ),
               value: r.tok,
               right: <strong>{fmtTok(r.tok)}</strong>,
             }))}
@@ -436,7 +445,16 @@ export function AgentCoreSections({
                   {r.name}
                 </span>
               ),
-              title: `${r.name} · ${r.cat} · ${fmtInt(r.cnt)} 次`,
+              tip: (
+                <TipCard
+                  title={r.name}
+                  accent={accentVar}
+                  rows={[
+                    { label: "分类", value: r.cat },
+                    { label: "调用次数", value: `${fmtInt(r.cnt)} 次` },
+                  ]}
+                />
+              ),
               value: r.cnt,
               right: fmtInt(r.cnt),
             }))}

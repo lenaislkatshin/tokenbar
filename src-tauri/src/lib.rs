@@ -7,13 +7,22 @@ use collectors::{RefreshScope, UsageEngine, PLATFORMS};
 use models::DashboardSnapshot;
 use pricing::{AppPreferences, PreferencesPatch, PricingTable, TrayMode};
 use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::{Duration, Instant};
 use tauri::image::Image;
-use tauri::menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem};
-use tauri::tray::TrayIconBuilder;
-use tauri::{AppHandle, Emitter, Manager, RunEvent, State, WindowEvent};
+use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
+use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+use tauri::{
+    AppHandle, Emitter, LogicalSize, Manager, PhysicalPosition, Rect, RunEvent, State, WebviewUrl,
+    WebviewWindow, WebviewWindowBuilder, WindowEvent,
+};
 
 const TRAY_ID: &str = "tokenbar-tray";
+const TRAY_WINDOW_LABEL: &str = "tray";
+const TRAY_WIDTH: f64 = 308.0;
+const TRAY_DEFAULT_HEIGHT: f64 = 320.0;
+const TRAY_BLUR_GUARD: Duration = Duration::from_millis(250);
 const EVENT_USAGE_UPDATED: &str = "usage-updated";
+const EVENT_NAVIGATE_VIEW: &str = "navigate-view";
 
 struct AppState {
     engine: Arc<Mutex<UsageEngine>>,
@@ -139,6 +148,36 @@ async fn save_preferences(
     Ok(snap)
 }
 
+#[tauri::command]
+fn open_main_window(app: AppHandle, view: Option<String>) {
+    hide_tray_window(&app);
+    show_main_window(&app);
+    if let Some(target) = view {
+        let _ = app.emit_to("main", EVENT_NAVIGATE_VIEW, target);
+    }
+}
+
+#[tauri::command]
+fn hide_tray_popover(app: AppHandle) {
+    hide_tray_window(&app);
+}
+
+#[tauri::command]
+fn resize_tray_popover(app: AppHandle, height: f64) {
+    if !height.is_finite() {
+        return;
+    }
+    let clamped = height.clamp(160.0, 560.0);
+    if let Some(win) = app.get_webview_window(TRAY_WINDOW_LABEL) {
+        let _ = win.set_size(LogicalSize::new(TRAY_WIDTH, clamped));
+    }
+}
+
+#[tauri::command]
+fn quit_app(app: AppHandle) {
+    app.exit(0);
+}
+
 fn format_tok(v: u64) -> String {
     if v >= 1_000_000_000 {
         format!("{:.2}B", v as f64 / 1e9)
@@ -180,92 +219,116 @@ fn show_main_window(app: &AppHandle) {
     }
 }
 
-/// 已启用平台的今日 `(菜单项 ID, 显示名, Token, 费用)`，按平台清单顺序排列
-fn enabled_today_rows(snap: &DashboardSnapshot) -> Vec<(String, &'static str, u64, f64)> {
+fn hide_tray_window(app: &AppHandle) {
+    if let Some(win) = app.get_webview_window(TRAY_WINDOW_LABEL) {
+        let _ = win.hide();
+    }
+}
+
+/// 将菜单栏面板水平居中对齐到托盘图标下方，同时贴合所在屏幕工作区边界避免裁切
+fn position_tray_popover(win: &WebviewWindow, rect: Rect) {
+    let monitors = win.available_monitors().unwrap_or_default();
+    let fallback_monitor = win
+        .current_monitor()
+        .ok()
+        .flatten()
+        .or_else(|| win.primary_monitor().ok().flatten());
+
+    let anchor_scale = fallback_monitor
+        .as_ref()
+        .map(|m| m.scale_factor())
+        .unwrap_or(1.0);
+    let raw_pos = rect.position.to_physical::<f64>(anchor_scale);
+    let raw_size = rect.size.to_physical::<f64>(anchor_scale);
+    let raw_cx = raw_pos.x + raw_size.width / 2.0;
+    let raw_cy = raw_pos.y + raw_size.height / 2.0;
+
+    let monitor = monitors
+        .into_iter()
+        .find(|m| {
+            let p = m.position();
+            let s = m.size();
+            let x0 = p.x as f64;
+            let y0 = p.y as f64;
+            raw_cx >= x0
+                && raw_cx <= x0 + s.width as f64
+                && raw_cy >= y0
+                && raw_cy <= y0 + s.height as f64
+        })
+        .or(fallback_monitor);
+
+    let scale = monitor
+        .as_ref()
+        .map(|m| m.scale_factor())
+        .unwrap_or(anchor_scale);
+    let icon_pos = rect.position.to_physical::<f64>(scale);
+    let icon_size = rect.size.to_physical::<f64>(scale);
+    let win_w = win
+        .outer_size()
+        .map(|s| s.width as f64)
+        .unwrap_or(TRAY_WIDTH * scale);
+
+    let gap = 4.0 * scale;
+    let mut x = icon_pos.x + icon_size.width / 2.0 - win_w / 2.0;
+    let mut y = icon_pos.y + icon_size.height + gap;
+
+    if let Some(m) = monitor {
+        let work = m.work_area();
+        let margin = 8.0 * scale;
+        let min_x = work.position.x as f64 + margin;
+        let max_x = (work.position.x as f64 + work.size.width as f64 - win_w - margin).max(min_x);
+        x = x.clamp(min_x, max_x);
+        let min_y = work.position.y as f64 + gap;
+        if y < min_y {
+            y = min_y;
+        }
+    }
+
+    let _ = win.set_position(PhysicalPosition::new(x.round() as i32, y.round() as i32));
+}
+
+fn toggle_tray_popover(app: &AppHandle, rect: Rect, last_blur: &Mutex<Option<Instant>>) {
+    let Some(win) = app.get_webview_window(TRAY_WINDOW_LABEL) else {
+        return;
+    };
+    if win.is_visible().unwrap_or(false) {
+        let _ = win.hide();
+        return;
+    }
+    // 点击托盘图标收起面板时，macOS 会先触发失焦隐藏再回调 Click；短时间窗口内不重新弹出
+    if let Ok(guard) = last_blur.lock() {
+        if guard.is_some_and(|t| t.elapsed() < TRAY_BLUR_GUARD) {
+            return;
+        }
+    }
+    position_tray_popover(&win, rect);
+    let _ = win.show();
+    let _ = win.set_focus();
+}
+
+/// 已启用平台的今日 `(Token, 费用)` 汇总
+fn enabled_today_totals(snap: &DashboardSnapshot) -> (u64, f64) {
     PLATFORMS
         .iter()
         .filter(|p| snap.preferences.is_platform_enabled(p.id))
-        .map(|p| {
+        .fold((0u64, 0.0f64), |(tok, cost), p| {
             (
-                format!("stat_{}", p.id),
-                p.name,
-                *snap.live.today_tokens_by_platform.get(p.id),
-                *snap.live.today_by_platform.get(p.id),
+                tok + *snap.live.today_tokens_by_platform.get(p.id),
+                cost + *snap.live.today_by_platform.get(p.id),
             )
         })
-        .collect()
 }
 
-fn build_tray_menu(
-    app: &AppHandle,
-    snap: Option<&DashboardSnapshot>,
-    mode_override: Option<TrayMode>,
-) -> tauri::Result<Menu<tauri::Wry>> {
-    let open_item = MenuItem::with_id(app, "open", "打开主面板", true, Some("CmdOrCtrl+O"))?;
-    let sep1 = PredefinedMenuItem::separator(app)?;
+/// 托盘右键极简菜单（仅保留高频操作，无装饰快捷键与静态数据行）
+fn build_tray_context_menu(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
+    let open_item = MenuItem::with_id(app, "open", "打开主面板", true, None::<&str>)?;
+    let sep = PredefinedMenuItem::separator(app)?;
+    let refresh_item = MenuItem::with_id(app, "refresh", "立即刷新", true, None::<&str>)?;
+    let quit_item = MenuItem::with_id(app, "quit", "退出 TokenBar", true, None::<&str>)?;
 
     let menu = Menu::new(app)?;
     menu.append(&open_item)?;
-    menu.append(&sep1)?;
-
-    let tray_mode = mode_override
-        .or_else(|| snap.map(|s| s.preferences.tray_mode))
-        .unwrap_or_default();
-
-    if let Some(s) = snap {
-        let rows = enabled_today_rows(s);
-        let today_tok: u64 = rows.iter().map(|r| r.2).sum();
-        let today_cost: f64 = rows.iter().map(|r| r.3).sum();
-        let today_line = MenuItem::with_id(
-            app,
-            "stat_today",
-            format!(
-                "今日  {} · {}",
-                format_tok(today_tok),
-                format_usd(today_cost)
-            ),
-            false,
-            None::<&str>,
-        )?;
-        menu.append(&today_line)?;
-
-        for (id, name, tok, cost) in rows {
-            let text = if tok > 0 {
-                format!("  {}  {} · {}", name, format_tok(tok), format_usd(cost))
-            } else {
-                format!("  {}  0", name)
-            };
-            let line = MenuItem::with_id(app, id, text, false, None::<&str>)?;
-            menu.append(&line)?;
-        }
-    } else {
-        let loading = MenuItem::with_id(
-            app,
-            "stat_loading",
-            "正在读取本地记录…",
-            false,
-            None::<&str>,
-        )?;
-        menu.append(&loading)?;
-    }
-
-    let sep2 = PredefinedMenuItem::separator(app)?;
-    let toggle_today = CheckMenuItem::with_id(
-        app,
-        "tray_toggle_today",
-        "顶栏显示今日 Token",
-        true,
-        tray_mode == TrayMode::Today,
-        None::<&str>,
-    )?;
-
-    let sep3 = PredefinedMenuItem::separator(app)?;
-    let refresh_item = MenuItem::with_id(app, "refresh", "立即刷新", true, Some("CmdOrCtrl+R"))?;
-    let quit_item = MenuItem::with_id(app, "quit", "退出 TokenBar", true, Some("CmdOrCtrl+Q"))?;
-
-    menu.append(&sep2)?;
-    menu.append(&toggle_today)?;
-    menu.append(&sep3)?;
+    menu.append(&sep)?;
     menu.append(&refresh_item)?;
     menu.append(&quit_item)?;
     Ok(menu)
@@ -275,9 +338,7 @@ fn update_tray(app: &AppHandle, snap: &DashboardSnapshot) {
     let Some(tray) = app.tray_by_id(TRAY_ID) else {
         return;
     };
-    let rows = enabled_today_rows(snap);
-    let today_tok: u64 = rows.iter().map(|r| r.2).sum();
-    let today_cost: f64 = rows.iter().map(|r| r.3).sum();
+    let (today_tok, today_cost) = enabled_today_totals(snap);
     let title = match snap.preferences.tray_mode {
         TrayMode::IconOnly => String::new(),
         TrayMode::Today => format!(" {}", format_tok(today_tok)),
@@ -289,30 +350,16 @@ fn update_tray(app: &AppHandle, snap: &DashboardSnapshot) {
         format_usd(today_cost)
     );
     let _ = tray.set_tooltip(Some(tooltip));
-    if let Ok(menu) = build_tray_menu(app, Some(snap), None) {
-        let _ = tray.set_menu(Some(menu));
-    }
-}
-
-fn update_tray_loading_mode(app: &AppHandle, mode: TrayMode) {
-    let Some(tray) = app.tray_by_id(TRAY_ID) else {
-        return;
-    };
-    let title = match mode {
-        TrayMode::IconOnly => String::new(),
-        TrayMode::Today => " ...".to_string(),
-    };
-    let _ = tray.set_title(Some(title));
-    if let Ok(menu) = build_tray_menu(app, None, Some(mode)) {
-        let _ = tray.set_menu(Some(menu));
-    }
 }
 
 pub fn run() {
     let engine = Arc::new(Mutex::new(UsageEngine::new()));
+    let last_tray_blur = Arc::new(Mutex::new(None::<Instant>));
     let state = AppState {
         engine: Arc::clone(&engine),
     };
+    let blur_for_tray = Arc::clone(&last_tray_blur);
+    let blur_for_win = Arc::clone(&last_tray_blur);
 
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_autostart::init(
@@ -325,15 +372,37 @@ pub fn run() {
             refresh_now,
             save_pricing,
             reset_pricing,
-            save_preferences
+            save_preferences,
+            open_main_window,
+            hide_tray_popover,
+            resize_tray_popover,
+            quit_app
         ])
         .setup(move |app| {
             let handle = app.handle().clone();
             let initial_mode = lock_engine(&engine).preferences.tray_mode;
 
-            // 构建 macOS 原生菜单栏常驻图标（使用 template 图标自动适配深浅顶栏）
+            // 预创建隐藏的菜单栏面板窗口，点击托盘图标时 0ms 瞬开
+            WebviewWindowBuilder::new(
+                app,
+                TRAY_WINDOW_LABEL,
+                WebviewUrl::App("index.html?window=tray".into()),
+            )
+            .title("TokenBar")
+            .inner_size(TRAY_WIDTH, TRAY_DEFAULT_HEIGHT)
+            .resizable(false)
+            .decorations(false)
+            .transparent(true)
+            .shadow(true)
+            .always_on_top(true)
+            .visible_on_all_workspaces(true)
+            .skip_taskbar(true)
+            .visible(false)
+            .build()?;
+
+            // 构建 macOS 原生菜单栏常驻图标：左键弹出轻量账本面板，右键弹出精简快捷菜单
             let tray_icon = Image::from_bytes(include_bytes!("../icons/tray-template.png"))?;
-            let init_menu = build_tray_menu(&handle, None, Some(initial_mode))?;
+            let context_menu = build_tray_context_menu(&handle)?;
             let init_title = match initial_mode {
                 TrayMode::IconOnly => "",
                 TrayMode::Today => " ...",
@@ -344,38 +413,32 @@ pub fn run() {
                 .icon_templated(tray_icon)
                 .title(init_title)
                 .tooltip("TokenBar · 实时监听中")
-                .menu(&init_menu)
-                .show_menu_on_left_click(true)
+                .menu(&context_menu)
+                .show_menu_on_left_click(false)
+                .on_tray_icon_event(move |tray, event| {
+                    if let TrayIconEvent::Click {
+                        button: MouseButton::Left,
+                        button_state: MouseButtonState::Up,
+                        rect,
+                        ..
+                    } = event
+                    {
+                        toggle_tray_popover(tray.app_handle(), rect, &blur_for_tray);
+                    }
+                })
                 .on_menu_event(move |app_handle, event| {
                     let id = event.id.as_ref();
                     match id {
-                        "open" => show_main_window(app_handle),
+                        "open" => {
+                            hide_tray_window(app_handle);
+                            show_main_window(app_handle);
+                        }
                         "refresh" => {
                             let eng = Arc::clone(&engine_for_menu);
                             let h = app_handle.clone();
                             std::thread::spawn(move || {
                                 let snap = lock_engine(&eng).refresh(RefreshScope::All);
                                 publish_snapshot(&h, &snap);
-                            });
-                        }
-                        "tray_toggle_today" => {
-                            let eng = Arc::clone(&engine_for_menu);
-                            let h = app_handle.clone();
-                            std::thread::spawn(move || {
-                                let toggle = |p: &AppPreferences| AppPreferences {
-                                    tray_mode: match p.tray_mode {
-                                        TrayMode::Today => TrayMode::IconOnly,
-                                        TrayMode::IconOnly => TrayMode::Today,
-                                    },
-                                    ..p.clone()
-                                };
-                                match update_preferences(&eng, toggle, false) {
-                                    Ok((_, Some(snap))) => publish_snapshot(&h, &snap),
-                                    Ok((prefs, None)) => {
-                                        update_tray_loading_mode(&h, prefs.tray_mode)
-                                    }
-                                    Err(_) => {}
-                                }
                             });
                         }
                         "quit" => {
@@ -413,12 +476,29 @@ pub fn run() {
 
             Ok(())
         })
-        .on_window_event(|window, event| {
+        .on_window_event(move |window, event| match window.label() {
             // 关闭主窗口时隐藏到菜单栏常驻，而不是退出进程
-            if let WindowEvent::CloseRequested { api, .. } = event {
-                api.prevent_close();
-                let _ = window.hide();
+            "main" => {
+                if let WindowEvent::CloseRequested { api, .. } = event {
+                    api.prevent_close();
+                    let _ = window.hide();
+                }
             }
+            // 菜单栏面板失焦自动收起，关闭请求转为隐藏保留预热实例
+            TRAY_WINDOW_LABEL => match event {
+                WindowEvent::Focused(false) => {
+                    if let Ok(mut guard) = blur_for_win.lock() {
+                        *guard = Some(Instant::now());
+                    }
+                    let _ = window.hide();
+                }
+                WindowEvent::CloseRequested { api, .. } => {
+                    api.prevent_close();
+                    let _ = window.hide();
+                }
+                _ => {}
+            },
+            _ => {}
         })
         .build(tauri::generate_context!())
         .expect("构建 TokenBar 桌面应用失败");

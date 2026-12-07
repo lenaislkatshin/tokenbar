@@ -17,6 +17,7 @@ import {
 } from "../utils/format";
 import { AnimatedNumber } from "../components/AnimatedNumber";
 import { buildPlatformFilterOptions, PlatformLogo } from "../components/PlatformLogo";
+import { TipCard, TipRowItem, useTip } from "../components/Tooltip";
 import { SegmentedControl } from "../components/SegmentedControl";
 import { ChartBin, StackedBarChart } from "../components/StackedBarChart";
 
@@ -31,6 +32,7 @@ export function LiveView({ data, onNavigate }: LiveViewProps) {
   const [metric, setMetric] = useState<Metric>("tok");
   const [platFilter, setPlatFilter] = useState<PlatformFilter>("all");
   const [hoveredPlat, setHoveredPlat] = useState<PlatformId | null>(null);
+  const tip = useTip();
   const [showAllSessions, setShowAllSessions] = useState(false);
   const [nowMs, setNowMs] = useState(() => Date.now());
   const live = data.live;
@@ -194,11 +196,22 @@ export function LiveView({ data, onNavigate }: LiveViewProps) {
         <div className="hero-ledger" data-cols={enabledPlatforms.length}>
           <div
             className="hero-lead"
-            title={
-              effectivePlatFilter === "all"
-                ? `均次 ${fmtTok(avgTokPerReq)} · 输出 ${fmtTok(todayStats.out)} · 活跃 ${activePlatCount} / ${enabledPlatforms.length} 平台`
-                : `均次 ${fmtTok(avgTokPerReq)} · 输出 ${fmtTok(todayStats.out)}`
-            }
+            {...tip.bind(
+              <TipCard
+                rows={[
+                  { label: "均次 Token", value: fmtTok(avgTokPerReq) },
+                  { label: "输出 Token", value: fmtTok(todayStats.out) },
+                  ...(effectivePlatFilter === "all"
+                    ? [
+                        {
+                          label: "今日活跃平台",
+                          value: `${activePlatCount} / ${enabledPlatforms.length}`,
+                        },
+                      ]
+                    : []),
+                ]}
+              />
+            )}
           >
             <div className="kicker">
               {effectivePlatFilter === "all"
@@ -213,14 +226,28 @@ export function LiveView({ data, onNavigate }: LiveViewProps) {
           <div className="kpi-columns">
             <div
               className="kpi-col"
-              title={`均次 ${heroTodayReqs ? fmtUSD(heroTodayCost / heroTodayReqs, 3) : "$0.000"}`}
+              {...tip.bind(
+                <TipCard
+                  rows={[
+                    {
+                      label: "均次费用",
+                      value: heroTodayReqs ? fmtUSD(heroTodayCost / heroTodayReqs, 3) : "$0.000",
+                    },
+                  ]}
+                />
+              )}
             >
               <span className="kpi-label">今日费用</span>
               <span className="kpi-val">
                 <AnimatedNumber value={heroTodayCost} formatter={(v) => fmtUSD(v)} />
               </span>
             </div>
-            <div className="kpi-col" title={`${filteredSessions.length} 活跃会话`}>
+            <div
+              className="kpi-col"
+              {...tip.bind(
+                <TipCard rows={[{ label: "活跃会话", value: fmtInt(filteredSessions.length) }]} />
+              )}
+            >
               <span className="kpi-label">今日请求</span>
               <span className="kpi-val">
                 <AnimatedNumber value={heroTodayReqs} formatter={fmtInt} />
@@ -228,7 +255,14 @@ export function LiveView({ data, onNavigate }: LiveViewProps) {
             </div>
             <div
               className="kpi-col"
-              title={`缓存读 ${fmtTok(todayStats.cr)} · 输出 ${fmtTok(todayStats.out)}`}
+              {...tip.bind(
+                <TipCard
+                  rows={[
+                    { label: "缓存读", value: fmtTok(todayStats.cr) },
+                    { label: "输出", value: fmtTok(todayStats.out) },
+                  ]}
+                />
+              )}
             >
               <span className="kpi-label">缓存命中</span>
               <span className="kpi-val num">{todayStats.cacheHit.toFixed(1)}%</span>
@@ -244,6 +278,17 @@ export function LiveView({ data, onNavigate }: LiveViewProps) {
                   const tok = live.today_tokens_by_platform[p];
                   const share = (tok / allTodayTokSum) * 100;
                   const dimmed = activeHoveredPlat !== null && activeHoveredPlat !== p;
+                  const rulerTip = (
+                    <TipCard
+                      title={PLATFORM_META[p].name}
+                      accent={PLATFORM_META[p].cssVar}
+                      badge={fmtPct(share)}
+                      rows={[
+                        { label: "今日 Token", value: fmtTok(tok) },
+                        { label: "今日费用", value: fmtUSD(live.today_by_platform[p]) },
+                      ]}
+                    />
+                  );
                   return (
                     <span
                       key={p}
@@ -252,9 +297,14 @@ export function LiveView({ data, onNavigate }: LiveViewProps) {
                         width: `${Math.max(0.5, share)}%`,
                         background: PLATFORM_META[p].cssVar,
                       }}
-                      title={`${PLATFORM_META[p].name} · ${fmtTok(tok)} (${fmtPct(share)})`}
-                      onMouseEnter={() => setHoveredPlat(p)}
-                      onMouseLeave={() => setHoveredPlat(null)}
+                      onMouseEnter={(e) => {
+                        setHoveredPlat(p);
+                        tip.show(e.currentTarget, rulerTip);
+                      }}
+                      onMouseLeave={() => {
+                        setHoveredPlat(null);
+                        tip.hide();
+                      }}
                       onClick={() => onNavigate(p)}
                     />
                   );
@@ -265,7 +315,14 @@ export function LiveView({ data, onNavigate }: LiveViewProps) {
                     width: `${Math.max(0.5, singlePlatShare)}%`,
                     background: PLATFORM_META[effectivePlatFilter].cssVar,
                   }}
-                  title={`${PLATFORM_META[effectivePlatFilter].name} 占今日全平台 ${fmtPct(singlePlatShare)}`}
+                  {...tip.bind(
+                    <TipCard
+                      title={PLATFORM_META[effectivePlatFilter].name}
+                      accent={PLATFORM_META[effectivePlatFilter].cssVar}
+                      badge={fmtPct(singlePlatShare)}
+                      rows={[{ label: "今日占全平台", value: fmtPct(singlePlatShare) }]}
+                    />
+                  )}
                 />
               )}
         </div>
@@ -284,21 +341,34 @@ export function LiveView({ data, onNavigate }: LiveViewProps) {
               const share = enabledTodayTokens > 0 ? (tok / enabledTodayTokens) * 100 : 0;
               const isIdle = tok <= 0;
               const isActive = activeHoveredPlat === p;
+              const platTip = isIdle ? (
+                <TipCard title={pm.name} accent={pm.cssVar} note="今日暂无消耗，点击查看历史详情" />
+              ) : (
+                <TipCard
+                  title={pm.name}
+                  accent={pm.cssVar}
+                  badge={fmtPct(share)}
+                  rows={[
+                    { label: "今日 Token", value: fmtTok(tok) },
+                    { label: "今日费用", value: fmtUSD(cost) },
+                    { label: "今日请求", value: `${fmtInt(reqs)} 次` },
+                  ]}
+                />
+              );
               return (
                 <div className="live-plat-cell" key={p}>
                   <button
                     type="button"
                     className={`live-plat-btn ${isIdle ? "is-idle" : ""} ${isActive ? "is-active" : ""}`}
                     onClick={() => onNavigate(p)}
-                    onMouseEnter={() => {
+                    onMouseEnter={(e) => {
                       if (!isIdle) setHoveredPlat(p);
+                      tip.show(e.currentTarget, platTip);
                     }}
-                    onMouseLeave={() => setHoveredPlat(null)}
-                    title={
-                      isIdle
-                        ? `${pm.name} 今日暂无消耗（点击查看详情）`
-                        : `${pm.name} · ${fmtTok(tok)} (${fmtPct(share)}) · ${fmtInt(reqs)} 次请求 · ${fmtUSD(cost)}（点击查看详情）`
-                    }
+                    onMouseLeave={() => {
+                      setHoveredPlat(null);
+                      tip.hide();
+                    }}
                   >
                     <div className="live-plat-top">
                       <span className="live-plat-name">
@@ -415,10 +485,13 @@ export function LiveView({ data, onNavigate }: LiveViewProps) {
                           {pm.navName}
                         </span>
                       </td>
-                      <td className="cell-proj" title={s.project}>
+                      <td className="cell-proj" {...tip.bind(s.project)}>
                         {shortProject(s.project)}
                       </td>
-                      <td className="cell-ellipsis" title={s.title}>
+                      <td
+                        className="cell-ellipsis"
+                        {...tip.bind(s.title, { onlyWhenTruncated: true })}
+                      >
                         {s.title || s.session_id.slice(0, 12)}
                       </td>
                       <td className="text-left text-ink2">{s.model}</td>
@@ -454,7 +527,7 @@ export function LiveView({ data, onNavigate }: LiveViewProps) {
               <span className="text-right">Token</span>
               <span
                 className="text-right"
-                title="端到端输出速度（输出 Token ÷ 请求耗时，不含工具执行）"
+                {...tip.bind("端到端输出速度（输出 Token ÷ 请求耗时，不含工具执行）")}
               >
                 速度
               </span>
@@ -464,12 +537,33 @@ export function LiveView({ data, onNavigate }: LiveViewProps) {
               const pm = PLATFORM_META[ev.platform];
               const totalTok = ev.input + ev.cache_read + ev.cache_write + ev.output;
               const isFresh = nowMs - ev.ts_ms < 90_000;
-              const speedTipParts: string[] = [];
-              if (ev.output > 0) speedTipParts.push(`输出 ${fmtInt(ev.output)} tok`);
-              if (ev.e2e_ms != null) speedTipParts.push(`耗时 ${fmtLatency(ev.e2e_ms)}`);
-              if (ev.tps != null) speedTipParts.push(`端到端 ${fmtTps(ev.tps)}`);
-              if (ev.decode_tps != null) speedTipParts.push(`纯解码 ${fmtTps(ev.decode_tps)}`);
-              if (ev.ttft_ms != null) speedTipParts.push(`TTFT ${fmtLatency(ev.ttft_ms)}`);
+              const speedRows: TipRowItem[] = [];
+              if (ev.output > 0)
+                speedRows.push({ label: "输出", value: `${fmtInt(ev.output)} tok` });
+              if (ev.e2e_ms != null)
+                speedRows.push({ label: "请求耗时", value: fmtLatency(ev.e2e_ms) });
+              if (ev.tps != null) speedRows.push({ label: "端到端速度", value: fmtTps(ev.tps) });
+              if (ev.decode_tps != null)
+                speedRows.push({ label: "纯解码速度", value: fmtTps(ev.decode_tps) });
+              if (ev.ttft_ms != null)
+                speedRows.push({ label: "TTFT", value: fmtLatency(ev.ttft_ms) });
+              const modelTip =
+                ev.effort && ev.effort !== "未记录" ? (
+                  <TipCard
+                    title={ev.model}
+                    accent={pm.cssVar}
+                    rows={[{ label: "思考 / 推理强度", value: ev.effort }]}
+                  />
+                ) : (
+                  ev.model
+                );
+              const projTitleTip = (
+                <TipCard
+                  title={ev.project}
+                  accent={pm.cssVar}
+                  note={ev.session_title || undefined}
+                />
+              );
               return (
                 <div key={`${ev.ts_ms}-${ev.platform}-${i}`} className="event-row">
                   <span
@@ -484,13 +578,13 @@ export function LiveView({ data, onNavigate }: LiveViewProps) {
                   </span>
                   <span
                     className="truncate text-ink2"
-                    title={
-                      ev.effort && ev.effort !== "未记录" ? `${ev.model} · ${ev.effort}` : ev.model
-                    }
+                    {...tip.bind(modelTip, {
+                      onlyWhenTruncated: !(ev.effort && ev.effort !== "未记录"),
+                    })}
                   >
                     {ev.model}
                   </span>
-                  <span className="truncate" title={`${ev.project} · ${ev.session_title}`}>
+                  <span className="truncate" {...tip.bind(projTitleTip)}>
                     <span className="text-data-muted">{shortProject(ev.project)}</span>
                     {ev.session_title ? ` · ${ev.session_title}` : ""}
                   </span>
@@ -499,7 +593,7 @@ export function LiveView({ data, onNavigate }: LiveViewProps) {
                   </span>
                   <span
                     className={`num text-right ${ev.tps != null ? "text-ink2" : "text-muted"}`}
-                    title={speedTipParts.length > 0 ? speedTipParts.join(" · ") : undefined}
+                    {...tip.bind(speedRows.length > 0 ? <TipCard rows={speedRows} /> : undefined)}
                   >
                     {fmtTps(ev.tps, "short")}
                   </span>

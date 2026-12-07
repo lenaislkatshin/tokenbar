@@ -4,6 +4,7 @@ import { DashboardSnapshot, PlatformId, PreferencesPatch, PricingTable, TrayMode
 import { ALL_PLATFORMS, PLATFORM_META, resolveEnabledPlatforms } from "../utils/format";
 import { SegmentedControl } from "../components/SegmentedControl";
 import { PlatformLogo } from "../components/PlatformLogo";
+import { useTip } from "../components/Tooltip";
 
 export type ThemeChoice = "system" | "light" | "dark";
 
@@ -54,6 +55,7 @@ export function SettingsModal({
   const [saving, setSaving] = useState(false);
   const [newModelId, setNewModelId] = useState("");
   const [toast, setToast] = useState<{ text: string; isError?: boolean } | null>(null);
+  const tip = useTip();
   const [rendered, setRendered] = useState(open);
   const [visible, setVisible] = useState(false);
   const [prevOpen, setPrevOpen] = useState(open);
@@ -298,7 +300,7 @@ export function SettingsModal({
                   type="button"
                   className="icon-btn icon-btn-xs"
                   onClick={() => removeModel(group, name)}
-                  title="移除此项（内置模型保存后将恢复默认值）"
+                  {...tip.bind("移除此项（内置模型保存后将恢复默认值）")}
                   aria-label={`移除 ${name}`}
                 >
                   <Trash2 size={11} />
@@ -387,7 +389,7 @@ export function SettingsModal({
                       disabled={isLast}
                       className={`switch ${isOn ? "on" : ""}`}
                       onClick={() => handleTogglePlatform(pid)}
-                      title={isLast ? "至少保留一个启用平台" : undefined}
+                      {...tip.bind(isLast ? "至少保留一个启用平台" : undefined)}
                       aria-label={`启用 ${pm.navName}`}
                     />
                   </div>
@@ -458,7 +460,11 @@ export function SettingsModal({
                       <th>输入</th>
                       <th>缓存读</th>
                       <th>输出</th>
-                      <th title="超过此上下文阈值（K tokens）按输入 2×、输出 1.5× 计费，0 为无阶梯">
+                      <th
+                        {...tip.bind(
+                          "超过此上下文阈值（K tokens）按输入 2×、输出 1.5× 计费，0 为无阶梯"
+                        )}
+                      >
                         长窗K
                       </th>
                       <th style={{ width: 28 }} />
@@ -543,7 +549,7 @@ export function SettingsModal({
                             type="button"
                             className="icon-btn icon-btn-xs"
                             onClick={() => removeModel("openai", name)}
-                            title="移除此项（内置模型保存后将恢复默认值）"
+                            {...tip.bind("移除此项（内置模型保存后将恢复默认值）")}
                             aria-label={`移除 ${name}`}
                           >
                             <Trash2 size={11} />
@@ -672,7 +678,7 @@ export function SettingsModal({
                             type="button"
                             className="icon-btn icon-btn-xs"
                             onClick={() => removeModel("claude", name)}
-                            title="移除此项（内置模型保存后将恢复默认值）"
+                            {...tip.bind("移除此项（内置模型保存后将恢复默认值）")}
                             aria-label={`移除 ${name}`}
                           >
                             <Trash2 size={11} />

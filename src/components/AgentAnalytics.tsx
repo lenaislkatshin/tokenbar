@@ -3,6 +3,7 @@ import { PlatformId, RangeKey } from "../types";
 import { AnimatedNumber } from "./AnimatedNumber";
 import { BrandGlyph, ModelLogo, PlatformLogo } from "./PlatformLogo";
 import { ChartBin, ChartSeriesDef } from "./StackedBarChart";
+import { TipCard, TipRowItem, useTip } from "./Tooltip";
 import {
   addDaysIso,
   aggregateDailyToMonthly,
@@ -185,12 +186,20 @@ export function AgentSummaryRibbon({
   cacheHit: number;
   totalCr: number;
 }) {
+  const tip = useTip();
   return (
     <section className="band band-compact">
       <div className="agent-ribbon">
         <div
           className="ribbon-lead"
-          title={`日均 ${fmtTok(activeDays ? totalTok / activeDays : 0)} · ${activeDays} 活跃天`}
+          {...tip.bind(
+            <TipCard
+              rows={[
+                { label: "活跃天数", value: `${activeDays} 天` },
+                { label: "日均 Token", value: fmtTok(activeDays ? totalTok / activeDays : 0) },
+              ]}
+            />
+          )}
         >
           <span className="ribbon-kicker">
             <PlatformLogo platform={platform} size={13} color={accentVar} />
@@ -202,19 +211,37 @@ export function AgentSummaryRibbon({
         </div>
 
         <div className="ribbon-cols">
-          <div className="ribbon-col" title={`日均 ${fmtUSD(activeDays ? cost / activeDays : 0)}`}>
+          <div
+            className="ribbon-col"
+            {...tip.bind(
+              <TipCard
+                rows={[{ label: "日均费用", value: fmtUSD(activeDays ? cost / activeDays : 0) }]}
+              />
+            )}
+          >
             <span className="ribbon-label">API 等价费用</span>
             <span className="ribbon-val num">{fmtUSD(cost)}</span>
           </div>
-          <div className="ribbon-col" title={`${fmtInt(sessionsCount)} 会话`}>
+          <div
+            className="ribbon-col"
+            {...tip.bind(<TipCard rows={[{ label: "会话数", value: fmtInt(sessionsCount) }]} />)}
+          >
             <span className="ribbon-label">API 请求</span>
             <span className="ribbon-val num">{fmtInt(reqs)}</span>
           </div>
-          <div className="ribbon-col" title={`${fmtInt(prompts)} 次提问`}>
+          <div
+            className="ribbon-col"
+            {...tip.bind(
+              <TipCard rows={[{ label: "用户提问", value: `${fmtInt(prompts)} 次` }]} />
+            )}
+          >
             <span className="ribbon-label">活跃时长</span>
             <span className="ribbon-val num">{fmtDuration(activeMin)}</span>
           </div>
-          <div className="ribbon-col" title={`缓存读 ${fmtTok(totalCr)}`}>
+          <div
+            className="ribbon-col"
+            {...tip.bind(<TipCard rows={[{ label: "缓存读", value: fmtTok(totalCr) }]} />)}
+          >
             <span className="ribbon-label">缓存命中</span>
             <span className="ribbon-val num">{cacheHit.toFixed(1)}%</span>
           </div>
@@ -277,43 +304,49 @@ export function EfficiencyList({
   const e2eTps = calcTps(tpsOut, tpsMs);
   const decTps = calcTps(decOut, decMs);
   const avgTtft = ttftN > 0 ? ttftMs / ttftN : null;
-  const speedTipParts: string[] = [];
-  if (decTps !== null) speedTipParts.push(`纯解码 ${fmtTps(decTps)}`);
-  if (avgTtft !== null) speedTipParts.push(`平均 TTFT ${fmtLatency(avgTtft)}`);
+  const tip = useTip();
+  const speedRows: TipRowItem[] = [];
+  if (decTps !== null) speedRows.push({ label: "纯解码速度", value: fmtTps(decTps) });
+  if (avgTtft !== null) speedRows.push({ label: "平均 TTFT", value: fmtLatency(avgTtft) });
 
-  const rows: { label: string; val: string; tip?: string }[] = [
+  const rows: { label: string; val: string; tipRows?: TipRowItem[] }[] = [
     {
       label: "输出速度",
       val: fmtTps(e2eTps),
-      tip: speedTipParts.length > 0 ? speedTipParts.join(" · ") : undefined,
+      tipRows: speedRows.length > 0 ? speedRows : undefined,
     },
     {
       label: "均次上下文",
       val: fmtTok(avgTokPerReq),
-      tip: reqs > 0 ? `均次费用 ${fmtUSD(avgCostPerReq, 3)}` : undefined,
+      tipRows: reqs > 0 ? [{ label: "均次费用", value: fmtUSD(avgCostPerReq, 3) }] : undefined,
     },
     {
       label: "输入 / 输出比",
       val: inToOut > 0 ? `${inToOut >= 10 ? Math.round(inToOut) : inToOut.toFixed(1)} : 1` : "—",
-      tip: totalTok > 0 ? `输出占总 Token ${outPct.toFixed(1)}%` : undefined,
+      tipRows: totalTok > 0 ? [{ label: "输出占比", value: `${outPct.toFixed(1)}%` }] : undefined,
     },
     {
       label: "活跃吞吐",
       val: tokPerHour > 0 ? `${fmtTok(tokPerHour)}/h` : "—",
-      tip: costPerHour > 0 ? `时均费用 ${fmtUSD(costPerHour)}/h` : undefined,
+      tipRows:
+        costPerHour > 0 ? [{ label: "时均费用", value: `${fmtUSD(costPerHour)}/h` }] : undefined,
     },
     {
       label: "单会话深度",
       val: sessionsCount > 0 ? `${promptsPerSess.toFixed(1)} 轮` : "—",
-      tip:
+      tipRows:
         sessionsCount > 0
-          ? `均 ${fmtTok(tokPerSess)} · ${fmtDurationShort(minPerSess)}`
+          ? [
+              { label: "单会话均 Token", value: fmtTok(tokPerSess) },
+              { label: "单会话均时长", value: fmtDurationShort(minPerSess) },
+            ]
           : undefined,
     },
     {
       label: "缓存净省费",
       val: netSaved > 0.01 ? fmtUSD(netSaved) : "—",
-      tip: netSaved > 0.01 ? `较未缓存节省 ${savePct.toFixed(0)}%` : undefined,
+      tipRows:
+        netSaved > 0.01 ? [{ label: "较未缓存节省", value: `${savePct.toFixed(0)}%` }] : undefined,
     },
   ];
 
@@ -324,7 +357,11 @@ export function EfficiencyList({
       </div>
       <div className="kv-list kv-list-relaxed">
         {rows.map((r) => (
-          <div className="kv-row" key={r.label} title={r.tip}>
+          <div
+            className="kv-row"
+            key={r.label}
+            {...tip.bind(r.tipRows ? <TipCard rows={r.tipRows} /> : undefined)}
+          >
             <span className="kv-label">{r.label}</span>
             <strong className="kv-val num">{r.val}</strong>
           </div>
@@ -453,6 +490,7 @@ export function ModelRankPane({
     );
   };
 
+  const tip = useTip();
   const renderedCount = shown.length + (overflowItem ? 1 : 0);
   // 满 6 行时随外层等高排布，并预留底边距让右侧底边略高于左侧日期文字
   const stretchToMatch = renderedCount >= limit + 1;
@@ -482,7 +520,18 @@ export function ModelRankPane({
             <div
               className="rank-item"
               key={m.key}
-              title={`${m.label} · ${fmtTok(m.tok)} · ${fmtUSD(m.cost)} · ${fmtInt(m.reqs)} 次`}
+              {...tip.bind(
+                <TipCard
+                  title={m.label}
+                  accent={m.color}
+                  badge={fmtPct((valOf(m) / sumVal) * 100)}
+                  rows={[
+                    { label: "Token", value: fmtTok(m.tok) },
+                    { label: "API 等价费用", value: fmtUSD(m.cost) },
+                    { label: "API 请求", value: `${fmtInt(m.reqs)} 次` },
+                  ]}
+                />
+              )}
             >
               {renderRowInner(m, false)}
             </div>
@@ -492,7 +541,7 @@ export function ModelRankPane({
               type="button"
               className="rank-item rank-item-link"
               onClick={onOpenFullRank}
-              title={`点击在模型账单查看全部 ${sorted.length} 项`}
+              {...tip.bind(`点击在模型账单查看全部 ${sorted.length} 项`)}
             >
               {renderRowInner(overflowItem, true)}
             </button>
@@ -515,6 +564,7 @@ export function TokenBreakdownPane({
   totalTok: number;
   totalCost: number;
 }) {
+  const tip = useTip();
   const tokSum = Math.max(1, totalTok);
   const costSum = Math.max(1e-9, totalCost);
   const hasCost = totalCost > 0;
@@ -549,7 +599,18 @@ export function TokenBreakdownPane({
                   key={p.label}
                   className="stack-seg"
                   style={{ width: `${p.tokPct}%`, background: p.color }}
-                  title={`${p.label}：${fmtTok(p.tok)} (${fmtPct(p.tokPct)})${p.detail ? `\n${p.detail}` : ""}`}
+                  {...tip.bind(
+                    <TipCard
+                      title={p.label}
+                      accent={p.color}
+                      badge={fmtPct(p.tokPct)}
+                      rows={[
+                        { label: "Token", value: fmtTok(p.tok) },
+                        { label: "费用", value: fmtUSD(p.cost) },
+                      ]}
+                      note={p.detail}
+                    />
+                  )}
                 />
               ))}
           </div>
@@ -569,7 +630,18 @@ export function TokenBreakdownPane({
                     key={p.label}
                     className="stack-seg"
                     style={{ width: `${p.costPct}%`, background: p.color }}
-                    title={`${p.label}：${fmtUSD(p.cost)} (${fmtPct(p.costPct)})${p.detail ? `\n${p.detail}` : ""}`}
+                    {...tip.bind(
+                      <TipCard
+                        title={p.label}
+                        accent={p.color}
+                        badge={fmtPct(p.costPct)}
+                        rows={[
+                          { label: "费用", value: fmtUSD(p.cost) },
+                          { label: "Token", value: fmtTok(p.tok) },
+                        ]}
+                        note={p.detail}
+                      />
+                    )}
                   />
                 ))}
           </div>
@@ -599,7 +671,7 @@ export function TokenBreakdownPane({
           <div
             key={p.label}
             className="kv-row"
-            title={p.detail}
+            {...tip.bind(p.detail)}
             style={{
               display: "grid",
               gridTemplateColumns: gridCols,

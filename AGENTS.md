@@ -41,6 +41,7 @@
   - 5 秒相对时间刷新定时器仅保留在 `LiveView` 内部，不提升到 `App.tsx`。
   - 系统主题（`theme === "system"`）切换时必须同步更新 React 状态，保证顶栏图标与切换逻辑一致。
 - **通用组件与样式**：
+  - 全站悬停提示统一通过 `src/components/Tooltip.tsx` 的自绘 `TooltipProvider` / `useTip` / `TipCard` / `TipLine` 渲染，不使用 HTML 原生 `title` 属性。
   - `StackedBarChart` 通过 `seriesNoun` 接收系列名称，不硬编码具体业务词。
   - `src/styles/tokens.css` 中的 `.seg-soft` 与 `.seg-tabs` 由 `SegmentedControl.tsx` 通过模板字符串 `seg-${variant}` 动态拼接，属于有效样式。
 

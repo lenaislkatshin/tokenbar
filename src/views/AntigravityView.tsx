@@ -27,6 +27,7 @@ import {
   RankBarList,
   useAgentDetailState,
 } from "../components/AgentDetailShell";
+import { TipCard, useTip } from "../components/Tooltip";
 
 type TokMode = "all" | "in" | "cr" | "out";
 
@@ -39,6 +40,7 @@ export function AntigravityView({
 }) {
   const D = data.antigravity;
   const st = useAgentDetailState<TokMode>(D.day_count, "all");
+  const tip = useTip();
 
   const agg = useMemo(() => {
     const pickTok = (inp: number, cr: number, out: number) => {
@@ -403,7 +405,17 @@ export function AntigravityView({
             items={agg.thinkRows.map((r) => ({
               key: r.name,
               label: r.name,
-              title: `${r.name} · ${fmtTok(r.tok)} · ${fmtInt(r.n)} 次 · ${fmtUSD(r.cost)}`,
+              tip: (
+                <TipCard
+                  title={r.name}
+                  accent={PLATFORM_META.antigravity.cssVar}
+                  rows={[
+                    { label: "Token", value: fmtTok(r.tok) },
+                    { label: "API 等价费用", value: fmtUSD(r.cost) },
+                    { label: "API 请求", value: `${fmtInt(r.n)} 次` },
+                  ]}
+                />
+              ),
               value: r.tok,
               right: <strong>{fmtTok(r.tok)}</strong>,
             }))}
@@ -447,15 +459,23 @@ export function AntigravityView({
               <td className="num text-data-muted">
                 {fmtSessionTime(D.first_day, s.day_idx, s.hour, s.minute)}
               </td>
-              <td className="cell-proj" title={proj}>
+              <td className="cell-proj" {...tip.bind(proj)}>
                 {shortProject(proj)}
               </td>
-              <td className="cell-ellipsis" title={s.title}>
+              <td className="cell-ellipsis" {...tip.bind(s.title, { onlyWhenTruncated: true })}>
                 {s.title}
               </td>
               <td
                 className="text-left text-ink2"
-                title={think && think !== "未记录" ? `${model} · ${think}` : model}
+                {...tip.bind(
+                  think && think !== "未记录" ? (
+                    <TipCard
+                      title={model}
+                      accent={PLATFORM_META.antigravity.cssVar}
+                      rows={[{ label: "思考强度", value: think }]}
+                    />
+                  ) : undefined
+                )}
               >
                 {model}
               </td>

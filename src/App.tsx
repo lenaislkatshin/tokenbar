@@ -18,6 +18,7 @@ import {
 import { fmtInt, fmtTok, fmtUSD, PLATFORM_META, resolveEnabledPlatforms } from "./utils/format";
 import { AnimatedNumber } from "./components/AnimatedNumber";
 import { PlatformLogo } from "./components/PlatformLogo";
+import { TipCard, TipLine, useTip } from "./components/Tooltip";
 import { OverviewView } from "./views/OverviewView";
 import { LiveView } from "./views/LiveView";
 import { ModelsView, ModelsViewMode } from "./views/ModelsView";
@@ -97,6 +98,7 @@ export function App() {
   });
 
   const isDark = theme === "dark" || (theme === "system" && systemDark);
+  const tip = useTip();
 
   // 命令返回与实时推送可能乱序到达，只接受版本号严格递增的快照；仅接受新快照时清除刷新报错
   const acceptSnapshot = useCallback((snap: DashboardSnapshot) => {
@@ -176,9 +178,18 @@ export function App() {
       acceptSnapshot(event.payload);
     });
 
+    const unlistenNavPromise = listen<string>("navigate-view", (event) => {
+      if (!active) return;
+      const target = event.payload as NavView;
+      if (target in VIEW_TITLES) {
+        setView(target);
+      }
+    });
+
     return () => {
       active = false;
       unlistenPromise.then((fn) => fn());
+      unlistenNavPromise.then((fn) => fn());
     };
   }, [acceptSnapshot]);
 
@@ -346,7 +357,15 @@ export function App() {
             type="button"
             className="sidebar-foot"
             onClick={() => setView("live")}
-            title={`今日 ${fmtUSD(enabledTodayCost)} · ${fmtInt(enabledTodayReqs)} 次请求`}
+            {...tip.bind(
+              <TipCard
+                title="今日汇总"
+                rows={[
+                  { label: "API 等价费用", value: fmtUSD(enabledTodayCost) },
+                  { label: "API 请求", value: `${fmtInt(enabledTodayReqs)} 次` },
+                ]}
+              />
+            )}
           >
             <div className="sf-label">
               <span>今日 Token</span>
@@ -384,7 +403,10 @@ export function App() {
                   type="button"
                   className="topbar-alert"
                   onClick={handleManualRefresh}
-                  title={`${error}（点击重试）`}
+                  {...tip.bind(<TipLine label="刷新失败，点击重试" sub={error} />, {
+                    variant: "compact",
+                    placement: "bottom",
+                  })}
                 >
                   <span className="warn-dot" />
                   刷新失败
@@ -395,7 +417,10 @@ export function App() {
                   type="button"
                   className="topbar-alert num"
                   onClick={() => setSettingsOpen(true)}
-                  title="存在未录入单价的模型，点击补录以计入 API 等价费用"
+                  {...tip.bind("存在未录入单价的模型，点击补录以计入 API 等价费用", {
+                    variant: "compact",
+                    placement: "bottom",
+                  })}
                 >
                   <span className="warn-dot" />
                   {unpricedCount} 个未定价
@@ -405,7 +430,14 @@ export function App() {
                 type="button"
                 className="icon-btn"
                 onClick={handleManualRefresh}
-                title={data ? `刷新 (⌘R) · 最近扫描 ${data.generated_at.slice(11)}` : "刷新 (⌘R)"}
+                {...tip.bind(
+                  <TipLine
+                    label="立即刷新"
+                    shortcut="⌘R"
+                    sub={data ? `最近扫描 ${data.generated_at.slice(11)}` : undefined}
+                  />,
+                  { variant: "compact", placement: "bottom" }
+                )}
                 aria-label="刷新"
               >
                 <RefreshCw size={14} className={refreshing ? "spin" : ""} />
@@ -414,7 +446,10 @@ export function App() {
                 type="button"
                 className="icon-btn"
                 onClick={() => setTheme(isDark ? "light" : "dark")}
-                title="切换浅色 / 深色 (⌘D)"
+                {...tip.bind(<TipLine label="切换浅色 / 深色" shortcut="⌘D" />, {
+                  variant: "compact",
+                  placement: "bottom",
+                })}
                 aria-label="切换主题"
               >
                 {isDark ? <Sun size={14} /> : <Moon size={14} />}
@@ -423,7 +458,10 @@ export function App() {
                 type="button"
                 className="icon-btn"
                 onClick={() => setSettingsOpen(true)}
-                title="设置与单价 (⌘,)"
+                {...tip.bind(<TipLine label="设置与单价" shortcut="⌘," />, {
+                  variant: "compact",
+                  placement: "bottom",
+                })}
                 aria-label="设置"
               >
                 <Settings size={14} />

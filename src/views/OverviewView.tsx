@@ -16,6 +16,7 @@ import {
 } from "../utils/format";
 import { AnimatedNumber } from "../components/AnimatedNumber";
 import { buildPlatformFilterOptions, ModelLogo, PlatformLogo } from "../components/PlatformLogo";
+import { TipCard, useTip } from "../components/Tooltip";
 import { SegmentedControl } from "../components/SegmentedControl";
 import { Sparkline } from "../components/Sparkline";
 import { ChartBin, StackedBarChart } from "../components/StackedBarChart";
@@ -51,6 +52,7 @@ export function OverviewView({
   const [hideEmptyDays, setHideEmptyDays] = useState(false);
   const [topModelMetric, setTopModelMetric] = useState<TopModelMetric>("tok");
   const [hoveredPlat, setHoveredPlat] = useState<PlatformId | null>(null);
+  const tip = useTip();
 
   const S = data.summary;
   const enabledPlatforms = useMemo(
@@ -267,7 +269,15 @@ export function OverviewView({
         <div className="hero-ledger" data-cols={enabledPlatforms.length}>
           <div
             className="hero-lead"
-            title={`活跃 ${agg.activeDays} / ${filteredDaily.length} 天 · 日均 ${fmtTok(dayAvgTok)} · 均次 ${t.n ? fmtTok(totalTok / t.n) : "0"}`}
+            {...tip.bind(
+              <TipCard
+                rows={[
+                  { label: "活跃天数", value: `${agg.activeDays} / ${filteredDaily.length} 天` },
+                  { label: "日均 Token", value: fmtTok(dayAvgTok) },
+                  { label: "均次 Token", value: t.n ? fmtTok(totalTok / t.n) : "0" },
+                ]}
+              />
+            )}
           >
             <div className="kicker">总 Token 消耗</div>
             <div className="figure-xl">
@@ -276,19 +286,35 @@ export function OverviewView({
           </div>
 
           <div className="kpi-columns">
-            <div className="kpi-col" title={`日均 ${fmtUSD(dayAvgCost)}`}>
+            <div
+              className="kpi-col"
+              {...tip.bind(<TipCard rows={[{ label: "日均费用", value: fmtUSD(dayAvgCost) }]} />)}
+            >
               <span className="kpi-label">API 等价费用</span>
               <span className="kpi-val">
                 <AnimatedNumber value={t.cost} formatter={(v) => fmtUSD(v)} />
               </span>
             </div>
-            <div className="kpi-col" title={`${fmtInt(agg.sessions)} 会话`}>
+            <div
+              className="kpi-col"
+              {...tip.bind(<TipCard rows={[{ label: "会话数", value: fmtInt(agg.sessions) }]} />)}
+            >
               <span className="kpi-label">API 请求</span>
               <span className="kpi-val">
                 <AnimatedNumber value={t.n} formatter={fmtInt} />
               </span>
             </div>
-            <div className="kpi-col" title={`缓存读 ${fmtTok(t.cr)} · 输出 ${fmtTok(t.out)}`}>
+            <div
+              className="kpi-col"
+              {...tip.bind(
+                <TipCard
+                  rows={[
+                    { label: "缓存读", value: fmtTok(t.cr) },
+                    { label: "输出", value: fmtTok(t.out) },
+                  ]}
+                />
+              )}
+            >
               <span className="kpi-label">缓存命中</span>
               <span className="kpi-val num">{cacheHit.toFixed(1)}%</span>
             </div>
@@ -307,6 +333,17 @@ export function OverviewView({
               const share = (tok / tokSum) * 100;
               const interactive = effectivePlatform === "all";
               const dimmed = activeHoveredPlat !== null && activeHoveredPlat !== pid;
+              const rulerTip = (
+                <TipCard
+                  title={PLATFORM_META[pid].name}
+                  accent={PLATFORM_META[pid].cssVar}
+                  badge={fmtPct(share)}
+                  rows={[
+                    { label: "Token", value: fmtTok(tok) },
+                    { label: "API 等价费用", value: fmtUSD(b.cost) },
+                  ]}
+                />
+              );
               return (
                 <span
                   key={pid}
@@ -317,9 +354,14 @@ export function OverviewView({
                     width: `${Math.max(0.4, share)}%`,
                     background: PLATFORM_META[pid].cssVar,
                   }}
-                  title={`${PLATFORM_META[pid].name} · ${fmtTok(tok)} (${fmtPct(share)})`}
-                  onMouseEnter={interactive ? () => setHoveredPlat(pid) : undefined}
-                  onMouseLeave={interactive ? () => setHoveredPlat(null) : undefined}
+                  onMouseEnter={(e) => {
+                    if (interactive) setHoveredPlat(pid);
+                    tip.show(e.currentTarget, rulerTip);
+                  }}
+                  onMouseLeave={() => {
+                    if (interactive) setHoveredPlat(null);
+                    tip.hide();
+                  }}
                   onClick={interactive ? () => onNavigate(pid) : undefined}
                 />
               );
@@ -335,6 +377,19 @@ export function OverviewView({
             const share = selected ? (tok / tokSum) * 100 : 0;
             const sessCnt = S.sessions[pid]?.[range] || 0;
             const isActive = activeHoveredPlat === pid;
+            const stripTip = (
+              <TipCard
+                title={pm.name}
+                accent={pm.cssVar}
+                badge={fmtPct(share)}
+                rows={[
+                  { label: "Token", value: fmtTok(tok) },
+                  { label: "API 等价费用", value: fmtUSD(b.cost) },
+                  { label: "API 请求", value: `${fmtInt(b.n)} 次` },
+                  { label: "会话", value: fmtInt(sessCnt) },
+                ]}
+              />
+            );
 
             return (
               <div className="lcol" key={pid}>
@@ -343,11 +398,14 @@ export function OverviewView({
                   className={`plat-strip-btn ${isActive ? "is-active" : ""}`}
                   style={{ opacity: selected ? 1 : 0.32 }}
                   onClick={() => onNavigate(pid)}
-                  onMouseEnter={() => {
+                  onMouseEnter={(e) => {
                     if (effectivePlatform === "all" && tok > 0) setHoveredPlat(pid);
+                    tip.show(e.currentTarget, stripTip);
                   }}
-                  onMouseLeave={() => setHoveredPlat(null)}
-                  title={`${pm.name} · ${fmtTok(tok)} (${fmtPct(share)}) · ${fmtUSD(b.cost)} · ${fmtInt(b.n)} 次请求 · ${fmtInt(sessCnt)} 会话`}
+                  onMouseLeave={() => {
+                    setHoveredPlat(null);
+                    tip.hide();
+                  }}
                 >
                   <div
                     style={{
@@ -518,7 +576,18 @@ export function OverviewView({
                     <div
                       className="rank-item"
                       key={`${m.platform}-${m.model}`}
-                      title={`${m.model} · ${pm.navName} · ${fmtTok(mTok)} · ${fmtUSD(m.cost)} · ${fmtInt(m.n)} 次`}
+                      {...tip.bind(
+                        <TipCard
+                          title={m.model}
+                          accent={mColor}
+                          badge={pm.navName}
+                          rows={[
+                            { label: "Token", value: fmtTok(mTok) },
+                            { label: "API 等价费用", value: fmtUSD(m.cost) },
+                            { label: "API 请求", value: `${fmtInt(m.n)} 次` },
+                          ]}
+                        />
+                      )}
                     >
                       <div className="rank-top">
                         <span className="rank-name">

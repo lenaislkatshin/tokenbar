@@ -26,6 +26,7 @@ import {
   RankBarList,
   useAgentDetailState,
 } from "../components/AgentDetailShell";
+import { TipCard, useTip } from "../components/Tooltip";
 
 type TokMode = "all" | "in" | "cr" | "out" | "reason";
 
@@ -38,6 +39,7 @@ export function ZcodeView({
 }) {
   const D = data.zcode;
   const st = useAgentDetailState<TokMode>(D.day_count, "all");
+  const tip = useTip();
 
   const agg = useMemo(() => {
     const pickTok = (inp: number, cr: number, cw: number, out: number, reason: number) => {
@@ -397,7 +399,16 @@ export function ZcodeView({
             items={agg.modeRows.map((r) => ({
               key: r.name,
               label: r.name,
-              title: `${r.name} · ${fmtTok(r.tok)} · ${fmtInt(r.n)} 次`,
+              tip: (
+                <TipCard
+                  title={r.name}
+                  accent={PLATFORM_META.zcode.cssVar}
+                  rows={[
+                    { label: "Token", value: fmtTok(r.tok) },
+                    { label: "API 请求", value: `${fmtInt(r.n)} 次` },
+                  ]}
+                />
+              ),
               value: r.tok,
               right: <strong>{fmtTok(r.tok)}</strong>,
             }))}
@@ -433,10 +444,10 @@ export function ZcodeView({
               <td className="num text-data-muted">
                 {fmtSessionTime(D.first_day, s.day_idx, s.hour, s.minute)}
               </td>
-              <td className="cell-proj" title={proj}>
+              <td className="cell-proj" {...tip.bind(proj)}>
                 {shortProject(proj)}
               </td>
-              <td className="cell-ellipsis" title={s.title}>
+              <td className="cell-ellipsis" {...tip.bind(s.title, { onlyWhenTruncated: true })}>
                 {s.title}
               </td>
               <td className="text-left text-ink2">{model}</td>

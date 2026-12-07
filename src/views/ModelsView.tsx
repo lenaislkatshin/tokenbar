@@ -16,6 +16,7 @@ import {
 import { assignModelColors } from "../components/AgentAnalytics";
 import { SegmentedControl } from "../components/SegmentedControl";
 import { buildPlatformFilterOptions, ModelLogo, PlatformLogo } from "../components/PlatformLogo";
+import { TipCard, TipRowItem, useTip } from "../components/Tooltip";
 
 type SortKey =
   | "platform"
@@ -55,16 +56,16 @@ const rowCacheHit = (r: SummaryModelRow) => {
 const rowTps = (r: SummaryModelRow) => calcTps(r.tps_out, r.tps_ms);
 const rowDecTps = (r: SummaryModelRow) => calcTps(r.dec_out, r.dec_ms);
 const rowTtft = (r: SummaryModelRow) => (r.ttft_n > 0 ? r.ttft_ms / r.ttft_n : null);
-const rowSpeedTip = (r: SummaryModelRow): string | undefined => {
+const rowSpeedTipRows = (r: SummaryModelRow): TipRowItem[] => {
   const e2e = rowTps(r);
   const dec = rowDecTps(r);
   const ttft = rowTtft(r);
-  if (e2e === null && dec === null) return undefined;
-  const parts: string[] = [];
-  if (e2e !== null) parts.push(`端到端 ${fmtTps(e2e)}`);
-  if (dec !== null) parts.push(`纯解码 ${fmtTps(dec)}`);
-  if (ttft !== null) parts.push(`平均 TTFT ${fmtLatency(ttft)}`);
-  return parts.join(" · ");
+  if (e2e === null && dec === null) return [];
+  const rows: TipRowItem[] = [];
+  if (e2e !== null) rows.push({ label: "端到端速度", value: fmtTps(e2e) });
+  if (dec !== null) rows.push({ label: "纯解码速度", value: fmtTps(dec) });
+  if (ttft !== null) rows.push({ label: "平均 TTFT", value: fmtLatency(ttft) });
+  return rows;
 };
 
 export function ModelsView({
@@ -232,12 +233,13 @@ export function ModelsView({
     }
   };
 
-  const renderTh = (k: SortKey, label: string, align?: "left" | "right", title?: string) => {
+  const tip = useTip();
+  const renderTh = (k: SortKey, label: string, align?: "left" | "right", hint?: string) => {
     const active = effectiveSortKey === k;
     return (
       <th
         className={`sortable ${active ? "sorted" : ""} ${align === "left" ? "text-left" : ""}`}
-        title={title}
+        {...tip.bind(hint)}
         onClick={() => toggleSort(k)}
       >
         <span className="inline-row-sm" style={{ gap: 3 }}>
@@ -337,16 +339,26 @@ export function ModelsView({
                       : rankMetric === "tps"
                         ? fmtTps(tps)
                         : fmtTok(tok);
-                const speedTip = rowSpeedTip(r);
-                const itemTip = [
-                  `${r.model} · ${pm.navName}`,
-                  `${fmtTok(tok)} · ${fmtUSD(r.cost)} · ${fmtInt(r.n)} 次`,
-                  speedTip,
-                ]
-                  .filter(Boolean)
-                  .join(" · ");
+                const speedRows = rowSpeedTipRows(r);
+                const rankTip = (
+                  <TipCard
+                    title={r.model}
+                    accent={mColor}
+                    badge={pm.navName}
+                    rows={[
+                      { label: "Token", value: fmtTok(tok) },
+                      { label: "API 等价费用", value: fmtUSD(r.cost) },
+                      { label: "API 请求", value: `${fmtInt(r.n)} 次` },
+                      ...speedRows,
+                    ]}
+                  />
+                );
                 return (
-                  <div className="rank-item" key={`${r.platform}-${r.model}`} title={itemTip}>
+                  <div
+                    className="rank-item"
+                    key={`${r.platform}-${r.model}`}
+                    {...tip.bind(rankTip)}
+                  >
                     <div className="rank-top">
                       <span className="rank-name">
                         <span className="num text-data-muted" style={{ fontSize: 11, width: 20 }}>
@@ -442,7 +454,14 @@ export function ModelsView({
                           {r.model}
                         </span>
                       </td>
-                      <td className="num" title={`占总 Token ${share.toFixed(1)}%`}>
+                      <td
+                        className="num"
+                        {...tip.bind(
+                          <TipCard
+                            rows={[{ label: "占总 Token", value: `${share.toFixed(1)}%` }]}
+                          />
+                        )}
+                      >
                         <strong style={{ fontWeight: 600 }}>{fmtTok(tok)}</strong>
                       </td>
                       <td className="num text-ink2">{fmtInt(r.sessions)}</td>
@@ -455,7 +474,11 @@ export function ModelsView({
                       <td className="num text-ink2">{fmtTok(r.out)}</td>
                       <td
                         className={`num ${tps !== null ? "text-ink2" : "text-muted"}`}
-                        title={rowSpeedTip(r)}
+                        {...tip.bind(
+                          rowSpeedTipRows(r).length > 0 ? (
+                            <TipCard rows={rowSpeedTipRows(r)} />
+                          ) : undefined
+                        )}
                       >
                         {fmtTps(tps, showDecodeCols ? "short" : "none")}
                       </td>

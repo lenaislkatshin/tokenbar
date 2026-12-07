@@ -27,6 +27,7 @@ import {
   RankBarList,
   useAgentDetailState,
 } from "../components/AgentDetailShell";
+import { TipCard, useTip } from "../components/Tooltip";
 
 type TokMode = "all" | "in" | "cr" | "out" | "reason";
 
@@ -39,6 +40,7 @@ export function CodexView({
 }) {
   const D = data.codex;
   const st = useAgentDetailState<TokMode>(D.day_count, "all");
+  const tip = useTip();
 
   const agg = useMemo(() => {
     const pickTok = (inp: number, cr: number, cw: number, out: number, reason: number) => {
@@ -425,7 +427,17 @@ export function CodexView({
             items={agg.effRows.map((r) => ({
               key: r.name,
               label: r.name,
-              title: `${r.name} · ${fmtTok(r.tok)} · ${fmtInt(r.n)} 次 · ${fmtUSD(r.cost)}`,
+              tip: (
+                <TipCard
+                  title={r.name}
+                  accent={PLATFORM_META.codex.cssVar}
+                  rows={[
+                    { label: "Token", value: fmtTok(r.tok) },
+                    { label: "API 等价费用", value: fmtUSD(r.cost) },
+                    { label: "API 请求", value: `${fmtInt(r.n)} 次` },
+                  ]}
+                />
+              ),
               value: r.tok,
               right: <strong>{fmtTok(r.tok)}</strong>,
             }))}
@@ -450,7 +462,7 @@ export function CodexView({
               {
                 label: "自动审查",
                 val: fmtInt(agg.autoReview),
-                title: "计入 Token，费用按 $0 计算",
+                tip: "计入 Token，费用按 $0 计算",
               },
               { label: "回合中止", val: fmtInt(agg.aborts) },
             ]}
@@ -488,10 +500,10 @@ export function CodexView({
               <td className="num text-data-muted">
                 {fmtSessionTime(D.first_day, s.day_idx, s.hour, s.minute)}
               </td>
-              <td className="cell-proj" title={proj}>
+              <td className="cell-proj" {...tip.bind(proj)}>
                 {shortProject(proj)}
               </td>
-              <td className="cell-ellipsis" title={s.title}>
+              <td className="cell-ellipsis" {...tip.bind(s.title, { onlyWhenTruncated: true })}>
                 {s.title}
               </td>
               <td className="text-left">
