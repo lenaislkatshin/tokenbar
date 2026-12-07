@@ -1,5 +1,5 @@
 //! Grok Build、Kimi Code 与 MiniMax Code 共用的标准化记录与聚合。
-//! 三家都按“模型 × 思考强度”记录用量，并可采集纯解码耗时与 TTFT，专项明细结构完全一致。
+//! 三家都按“模型 × 思考强度”记录用量，专项明细结构完全一致；其中 Kimi Code 与 MiniMax Code 额外采集纯解码耗时与 TTFT。
 
 use super::common::{
     build_ranked_index, compute_active_minutes, day_offset, fallback_session_title, find_first_day,

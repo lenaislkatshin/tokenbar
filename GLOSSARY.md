@@ -39,7 +39,7 @@
 | 术语 | 定义 | 避免使用的别称 |
 |---|---|---|
 | 端到端输出速度 | 输出（含推理）Token 数除以整次请求耗时，单位 `tok/s`。 | — |
-| 纯解码速度 | 扣除首字延迟后的纯生成阶段输出速度（目前 Antigravity、DeepSeek Harness、Grok Build、Kimi Code 与 MiniMax Code 可采集），单位 `tok/s`。 | — |
+| 纯解码速度 | 扣除首字延迟后的纯生成阶段输出速度（目前 Antigravity、DeepSeek Harness、Kimi Code 与 MiniMax Code 可采集），单位 `tok/s`。 | — |
 | TTFT | 首字延迟（Time To First Token），从请求发出到收到首个输出 Token 的耗时，单位 `ms` 或 `s`。 | — |
 | 缓存命中率 | `缓存读 / (非缓存输入 + 缓存读 + 缓存写)`，衡量上下文缓存复用效率。 | — |
 | 活跃时长 | 同一会话内相邻事件间隔不超过 10 分钟（`IDLE_GAP_SECS = 600`）的累计工作时间。 | — |

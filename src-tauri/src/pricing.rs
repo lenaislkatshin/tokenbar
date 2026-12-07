@@ -6,7 +6,7 @@ use std::fs;
 use std::path::PathBuf;
 
 pub const APP_IDENTIFIER: &str = "com.tokenbar.desktop";
-pub const PRICING_CHECKED_ON: &str = "2026-12-06";
+pub const PRICING_CHECKED_ON: &str = "2026-12-07";
 pub const CLAUDE_HAIKU_LONG_CTX: u64 = 100_000;
 /// xAI 长上下文阈值：单次请求提示 Token（含缓存读）达到该值时整次请求按长上下文单价计费
 pub const GROK_LONG_CTX: u64 = 200_000;

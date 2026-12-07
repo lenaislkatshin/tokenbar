@@ -126,9 +126,9 @@ pub struct LiveEventItem {
     pub e2e_ms: Option<u64>,
     /// 单次调用端到端输出速度（tok/s）
     pub tps: Option<f64>,
-    /// 单次调用纯解码速度（tok/s，Antigravity、DSH、Grok Build、Kimi Code 与 MiniMax Code）
+    /// 单次调用纯解码速度（tok/s，Antigravity、DSH、Kimi Code 与 MiniMax Code）
     pub decode_tps: Option<f64>,
-    /// 单次调用首字延迟（毫秒，Antigravity、DSH、Grok Build、Kimi Code 与 MiniMax Code）
+    /// 单次调用首字延迟（毫秒，Antigravity、DSH、Kimi Code 与 MiniMax Code）
     pub ttft_ms: Option<u64>,
 }
 
@@ -217,10 +217,10 @@ pub struct SummaryModelRow {
     /// 有效速度样本的累计输出 Token 与端到端耗时（毫秒）
     pub tps_out: u64,
     pub tps_ms: u64,
-    /// 有效纯解码样本的累计输出 Token 与解码耗时（毫秒，AG/DSH/Grok/Kimi/MiniMax）
+    /// 有效纯解码样本的累计输出 Token 与解码耗时（毫秒，AG/DSH/Kimi/MiniMax）
     pub dec_out: u64,
     pub dec_ms: u64,
-    /// 有效首字延迟累计毫秒与样本数（AG/DSH/Grok/Kimi/MiniMax）
+    /// 有效首字延迟累计毫秒与样本数（AG/DSH/Kimi/MiniMax）
     pub ttft_ms: u64,
     pub ttft_n: u64,
 }

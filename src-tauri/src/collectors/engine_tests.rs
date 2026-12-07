@@ -422,10 +422,13 @@ fn verify_fixture_home_consistency_and_cache_retention() {
     assert_eq!(snap.antigravity.projects, vec!["~/work/app"]);
     assert_eq!(snap.antigravity.sessions.len(), 2);
     assert_eq!(snap.antigravity.prompts.len(), 1);
-    // Grok Build 一轮含三次请求，子代理会话的用量已计入父会话，不重复统计
+    // Grok Build 一轮含三次请求，子代理会话的用量已计入父会话，工具与端到端耗时一并汇总
     assert_eq!(daily_requests(&snap, "grok"), 3);
     assert_eq!(snap.grok.projects, vec!["~/work/app"]);
     assert_eq!(snap.grok.sessions.len(), 1);
+    assert_eq!(snap.grok.sessions[0].tools, 2);
+    assert_eq!(snap.grok.usage[0].tps_sample(), (356, 6_650));
+    assert_eq!(snap.grok.events, vec![(0, 1, 1, 0)]);
     assert_eq!(snap.summary.sessions["grok"].all, 1);
 
     // 目录列举或路径探测失败属于瞬态错误，无论增量刷新还是强制重聚合都必须保留缓存，不得清空数据
@@ -562,6 +565,7 @@ fn verify_transient_read_failures_keep_complete_cache() {
     let home = std::env::temp_dir().join(format!("tokenbar_transient_{}", std::process::id()));
     let _ = fs::remove_dir_all(&home);
     write_antigravity(&home);
+    write_grok(&home);
     write_kimi(&home);
     write_minimax_with_wal(&home);
 
@@ -606,7 +610,20 @@ fn verify_transient_read_failures_keep_complete_cache() {
     let tx_recovered = engine.refresh(RefreshScope::All);
     assert_eq!(tx_locked.antigravity.prompts.len(), 1);
     assert_eq!(tx_recovered.antigravity.prompts.len(), 1);
-    assert_snapshot_consistent(&tx_recovered);
+
+    // 4. Grok 的 usage.json 写入半截 JSON 时保留原有缓存，写完整后恢复
+    let grok_usage = home
+        .join(".grok/sessions")
+        .join(home.join("work/app").to_string_lossy().replace('/', "%2F"))
+        .join("sess-parent/usage.json");
+    let orig_grok_usage = fs::read_to_string(&grok_usage).unwrap();
+    fs::write(&grok_usage, "{\"turns\": [").unwrap();
+    let grok_partial = engine.refresh(RefreshScope::All);
+    assert_eq!(daily_tokens(&grok_partial, "grok"), 53_091 + 356);
+    fs::write(&grok_usage, orig_grok_usage).unwrap();
+    let grok_recovered = engine.refresh(RefreshScope::All);
+    assert_eq!(daily_tokens(&grok_recovered, "grok"), 53_091 + 356);
+    assert_snapshot_consistent(&grok_recovered);
 
     let _ = fs::remove_dir_all(&home);
 }
