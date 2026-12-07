@@ -49,7 +49,6 @@ pub struct RawCodexPrompt {
     pub ts_sec: i64,
     pub project: String,
     pub entry: String,
-    pub count_prompt: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -63,6 +62,7 @@ pub struct RawCodexTool {
 pub struct ParsedCodexFile {
     pub sig: FileSig,
     pub sid: String,
+    pub is_auto_review: bool,
     pub start_ts: Option<i64>,
     pub project: String,
     pub entry: String,
@@ -87,6 +87,20 @@ enum CodexDedupKey {
     Legacy(String, i64, u64, u64, u64, u64),
 }
 
+fn token_dedup_key(sid: &str, ev: &RawCodexTokenEvent) -> CodexDedupKey {
+    match &ev.response_id {
+        Some(rid) => CodexDedupKey::ResponseId(rid.clone()),
+        None => CodexDedupKey::Legacy(
+            sid.to_string(),
+            ev.ts_ms,
+            ev.cur_total,
+            ev.raw_in,
+            ev.cache_read,
+            ev.output,
+        ),
+    }
+}
+
 fn tool_category(name: &str) -> &'static str {
     if name.starts_with("mcp__") {
         return "MCP 工具";
@@ -108,7 +122,6 @@ fn tool_category(name: &str) -> &'static str {
 
 fn entry_label(originator: &str, thread_source: &str) -> String {
     match thread_source {
-        "guardian_review" => return "自动审查".into(),
         "subagent" => return "子代理".into(),
         "realtime_voice" => return "语音".into(),
         _ => {}
@@ -245,6 +258,14 @@ pub(crate) fn parse_codex_text(
                     if !tsrc.is_empty() {
                         thread_source = tsrc.to_string();
                     }
+                } else if pl
+                    .get("source")
+                    .and_then(|s| s.get("subagent"))
+                    .and_then(|s| s.get("other"))
+                    .and_then(|v| v.as_str())
+                    == Some("guardian")
+                {
+                    thread_source = "guardian_review".into();
                 }
                 if let Some(cwd) = pl.get("cwd").and_then(|v| v.as_str()) {
                     if !cwd.is_empty() {
@@ -433,7 +454,6 @@ pub(crate) fn parse_codex_text(
                             ts_sec: s,
                             project: cur_project.clone(),
                             entry: entry.clone(),
-                            count_prompt: thread_source != "guardian_review",
                         });
                         activities.push((s, cur_project.clone()));
                     }
@@ -539,6 +559,7 @@ pub(crate) fn parse_codex_text(
     ParsedCodexFile {
         sig,
         sid,
+        is_auto_review: thread_source == "guardian_review",
         start_ts,
         project: sess_project,
         entry,
@@ -680,6 +701,21 @@ pub fn sync_and_aggregate(
     for p in &candidates {
         let Some(file) = cache.get(p) else { continue };
         let sid = file.sid.clone();
+        // 自动安全审查（guardian_review）为 OpenAI 免费后台子线程，仅统计触发次数，不计入用量、会话与流水
+        if file.is_auto_review {
+            for ev in &file.token_events {
+                if !seen_token_keys.insert(token_dedup_key(&sid, ev)) {
+                    continue;
+                }
+                if let Some(dt) = Local.timestamp_millis_opt(ev.ts_ms).single() {
+                    events_map
+                        .entry(dt.format("%Y-%m-%d").to_string())
+                        .or_insert((0, 0, 0, 0))
+                        .0 += 1;
+                }
+            }
+            continue;
+        }
         let sess = sessions.entry(sid.clone()).or_insert_with(|| SessAcc {
             id: sid.clone(),
             start_ts: file.start_ts,
@@ -742,43 +778,29 @@ pub fn sync_and_aggregate(
             if let Some(dt) = Local.timestamp_opt(pr.ts_sec, 0).single() {
                 let day_str = dt.format("%Y-%m-%d").to_string();
                 session_days.insert((day_str.clone(), sid.clone()));
-                if pr.count_prompt {
-                    *prompts_map
-                        .entry((day_str, dt.hour(), pr.project.clone(), pr.entry.clone()))
-                        .or_insert(0) += 1;
-                    sess.prompts += 1;
-                }
+                *prompts_map
+                    .entry((day_str, dt.hour(), pr.project.clone(), pr.entry.clone()))
+                    .or_insert(0) += 1;
+                sess.prompts += 1;
             }
         }
 
         for ev in &file.token_events {
-            let key = match &ev.response_id {
-                Some(rid) => CodexDedupKey::ResponseId(rid.clone()),
-                None => CodexDedupKey::Legacy(
-                    sid.clone(),
-                    ev.ts_ms,
-                    ev.cur_total,
-                    ev.raw_in,
-                    ev.cache_read,
-                    ev.output,
-                ),
-            };
-            if !seen_token_keys.insert(key) {
+            if !seen_token_keys.insert(token_dedup_key(&sid, ev)) {
                 continue;
             }
             let Some(dt) = Local.timestamp_millis_opt(ev.ts_ms).single() else {
                 continue;
             };
             let day_str = dt.format("%Y-%m-%d").to_string();
+            if ev.model == "codex-auto-review" {
+                events_map.entry(day_str).or_insert((0, 0, 0, 0)).0 += 1;
+                continue;
+            }
             activity.push((ev.ts_ms.div_euclid(1000), ev.project.clone(), sid.clone()));
             session_days.insert((day_str.clone(), sid.clone()));
 
-            let is_auto_review = ev.model == "codex-auto-review";
-            if is_auto_review {
-                events_map.entry(day_str.clone()).or_insert((0, 0, 0, 0)).0 += 1;
-            }
-
-            // 未定价模型与自动审查均保留 Token 与请求统计，仅将费用计为 $0
+            // 未定价模型保留 Token 与请求统计，仅将费用计为 $0
             let cb = match pricing.openai_cost(
                 &ev.model,
                 ev.raw_in,
@@ -788,9 +810,7 @@ pub fn sync_and_aggregate(
             ) {
                 Some(b) => b,
                 None => {
-                    if !is_auto_review {
-                        *unpriced.entry(ev.model.clone()).or_insert(0) += 1;
-                    }
+                    *unpriced.entry(ev.model.clone()).or_insert(0) += 1;
                     CostBreakdown::default()
                 }
             };

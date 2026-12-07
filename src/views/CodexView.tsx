@@ -455,7 +455,7 @@ export function CodexView({
               {
                 label: "自动审查",
                 val: fmtInt(agg.autoReview),
-                tip: "计入 Token，费用按 $0 计算",
+                tip: "OpenAI 免费安全审查，不计入用量与费用",
               },
               { label: "回合中止", val: fmtInt(agg.aborts) },
             ]}

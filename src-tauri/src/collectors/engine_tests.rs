@@ -229,6 +229,23 @@ fn write_codex(home: &Path) {
         &home.join(".codex/archived_sessions/rollout-cx1.jsonl"),
         &lines,
     );
+    // 自动安全审查子线程（codex-auto-review）仅记录事件次数，不计入 Token、请求、模型账单与会话数
+    write_jsonl(
+        &home.join(".codex/sessions/2026/12/05/rollout-cx-ar.jsonl"),
+        &[
+            json!({"timestamp": iso(t + 5_000), "type": "session_meta", "payload": {"cwd": cwd, "thread_source": "guardian_review"}}),
+            json!({"timestamp": iso(t + 5_100), "type": "turn_context", "payload": {"model": "codex-auto-review"}}),
+            json!({"timestamp": iso(t + 5_200), "type": "event_msg", "payload": {"type": "task_started"}}),
+            json!({"timestamp": iso(t + 5_300), "type": "response_item", "payload": {"type": "function_call", "name": "exec"}}),
+            json!({"timestamp": iso(t + 5_400), "type": "compacted"}),
+            json!({"timestamp": iso(t + 5_500), "type": "event_msg", "payload": {"type": "turn_aborted"}}),
+            json!({"timestamp": iso(t + 5_600), "type": "token_usage_record", "payload": {
+                "response_id": "resp-ar-1",
+                "model": "codex-auto-review",
+                "usage": {"input_tokens": 15000, "cached_input_tokens": 0, "output_tokens": 200}
+            }}),
+        ],
+    );
 }
 
 fn write_dsh(home: &Path) {
@@ -425,6 +442,9 @@ fn verify_fixture_home_consistency_and_cache_retention() {
     assert_eq!(snap.summary.daily.first().unwrap().d, expected_start);
     assert_eq!(snap.claude.projects, vec!["~/work/app"]);
     assert_eq!(snap.codex.sessions.len(), 1);
+    assert_eq!(daily_requests(&snap, "codex"), 1);
+    assert_eq!(snap.codex.models, vec!["gpt-5.6-sol"]);
+    assert_eq!(snap.codex.events, vec![(0, 1, 0, 0, 0)]);
     assert_eq!(snap.dsh.projects, vec!["~/work/api"]);
     assert_eq!(snap.minimax.projects, vec!["~/work/web"]);
     assert_eq!(snap.zcode.sessions.len(), 1);

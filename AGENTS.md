@@ -20,6 +20,7 @@
   - 所有采集器直接输出 `collectors::UnifiedEvent`。请求数一律累加 `UnifiedEvent::requests`（`AgentRequest::requests`），不得按事件条数计数：Grok Build 只按轮次记录用量，一个事件可包含多次请求。
   - Grok Build、Kimi Code 与 MiniMax Code 的采集器只负责解析为 `thinking_agent::AgentRecords`，聚合统一由 `thinking_agent::aggregate` 完成，平台差异（计价函数、工具分类、回退项目名）通过 `ThinkingAgentSpec` 传入。
   - Grok Build 子代理会话（`session_kind` 为 `subagent`、`subagent_resume`、`subagent_fork`）的用量已计入父会话的 `usage.json`，只采集其工具调用与运行事件并归属至父会话，不得再计入请求与 Token；`summary.json` / `usage.json` 写入半截导致解析失败时必须按瞬态失败保留旧缓存。
+  - Codex 自动安全审查子线程（`thread_source == "guardian_review"` 或模型 `codex-auto-review`）由 OpenAI 免费提供且不扣额度，不计入 Token、请求、模型账单、会话数与实时流水，仅在 `CodexDetail::events` 中记录触发次数。
   - 项目排名统一按总 Token 降序。
   - `first_day` 必须同时覆盖 `usage`、`prompts`、`tools` 与 `events` 事件日期。
   - 所有出现在会话、提问、活跃时长或工具记录中的项目必须进入 `proj_score`，不得静默回退到索引 `0`。
