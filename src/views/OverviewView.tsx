@@ -203,6 +203,7 @@ export function OverviewView({
   const cacheHit = rawIn > 0 ? (t.cr / rawIn) * 100 : 0;
   const dayAvgTok = agg.activeDays > 0 ? totalTok / agg.activeDays : 0;
   const dayAvgCost = agg.activeDays > 0 ? t.cost / agg.activeDays : 0;
+  const dayAvgReqs = agg.activeDays > 0 ? t.n / agg.activeDays : 0;
   const tokSum = Math.max(1, totalTok);
   const costSum = Math.max(1e-9, t.cost);
 
@@ -297,11 +298,31 @@ export function OverviewView({
             </div>
             <div
               className="kpi-col"
-              {...tip.bind(<TipCard rows={[{ label: "会话数", value: fmtInt(agg.sessions) }]} />)}
+              {...tip.bind(
+                <TipCard rows={[{ label: "日均请求", value: fmtInt(Math.round(dayAvgReqs)) }]} />
+              )}
             >
               <span className="kpi-label">API 请求</span>
               <span className="kpi-val">
                 <AnimatedNumber value={t.n} formatter={fmtInt} />
+              </span>
+            </div>
+            <div
+              className="kpi-col"
+              {...tip.bind(
+                <TipCard
+                  rows={[
+                    {
+                      label: "每会话请求",
+                      value: agg.sessions ? (t.n / agg.sessions).toFixed(1) : "0",
+                    },
+                  ]}
+                />
+              )}
+            >
+              <span className="kpi-label">会话</span>
+              <span className="kpi-val">
+                <AnimatedNumber value={agg.sessions} formatter={fmtInt} />
               </span>
             </div>
             <div
