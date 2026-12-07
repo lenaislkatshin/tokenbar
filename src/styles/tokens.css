@@ -23,8 +23,8 @@
   --cl: #b56542; /* Claude Code：陶土橘 */
   --cx: #3a7e6c; /* Codex：薄荷绿 */
   --dsh: #3d699e; /* DeepSeek Harness：深海蓝 */
-  --gk: #778b3f; /* Grok Build：橄榄绿 */
-  --km: #bfa05a; /* Kimi Code：暖月金 */
+  --gk: #bc963a; /* Grok Build：琥珀金 */
+  --km: #3b92ab; /* Kimi Code：月光冰蓝 */
   --mm: #d489a3; /* MiniMax Code：浅樱粉 */
   --zc: #4e5563; /* Zcode：石板灰 */
 
@@ -54,16 +54,16 @@
   --dsh-3: #618bbb;
   --dsh-4: #82a7d0;
   --dsh-5: #a4c1e1;
-  --gk-1: #62762b;
-  --gk-2: #778b3f;
-  --gk-3: #8fa25a;
-  --gk-4: #a9b97c;
-  --gk-5: #c6d2a3;
-  --km-1: #ad8d46;
-  --km-2: #bfa05a;
-  --km-3: #d0b577;
-  --km-4: #e0cc9b;
-  --km-5: #eee1c1;
+  --gk-1: #a47f26;
+  --gk-2: #bc963a;
+  --gk-3: #d0ae58;
+  --gk-4: #e0c67e;
+  --gk-5: #eee0b0;
+  --km-1: #297d96;
+  --km-2: #3d94ad;
+  --km-3: #59abc2;
+  --km-4: #7ec2d6;
+  --km-5: #a8d8e6;
   --mm-1: #c77692;
   --mm-2: #d489a3;
   --mm-3: #e0a0b7;
@@ -116,8 +116,8 @@
   --cl: #cc8563; /* Claude Code：暖杏陶橘 */
   --cx: #68b39d; /* Codex：浅薄荷绿 */
   --dsh: #6894c9; /* DeepSeek Harness：柔雾蓝 */
-  --gk: #a8bc6e; /* Grok Build：柔雾橄榄绿 */
-  --km: #d8bc7e; /* Kimi Code：柔雾月金 */
+  --gk: #dfc06a; /* Grok Build：柔光金 */
+  --km: #6cc0d6; /* Kimi Code：冰月青蓝 */
   --mm: #e5acc0; /* MiniMax Code：柔雾浅粉 */
   --zc: #a2acb9; /* Zcode：银石板灰 */
 
@@ -147,16 +147,16 @@
   --dsh-3: #466d9c;
   --dsh-4: #355780;
   --dsh-5: #284364;
-  --gk-1: #b3c67a;
-  --gk-2: #9aae62;
-  --gk-3: #7f924c;
-  --gk-4: #66773b;
-  --gk-5: #4e5c2d;
-  --km-1: #e1c88f;
-  --km-2: #cbb073;
-  --km-3: #b09559;
-  --km-4: #8d7643;
-  --km-5: #6a5831;
+  --gk-1: #e8cc7b;
+  --gk-2: #cfb05b;
+  --gk-3: #b29342;
+  --gk-4: #8f7531;
+  --gk-5: #6b5723;
+  --km-1: #7acbe0;
+  --km-2: #5eb0c7;
+  --km-3: #4794ab;
+  --km-4: #35768a;
+  --km-5: #265969;
   --mm-1: #eab5c7;
   --mm-2: #d895ad;
   --mm-3: #bd7690;
