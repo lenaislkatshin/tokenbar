@@ -58,3 +58,9 @@ cargo fmt --manifest-path src-tauri/Cargo.toml --check
 cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
 cargo test --manifest-path src-tauri/Cargo.toml -- --nocapture
 ```
+
+提交后自动打包并更新本机安装的应用，无需再询问：
+
+1. 确认工作区干净，执行 `npm run tauri build`。
+2. 退出正在运行的 TokenBar（`osascript -e 'quit app "TokenBar"'`），用 `src-tauri/target/release/bundle/macos/TokenBar.app` 替换 `/Applications/TokenBar.app`（`ditto` 复制），然后 `open` 启动。
+3. 核对安装后的可执行文件与构建产物一致、进程持续运行且没有新的崩溃报告，在回复中写明安装所用的提交号。
