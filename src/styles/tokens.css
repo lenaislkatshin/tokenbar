@@ -830,6 +830,10 @@ select {
   row-gap: 6px;
   min-width: 0;
 }
+/* 5 列网格（5、9、10 平台）采用 2+1+1+1，由主指标占据主要留白，三项副指标与后三列逐列对齐 */
+.hero-ledger[data-grid-cols="5"] .hero-lead {
+  grid-column: span 2;
+}
 
 .kicker {
   font-size: 12px;
@@ -854,7 +858,7 @@ select {
   font-weight: 600;
 }
 
-/* 右侧三项次级指标容器：默认跨 3 列（4 列时与下方逐列对齐），3/5 列时仅保留最左主分隔线 */
+/* 右侧三项次级指标容器：默认跨 3 列（4 列与 5 列时均与下方逐列对齐），3 列时跨 2 列并两端等净距分布 */
 .kpi-columns {
   grid-column: span 3;
   position: relative;
@@ -874,9 +878,10 @@ select {
 }
 .hero-ledger[data-grid-cols="3"] .kpi-columns {
   grid-column: span 2;
-}
-.hero-ledger[data-grid-cols="5"] .kpi-columns {
-  grid-column: span 4;
+  display: flex;
+  justify-content: space-between;
+  align-items: stretch;
+  gap: 20px;
 }
 
 .kpi-col {
@@ -898,9 +903,12 @@ select {
   width: 1px;
   background: var(--line);
 }
-/* 3 列与 5 列时右侧三项均分剩余宽度，隐藏内部竖线避免与下方平台列线错位 */
-.hero-ledger[data-grid-cols="3"] .kpi-col + .kpi-col::before,
-.hero-ledger[data-grid-cols="5"] .kpi-col + .kpi-col::before {
+/* 3 列时隐藏内部竖线，取消 inline-size 容器约束以按自然内容宽计算等净距 */
+.hero-ledger[data-grid-cols="3"] .kpi-col {
+  container-type: normal;
+  flex: 0 1 auto;
+}
+.hero-ledger[data-grid-cols="3"] .kpi-col + .kpi-col::before {
   display: none;
 }
 .kpi-label {
@@ -925,6 +933,9 @@ select {
   overflow: hidden;
   text-overflow: ellipsis;
   font-variant-numeric: tabular-nums;
+}
+.hero-ledger[data-grid-cols="3"] .kpi-val {
+  font-size: clamp(20px, 2.2vw, 27px);
 }
 .kpi-val .num {
   font-family: var(--display);
@@ -1113,13 +1124,30 @@ select {
   display: none;
 }
 
-/* 窗口窄于 1120px 时将 5 列折为 3 列，避免单格过窄并保持主分隔线对齐 */
+/* 窗口窄于 1120px 时将 5 列折为 3 列，同步切回 1+2 等净距排布并保持主分隔线对齐 */
 @media (max-width: 1120px) {
   .hero-ledger[data-grid-cols="5"] {
     grid-template-columns: repeat(3, minmax(0, 1fr));
   }
+  .hero-ledger[data-grid-cols="5"] .hero-lead {
+    grid-column: span 1;
+  }
   .hero-ledger[data-grid-cols="5"] .kpi-columns {
     grid-column: span 2;
+    display: flex;
+    justify-content: space-between;
+    align-items: stretch;
+    gap: 20px;
+  }
+  .hero-ledger[data-grid-cols="5"] .kpi-col {
+    container-type: normal;
+    flex: 0 1 auto;
+  }
+  .hero-ledger[data-grid-cols="5"] .kpi-col + .kpi-col::before {
+    display: none;
+  }
+  .hero-ledger[data-grid-cols="5"] .kpi-val {
+    font-size: clamp(20px, 2.2vw, 27px);
   }
   .ledger-cols[data-grid-cols="5"],
   .live-plat-strip[data-grid-cols="5"] {
