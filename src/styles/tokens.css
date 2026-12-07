@@ -2183,15 +2183,10 @@ tfoot td {
     grid-template-columns: 1fr;
   }
   .ribbon-cols {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    row-gap: 10px;
-    column-gap: 24px;
+    column-gap: 20px;
   }
   .ribbon-col + .ribbon-col::before {
-    left: -12px;
-  }
-  .ribbon-col:nth-child(3)::before {
-    display: none;
+    left: -10px;
   }
   .split-2 > .pane:first-child,
   .split-2 > .pane:last-child,
