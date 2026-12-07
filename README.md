@@ -30,6 +30,7 @@ tokenbar/
 ├── .prettierrc               # Prettier 格式化配置
 ├── index.html                # 前端入口
 ├── vite.config.ts            # Vite 配置
+├── LICENSE                   # MIT 开源协议
 ├── GLOSSARY.md               # 项目术语表
 ├── AGENTS.md                 # 仓库级 AI 协作约束（CLAUDE.md 为软链接）
 ├── src/                      # React + TypeScript 界面与高精 SVG 图表
@@ -98,3 +99,7 @@ cargo test --manifest-path src-tauri/Cargo.toml -- --nocapture
 - `⌘R`：立即全量校验并刷新数据
 - `⌘D`：切换浅色 / 深色主题
 - `⌘,`：打开设置与单价表
+
+## 开源协议
+
+本项目基于 [MIT License](LICENSE) 开源。

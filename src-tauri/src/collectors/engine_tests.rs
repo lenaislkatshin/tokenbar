@@ -440,6 +440,18 @@ fn verify_fixture_home_consistency_and_cache_retention() {
     assert_eq!(snap.grok.events, vec![(0, 1, 1, 0)]);
     assert_eq!(snap.summary.sessions["grok"].all, 1);
 
+    // 时间槽切换与偏好修改只更新版本号与汇总，不重扫文件也不改变统计结果
+    let slot_snap = engine.refresh(RefreshScope::SlotRollover);
+    assert!(slot_snap.revision > snap.revision);
+    assert_eq!(slot_snap.summary.daily.len(), snap.summary.daily.len());
+    for (platform, tokens) in expected_tokens {
+        assert_eq!(daily_tokens(&slot_snap, platform), tokens);
+    }
+    let prefs_snap = engine
+        .set_preferences(AppPreferences::default())
+        .expect("snapshot exists");
+    assert!(prefs_snap.revision > slot_snap.revision);
+
     // 目录列举或路径探测失败属于瞬态错误，无论增量刷新还是强制重聚合都必须保留缓存，不得清空数据
     let ag_dir = home.join(".gemini/antigravity/conversations");
     let grok_dir = home.join(".grok/sessions");
@@ -474,7 +486,7 @@ fn verify_fixture_home_consistency_and_cache_retention() {
             "{platform} 强制重聚合目录不可读时应保留缓存"
         );
     }
-    assert!(locked.revision > snap.revision);
+    assert!(locked.revision > prefs_snap.revision);
     assert!(locked_forced.revision > locked.revision);
 
     // 文件与目录真实删除后数据随之移除
@@ -639,6 +651,7 @@ fn verify_transient_read_failures_keep_complete_cache() {
 
 /// 读取本机真实数据：校验口径一致、时间槽切换与快照版本号，并打印冷热扫描耗时
 #[test]
+#[ignore = "读取本机真实 $HOME 数据并打印各平台金额，按需使用 --ignored 手动执行"]
 fn verify_local_scan_consistency_and_speed() {
     let mut engine = UsageEngine::new();
     let t_cold = Instant::now();

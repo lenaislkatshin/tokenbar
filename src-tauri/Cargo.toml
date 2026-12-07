@@ -3,6 +3,7 @@ name = "tokenbar"
 version = "1.0.0"
 description = "本机 AI 工具的实时用量监测桌面应用（macOS）"
 authors = ["TokenBar"]
+license = "MIT"
 edition = "2021"
 
 [lib]

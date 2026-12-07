@@ -1,6 +1,7 @@
 {
   "name": "tokenbar",
   "description": "本机 AI 工具的实时用量监测桌面应用（macOS）",
+  "license": "MIT",
   "private": true,
   "version": "1.0.0",
   "type": "module",
