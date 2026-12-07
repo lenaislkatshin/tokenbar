@@ -538,15 +538,23 @@ export function LiveView({ data, onNavigate }: LiveViewProps) {
               const totalTok = ev.input + ev.cache_read + ev.cache_write + ev.output;
               const isFresh = nowMs - ev.ts_ms < 90_000;
               const speedRows: TipRowItem[] = [];
+              if (ev.requests > 1)
+                speedRows.push({ label: "本轮请求", value: `${fmtInt(ev.requests)} 次` });
               if (ev.output > 0)
                 speedRows.push({ label: "输出", value: `${fmtInt(ev.output)} tok` });
               if (ev.e2e_ms != null)
-                speedRows.push({ label: "请求耗时", value: fmtLatency(ev.e2e_ms) });
+                speedRows.push({
+                  label: ev.requests > 1 ? "请求耗时合计" : "请求耗时",
+                  value: fmtLatency(ev.e2e_ms),
+                });
               if (ev.tps != null) speedRows.push({ label: "端到端速度", value: fmtTps(ev.tps) });
               if (ev.decode_tps != null)
                 speedRows.push({ label: "纯解码速度", value: fmtTps(ev.decode_tps) });
               if (ev.ttft_ms != null)
-                speedRows.push({ label: "TTFT", value: fmtLatency(ev.ttft_ms) });
+                speedRows.push({
+                  label: ev.requests > 1 ? "平均 TTFT" : "TTFT",
+                  value: fmtLatency(ev.ttft_ms),
+                });
               const modelTip =
                 ev.effort && ev.effort !== "未记录" ? (
                   <TipCard

@@ -100,6 +100,7 @@ export function ModelsView({
   const showDecodeCols =
     singleActivePlat === "antigravity" ||
     singleActivePlat === "dsh" ||
+    singleActivePlat === "grok" ||
     singleActivePlat === "kimi" ||
     singleActivePlat === "minimax";
 

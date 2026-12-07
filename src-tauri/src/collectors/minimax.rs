@@ -6,7 +6,7 @@ use super::thinking_agent::{
     self, AgentEvent, AgentEventKind, AgentPrompt, AgentRecords, AgentRequest, AgentSession,
     AgentToolCall, ThinkingAgentAggregate, ThinkingAgentSpec,
 };
-use crate::pricing::PricingTable;
+use crate::pricing::{CostBreakdown, PricingTable};
 use chrono::NaiveDate;
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
@@ -14,9 +14,20 @@ use std::path::{Path, PathBuf};
 const SPEC: ThinkingAgentSpec = ThinkingAgentSpec {
     platform: "minimax",
     orphan_project: "独立对话",
-    cost: PricingTable::minimax_cost,
+    cost: request_cost,
     tool_category,
 };
+
+fn request_cost(pricing: &PricingTable, a: &AgentRequest) -> Option<CostBreakdown> {
+    pricing.minimax_cost(
+        &a.model,
+        a.ts_ms,
+        a.inp,
+        a.cache_read,
+        a.cache_write,
+        a.output,
+    )
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MinimaxDbSig {
@@ -324,6 +335,7 @@ pub fn parse_db(db_path: &Path, sig: MinimaxDbSig, home: &Path) -> Option<Parsed
                                 .unwrap_or(default_model);
                             activities.push((ts_ms.div_euclid(1000), project.clone(), sid.clone()));
                             requests.push(AgentRequest {
+                                requests: 1,
                                 session_id: sid,
                                 ts_ms,
                                 project,
@@ -427,6 +439,7 @@ pub fn parse_db(db_path: &Path, sig: MinimaxDbSig, home: &Path) -> Option<Parsed
                 };
 
                 requests.push(AgentRequest {
+                    requests: 1,
                     session_id: sid,
                     ts_ms,
                     project,
@@ -453,6 +466,7 @@ pub fn parse_db(db_path: &Path, sig: MinimaxDbSig, home: &Path) -> Option<Parsed
         for row in queue {
             activities.push((row.ts_ms.div_euclid(1000), project.clone(), sid.clone()));
             requests.push(AgentRequest {
+                requests: 1,
                 session_id: sid.clone(),
                 ts_ms: row.ts_ms,
                 project: project.clone(),

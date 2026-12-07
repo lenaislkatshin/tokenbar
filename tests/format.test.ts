@@ -109,6 +109,7 @@ describe("format 工具函数", () => {
       "claude",
       "codex",
       "dsh",
+      "grok",
       "kimi",
       "minimax",
       "zcode",
@@ -120,12 +121,15 @@ describe("format 工具函数", () => {
     assert.equal(PLATFORM_META.claude.short, "Claude");
     assert.equal(PLATFORM_META.codex.short, "Codex");
     assert.equal(PLATFORM_META.dsh.short, "DeepSeek");
+    assert.equal(PLATFORM_META.grok.navName, "Grok Build");
+    assert.equal(PLATFORM_META.grok.short, "Grok");
     assert.equal(PLATFORM_META.kimi.navName, "Kimi Code");
     assert.equal(PLATFORM_META.kimi.short, "Kimi");
     assert.equal(PLATFORM_META.minimax.navName, "MiniMax Code");
     assert.equal(PLATFORM_META.minimax.short, "MiniMax");
     assert.equal(PLATFORM_META.zcode.short, "Zcode");
     assert.equal(detectModelFamily("kimi-k3.1-pro", "zcode"), "kimi");
+    assert.equal(detectModelFamily("grok-4.7-fast", "zcode"), "grok");
     assert.equal(detectModelFamily("MiniMax-M4", "zcode"), "minimax");
     assert.deepEqual(resolveEnabledPlatforms(undefined), ALL_PLATFORMS);
     assert.deepEqual(resolveEnabledPlatforms([]), ALL_PLATFORMS);

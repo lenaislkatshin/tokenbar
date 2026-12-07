@@ -1,5 +1,5 @@
-//! Kimi Code 与 MiniMax Code 共用的标准化记录与聚合。
-//! 两家都按“模型 × 思考强度”记录请求，并可采集纯解码耗时与 TTFT，专项明细结构完全一致。
+//! Grok Build、Kimi Code 与 MiniMax Code 共用的标准化记录与聚合。
+//! 三家都按“模型 × 思考强度”记录用量，并可采集纯解码耗时与 TTFT，专项明细结构完全一致。
 
 use super::common::{
     build_ranked_index, compute_active_minutes, day_offset, fallback_session_title, find_first_day,
@@ -22,10 +22,13 @@ pub struct AgentSession {
     pub start_ts_ms: i64,
 }
 
-/// 一次计费模型请求
+/// 一条用量记录：Kimi Code 与 MiniMax Code 每条对应一次计费请求，
+/// Grok Build 每条对应一轮提问内同一模型的全部请求
 #[derive(Debug, Clone)]
 pub struct AgentRequest {
     pub session_id: String,
+    /// 本条记录包含的计费请求数
+    pub requests: u64,
     pub ts_ms: i64,
     pub project: String,
     pub model: String,
@@ -66,7 +69,7 @@ pub struct AgentEvent {
     pub kind: AgentEventKind,
 }
 
-/// 采集器解析出的原始记录；Kimi Code 每个会话目录一份，MiniMax Code 整个数据库一份
+/// 采集器解析出的原始记录；Grok Build 与 Kimi Code 每个会话目录一份，MiniMax Code 整个数据库一份
 #[derive(Debug, Clone, Default)]
 pub struct AgentRecords {
     pub sessions: Vec<AgentSession>,
@@ -82,7 +85,7 @@ pub struct AgentRecords {
 pub struct ThinkingAgentSpec {
     pub platform: &'static str,
     pub orphan_project: &'static str,
-    pub cost: fn(&PricingTable, &str, i64, u64, u64, u64, u64) -> Option<CostBreakdown>,
+    pub cost: fn(&PricingTable, &AgentRequest) -> Option<CostBreakdown>,
     pub tool_category: fn(&str) -> &'static str,
 }
 
@@ -232,18 +235,10 @@ pub fn aggregate<'a>(
         let day_str = dt.format("%Y-%m-%d").to_string();
         session_days.insert((day_str.clone(), a.session_id.clone()));
 
-        let cb = match (spec.cost)(
-            pricing,
-            &a.model,
-            a.ts_ms,
-            a.inp,
-            a.cache_read,
-            a.cache_write,
-            a.output,
-        ) {
+        let cb = match (spec.cost)(pricing, a) {
             Some(b) => b,
             None => {
-                *unpriced.entry(a.model.clone()).or_insert(0) += 1;
+                *unpriced.entry(a.model.clone()).or_insert(0) += a.requests;
                 CostBreakdown::default()
             }
         };
@@ -258,7 +253,7 @@ pub fn aggregate<'a>(
                 a.thinking.clone(),
             ))
             .or_default();
-        b.n += 1;
+        b.n += a.requests;
         b.inp += a.inp;
         b.cr += a.cache_read;
         b.cw += a.cache_write;
@@ -285,17 +280,18 @@ pub fn aggregate<'a>(
         let s = sessions
             .entry(a.session_id.clone())
             .or_insert_with(|| SessAcc::new(&a.session_id, &a.project, "", a.ts_ms));
-        s.reqs += 1;
+        s.reqs += a.requests;
         s.inp += a.inp;
         s.cr += a.cache_read;
         s.cw += a.cache_write;
         s.out += a.output;
         s.cost += cost;
-        *s.models.entry(a.model.clone()).or_insert(0) += 1;
-        *s.thinkings.entry(a.thinking.clone()).or_insert(0) += 1;
+        *s.models.entry(a.model.clone()).or_insert(0) += a.requests;
+        *s.thinkings.entry(a.thinking.clone()).or_insert(0) += a.requests;
 
         unified_events.push(UnifiedEvent {
             platform: spec.platform,
+            requests: a.requests,
             session: a.session_id.clone(),
             project: a.project.clone(),
             session_title: fallback_session_title(&s.title, &s.id),

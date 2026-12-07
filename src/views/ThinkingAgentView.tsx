@@ -31,15 +31,16 @@ import { TipCard, useTip } from "../components/Tooltip";
 
 type TokMode = "all" | "in" | "cr" | "out";
 
-export type ThinkingPlatform = "kimi" | "minimax";
+export type ThinkingPlatform = "grok" | "kimi" | "minimax";
 
 /** 会话无工作区路径时的回退项目名，与后端采集器一致 */
 const ORPHAN_PROJECT: Record<ThinkingPlatform, string> = {
+  grok: "未记录项目",
   kimi: "未记录项目",
   minimax: "独立对话",
 };
 
-/** Kimi Code 与 MiniMax Code 共用的专项页：两家明细结构一致，按模型与思考强度分析 */
+/** Grok Build、Kimi Code 与 MiniMax Code 共用的专项页：三家明细结构一致，按模型与思考强度分析 */
 export function ThinkingAgentView({
   platform,
   data,

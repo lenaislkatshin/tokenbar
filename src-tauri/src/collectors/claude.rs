@@ -903,6 +903,7 @@ pub fn sync_and_aggregate(
 
             unified_events.push(UnifiedEvent {
                 platform: "claude",
+                requests: 1,
                 session: rec.session_id.clone(),
                 project: proj_short.clone(),
                 session_title: title.clone(),

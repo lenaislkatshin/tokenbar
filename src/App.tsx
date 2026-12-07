@@ -38,6 +38,7 @@ type NavView =
   | "claude"
   | "codex"
   | "dsh"
+  | "grok"
   | "kimi"
   | "minimax"
   | "zcode";
@@ -56,6 +57,7 @@ const VIEW_TITLES: Record<NavView, string> = {
   claude: PLATFORM_META.claude.name,
   codex: PLATFORM_META.codex.name,
   dsh: PLATFORM_META.dsh.name,
+  grok: PLATFORM_META.grok.name,
   kimi: PLATFORM_META.kimi.name,
   minimax: PLATFORM_META.minimax.name,
   zcode: PLATFORM_META.zcode.name,
@@ -538,6 +540,13 @@ export function App() {
               )}
               {effectiveView === "dsh" && (
                 <DshView data={data} onOpenModels={(r) => openModelsFor("dsh", r)} />
+              )}
+              {effectiveView === "grok" && (
+                <ThinkingAgentView
+                  platform="grok"
+                  data={data}
+                  onOpenModels={(r) => openModelsFor("grok", r)}
+                />
               )}
               {effectiveView === "kimi" && (
                 <ThinkingAgentView

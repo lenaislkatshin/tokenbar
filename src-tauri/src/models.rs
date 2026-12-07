@@ -2,13 +2,14 @@ use crate::pricing::{AppPreferences, PricingTable};
 use serde::Serialize;
 use std::collections::BTreeMap;
 
-/// 七端按平台名索引的统一映射结构
+/// 按平台名索引的统一映射结构
 #[derive(Debug, Clone, Serialize, Default)]
 pub struct PlatformMap<T> {
     pub antigravity: T,
     pub claude: T,
     pub codex: T,
     pub dsh: T,
+    pub grok: T,
     pub kimi: T,
     pub minimax: T,
     pub zcode: T,
@@ -21,6 +22,7 @@ impl<T> PlatformMap<T> {
             "claude" => &self.claude,
             "codex" => &self.codex,
             "dsh" => &self.dsh,
+            "grok" => &self.grok,
             "kimi" => &self.kimi,
             "minimax" => &self.minimax,
             "zcode" => &self.zcode,
@@ -34,6 +36,7 @@ impl<T> PlatformMap<T> {
             "claude" => &mut self.claude,
             "codex" => &mut self.codex,
             "dsh" => &mut self.dsh,
+            "grok" => &mut self.grok,
             "kimi" => &mut self.kimi,
             "minimax" => &mut self.minimax,
             "zcode" => &mut self.zcode,
@@ -41,12 +44,13 @@ impl<T> PlatformMap<T> {
         }
     }
 
-    pub fn values_mut(&mut self) -> [&mut T; 7] {
+    pub fn values_mut(&mut self) -> [&mut T; 8] {
         [
             &mut self.antigravity,
             &mut self.claude,
             &mut self.codex,
             &mut self.dsh,
+            &mut self.grok,
             &mut self.kimi,
             &mut self.minimax,
             &mut self.zcode,
@@ -54,7 +58,7 @@ impl<T> PlatformMap<T> {
     }
 }
 
-/// 应用全量快照：七端统一通信载体
+/// 应用全量快照：各平台统一通信载体
 #[derive(Debug, Clone, Serialize)]
 pub struct DashboardSnapshot {
     /// 快照版本号，每次重新汇总或修改偏好时递增；前端据此丢弃晚到的旧快照
@@ -68,6 +72,7 @@ pub struct DashboardSnapshot {
     pub claude: ClaudeDetail,
     pub codex: CodexDetail,
     pub dsh: DshDetail,
+    pub grok: ThinkingAgentDetail,
     pub kimi: ThinkingAgentDetail,
     pub minimax: ThinkingAgentDetail,
     pub zcode: ZcodeDetail,
@@ -106,6 +111,8 @@ pub struct LiveEventItem {
     pub ts_ms: i64,
     pub time_label: String,
     pub platform: String,
+    /// 本条包含的计费请求数（Grok Build 按轮次合并时大于 1）
+    pub requests: u64,
     pub model: String,
     pub effort: String,
     pub project: String,
@@ -115,13 +122,13 @@ pub struct LiveEventItem {
     pub cache_write: u64,
     pub output: u64,
     pub cost: f64,
-    /// 单次调用端到端耗时（毫秒，不含工具执行）
+    /// 端到端耗时（毫秒，不含工具执行；多次请求时为合计）
     pub e2e_ms: Option<u64>,
     /// 单次调用端到端输出速度（tok/s）
     pub tps: Option<f64>,
-    /// 单次调用纯解码速度（tok/s，Antigravity、DSH、Kimi Code 与 MiniMax Code）
+    /// 单次调用纯解码速度（tok/s，Antigravity、DSH、Grok Build、Kimi Code 与 MiniMax Code）
     pub decode_tps: Option<f64>,
-    /// 单次调用首字延迟（毫秒，Antigravity、DSH、Kimi Code 与 MiniMax Code）
+    /// 单次调用首字延迟（毫秒，Antigravity、DSH、Grok Build、Kimi Code 与 MiniMax Code）
     pub ttft_ms: Option<u64>,
 }
 
@@ -138,7 +145,7 @@ pub struct LiveSessionItem {
     pub tokens: u64,
 }
 
-/// 七家统一总览数据
+/// 各平台统一总览数据
 #[derive(Debug, Clone, Serialize)]
 pub struct SummaryData {
     pub days: usize,
@@ -190,6 +197,7 @@ pub struct SummaryDailyRow {
     pub claude: PlatformDayBucket,
     pub codex: PlatformDayBucket,
     pub dsh: PlatformDayBucket,
+    pub grok: PlatformDayBucket,
     pub kimi: PlatformDayBucket,
     pub minimax: PlatformDayBucket,
     pub zcode: PlatformDayBucket,
@@ -209,10 +217,10 @@ pub struct SummaryModelRow {
     /// 有效速度样本的累计输出 Token 与端到端耗时（毫秒）
     pub tps_out: u64,
     pub tps_ms: u64,
-    /// 有效纯解码样本的累计输出 Token 与解码耗时（毫秒，AG/DSH/Kimi/MiniMax）
+    /// 有效纯解码样本的累计输出 Token 与解码耗时（毫秒，AG/DSH/Grok/Kimi/MiniMax）
     pub dec_out: u64,
     pub dec_ms: u64,
-    /// 有效首字延迟累计毫秒与样本数（AG/DSH/Kimi/MiniMax）
+    /// 有效首字延迟累计毫秒与样本数（AG/DSH/Grok/Kimi/MiniMax）
     pub ttft_ms: u64,
     pub ttft_n: u64,
 }
@@ -591,7 +599,7 @@ pub struct DshSessionRow {
     pub title: String,
 }
 
-/// Kimi Code 与 MiniMax Code 共用的用量明细行：[dayIdx, hour, projIdx, modelIdx, thinkIdx, n, in, cr, cw, out, cost, ci, ccr, ccw, co, cacheSaved, tpsOut, tpsMs, decOut, decMs, ttftMs, ttftN]
+/// Grok Build、Kimi Code 与 MiniMax Code 共用的用量明细行：[dayIdx, hour, projIdx, modelIdx, thinkIdx, n, in, cr, cw, out, cost, ci, ccr, ccw, co, cacheSaved, tpsOut, tpsMs, decOut, decMs, ttftMs, ttftN]
 #[derive(Debug, Clone, Serialize)]
 pub struct ThinkingUsageRow(
     pub i64,
@@ -630,7 +638,7 @@ impl ThinkingUsageRow {
     }
 }
 
-/// Kimi Code 与 MiniMax Code 共用的深度专项数据
+/// Grok Build、Kimi Code 与 MiniMax Code 共用的深度专项数据
 #[derive(Debug, Clone, Serialize)]
 pub struct ThinkingAgentDetail {
     pub first_day: String,

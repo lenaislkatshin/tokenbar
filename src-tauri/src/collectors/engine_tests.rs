@@ -1,7 +1,7 @@
-//! 引擎级测试：在隔离的夹具家目录中验证七端汇总口径一致与缓存保留，并对本机真实数据做一致性与耗时检查
+//! 引擎级测试：在隔离的夹具家目录中验证各平台汇总口径一致与缓存保留，并对本机真实数据做一致性与耗时检查
 
 use super::antigravity::fixture::{write_conv, Gen};
-use super::{minimax, zcode, RefreshScope, UsageEngine, PLATFORMS};
+use super::{grok, minimax, zcode, RefreshScope, UsageEngine, PLATFORMS};
 use crate::models::{DashboardSnapshot, PlatformDayBucket, SummaryDailyRow};
 use crate::pricing::{AppPreferences, PricingTable};
 use chrono::{Local, TimeZone};
@@ -21,6 +21,7 @@ fn day_bucket<'a>(row: &'a SummaryDailyRow, platform: &str) -> &'a PlatformDayBu
         "claude" => &row.claude,
         "codex" => &row.codex,
         "dsh" => &row.dsh,
+        "grok" => &row.grok,
         "kimi" => &row.kimi,
         "minimax" => &row.minimax,
         "zcode" => &row.zcode,
@@ -44,6 +45,7 @@ fn detail_usage_totals(snap: &DashboardSnapshot, platform: &str) -> (u64, (u64, 
         "claude" => usage_totals!(snap.claude.usage),
         "codex" => usage_totals!(snap.codex.usage),
         "dsh" => usage_totals!(snap.dsh.usage),
+        "grok" => usage_totals!(snap.grok.usage),
         "kimi" => usage_totals!(snap.kimi.usage),
         "minimax" => usage_totals!(snap.minimax.usage),
         "zcode" => usage_totals!(snap.zcode.usage),
@@ -59,9 +61,28 @@ fn daily_tokens(snap: &DashboardSnapshot, platform: &str) -> u64 {
         .sum()
 }
 
-/// 校验每个平台的总览按日 Token、模型账单 `models["all"]` 与专项页 usage 三处口径一致，速度样本一致
+fn daily_requests(snap: &DashboardSnapshot, platform: &str) -> u64 {
+    snap.summary
+        .daily
+        .iter()
+        .map(|r| day_bucket(r, platform).n)
+        .sum()
+}
+
+/// 校验每个平台的总览按日 Token、模型账单 `models["all"]` 与专项页 usage 三处口径一致，请求数与速度样本一致
 fn assert_snapshot_consistent(snap: &DashboardSnapshot) {
     for p in &PLATFORMS {
+        let model_reqs: u64 = snap.summary.models["all"]
+            .iter()
+            .filter(|m| m.platform == p.id)
+            .map(|m| m.n)
+            .sum();
+        assert_eq!(
+            daily_requests(snap, p.id),
+            model_reqs,
+            "{}：总览按日请求数与模型账单不一致",
+            p.name
+        );
         let daily = daily_tokens(snap, p.id);
         let (detail_tok, detail_tps) = detail_usage_totals(snap, p.id);
         let (model_tok, model_tps) = snap.summary.models["all"]
@@ -242,6 +263,11 @@ fn write_kimi(home: &Path) {
     );
 }
 
+fn write_grok(home: &Path) {
+    let cwd = home.join("work/app").to_string_lossy().into_owned();
+    grok::fixture::write_sessions(&home.join(".grok/sessions"), &cwd, T0 + 4_200_000);
+}
+
 fn write_minimax(home: &Path) {
     let dir = home.join(".minimax/v2/sqlite");
     fs::create_dir_all(&dir).unwrap();
@@ -338,6 +364,7 @@ fn verify_fixture_home_consistency_and_cache_retention() {
     let claude_dir = write_claude(&home);
     write_codex(&home);
     write_dsh(&home);
+    write_grok(&home);
     write_kimi(&home);
     write_minimax(&home);
     write_zcode(&home);
@@ -355,6 +382,7 @@ fn verify_fixture_home_consistency_and_cache_retention() {
         ("claude", 1000 + 5000 + 2000 + 300),
         ("codex", 500 + 1500 + 600),
         ("dsh", 800 + 3200 + 200),
+        ("grok", 53_091 + 356),
         ("kimi", 2000 + 18000 + 151),
         ("minimax", 1000 + 2000 + 500),
         ("zcode", 1000 + 2000 + 400),
@@ -371,6 +399,7 @@ fn verify_fixture_home_consistency_and_cache_retention() {
         &snap.summary.unpriced.claude,
         &snap.summary.unpriced.codex,
         &snap.summary.unpriced.dsh,
+        &snap.summary.unpriced.grok,
         &snap.summary.unpriced.kimi,
         &snap.summary.unpriced.minimax,
         &snap.summary.unpriced.zcode,
@@ -393,13 +422,26 @@ fn verify_fixture_home_consistency_and_cache_retention() {
     assert_eq!(snap.antigravity.projects, vec!["~/work/app"]);
     assert_eq!(snap.antigravity.sessions.len(), 2);
     assert_eq!(snap.antigravity.prompts.len(), 1);
+    // Grok Build 一轮含三次请求，子代理会话的用量已计入父会话，不重复统计
+    assert_eq!(daily_requests(&snap, "grok"), 3);
+    assert_eq!(snap.grok.projects, vec!["~/work/app"]);
+    assert_eq!(snap.grok.sessions.len(), 1);
+    assert_eq!(snap.summary.sessions["grok"].all, 1);
 
     // 目录列举或路径探测失败属于瞬态错误，无论增量刷新还是强制重聚合都必须保留缓存，不得清空数据
     let ag_dir = home.join(".gemini/antigravity/conversations");
+    let grok_dir = home.join(".grok/sessions");
     let kimi_dir = home.join(".kimi-code/sessions");
     let minimax_dir = home.join(".minimax/v2/sqlite");
     let zcode_dir = home.join(".zcode/cli/db");
-    let locked_dirs = [&claude_dir, &ag_dir, &kimi_dir, &minimax_dir, &zcode_dir];
+    let locked_dirs = [
+        &claude_dir,
+        &ag_dir,
+        &grok_dir,
+        &kimi_dir,
+        &minimax_dir,
+        &zcode_dir,
+    ];
     for dir in locked_dirs {
         fs::set_permissions(dir, fs::Permissions::from_mode(0o000)).unwrap();
     }

@@ -5,6 +5,7 @@ pub mod common;
 pub mod dsh;
 #[cfg(test)]
 mod engine_tests;
+pub mod grok;
 pub mod kimi;
 pub mod minimax;
 pub mod thinking_agent;
@@ -30,7 +31,7 @@ pub struct PlatformInfo {
 }
 
 /// 平台唯一清单，顺序即界面排列顺序（按平台名字母序）
-pub const PLATFORMS: [PlatformInfo; 7] = [
+pub const PLATFORMS: [PlatformInfo; 8] = [
     PlatformInfo {
         id: "antigravity",
         name: "Antigravity",
@@ -46,6 +47,10 @@ pub const PLATFORMS: [PlatformInfo; 7] = [
     PlatformInfo {
         id: "dsh",
         name: "DeepSeek",
+    },
+    PlatformInfo {
+        id: "grok",
+        name: "Grok Build",
     },
     PlatformInfo {
         id: "kimi",
@@ -73,10 +78,12 @@ pub enum RefreshScope {
     Platforms(Vec<String>),
 }
 
-/// 七端采集器统一产出的标准化单次模型调用事件
+/// 各平台采集器统一产出的标准化用量事件：通常对应一次模型请求，
+/// Grok Build 只按轮次记录用量，一个事件可包含多次请求（`requests`）
 #[derive(Debug, Clone)]
 pub struct UnifiedEvent {
     pub platform: &'static str,
+    pub requests: u64,
     pub session: String,
     pub project: String,
     pub session_title: String,
@@ -104,6 +111,7 @@ pub struct UsageEngine {
     cl_cache: HashMap<PathBuf, claude::ParsedClaudeFile>,
     zc_cache: Option<zcode::ParsedZcodeDb>,
     dsh_cache: HashMap<PathBuf, dsh::ParsedDshFile>,
+    gk_cache: HashMap<PathBuf, grok::ParsedGrokSession>,
     km_cache: HashMap<PathBuf, kimi::ParsedKimiSession>,
     mm_cache: Option<minimax::ParsedMinimaxDb>,
     ag_agg: Option<antigravity::AgAggregateResult>,
@@ -111,6 +119,7 @@ pub struct UsageEngine {
     cl_agg: Option<claude::ClaudeAggregateResult>,
     zc_agg: Option<zcode::ZcodeAggregateResult>,
     dsh_agg: Option<dsh::DshAggregateResult>,
+    gk_agg: Option<thinking_agent::ThinkingAgentAggregate>,
     km_agg: Option<thinking_agent::ThinkingAgentAggregate>,
     mm_agg: Option<thinking_agent::ThinkingAgentAggregate>,
     last_day: Option<NaiveDate>,
@@ -144,6 +153,7 @@ impl UsageEngine {
             cl_cache: HashMap::new(),
             zc_cache: None,
             dsh_cache: HashMap::new(),
+            gk_cache: HashMap::new(),
             km_cache: HashMap::new(),
             mm_cache: None,
             ag_agg: None,
@@ -151,6 +161,7 @@ impl UsageEngine {
             cl_agg: None,
             zc_agg: None,
             dsh_agg: None,
+            gk_agg: None,
             km_agg: None,
             mm_agg: None,
             last_day: None,
@@ -262,6 +273,17 @@ impl UsageEngine {
                 self.dsh_agg = Some(res);
             }
         }
+        if check_all || self.gk_agg.is_none() || targeted("grok") {
+            if let Some(res) = grok::sync_and_aggregate(
+                &mut self.gk_cache,
+                &self.home,
+                &self.pricing,
+                today,
+                force_all || self.gk_agg.is_none(),
+            ) {
+                self.gk_agg = Some(res);
+            }
+        }
         if check_all || self.km_agg.is_none() || targeted("kimi") {
             if let Some(res) = kimi::sync_and_aggregate(
                 &mut self.km_cache,
@@ -292,6 +314,7 @@ impl UsageEngine {
         let cl = self.cl_agg.as_ref().expect("claude agg initialized");
         let zc = self.zc_agg.as_ref().expect("zcode agg initialized");
         let dsh_res = self.dsh_agg.as_ref().expect("dsh agg initialized");
+        let gk = self.gk_agg.as_ref().expect("grok agg initialized");
         let km = self.km_agg.as_ref().expect("kimi agg initialized");
         let mm = self.mm_agg.as_ref().expect("minimax agg initialized");
 
@@ -301,6 +324,7 @@ impl UsageEngine {
             .chain(cl.events.iter())
             .chain(cx.events.iter())
             .chain(dsh_res.events.iter())
+            .chain(gk.events.iter())
             .chain(km.events.iter())
             .chain(mm.events.iter())
             .chain(zc.events.iter())
@@ -338,7 +362,7 @@ impl UsageEngine {
         for &e in &all_events {
             if let Some(buckets) = daily_map.get_mut(e.date.as_str()) {
                 let b = buckets.get_mut(e.platform);
-                b.n += 1;
+                b.n += e.requests;
                 b.r#in += e.input;
                 b.cr += e.cache_read;
                 b.cw += e.cache_write;
@@ -376,6 +400,7 @@ impl UsageEngine {
                     claude: round_bucket(b.claude),
                     codex: round_bucket(b.codex),
                     dsh: round_bucket(b.dsh),
+                    grok: round_bucket(b.grok),
                     kimi: round_bucket(b.kimi),
                     minimax: round_bucket(b.minimax),
                     zcode: round_bucket(b.zcode),
@@ -421,6 +446,7 @@ impl UsageEngine {
                 claude: cl.unpriced.clone(),
                 codex: cx.unpriced.clone(),
                 dsh: dsh_res.unpriced.clone(),
+                grok: gk.unpriced.clone(),
                 kimi: km.unpriced.clone(),
                 minimax: mm.unpriced.clone(),
                 zcode: zc.unpriced.clone(),
@@ -441,6 +467,7 @@ impl UsageEngine {
             claude: cl.detail.clone(),
             codex: cx.detail.clone(),
             dsh: dsh_res.detail.clone(),
+            grok: gk.detail.clone(),
             kimi: km.detail.clone(),
             minimax: mm.detail.clone(),
             zcode: zc.detail.clone(),
@@ -493,7 +520,7 @@ fn accumulate_model<'a>(
             ttft_n: 0,
         });
     b.sessions.insert(e.session.as_str());
-    b.n += 1;
+    b.n += e.requests;
     b.inp += e.input;
     b.cr += e.cache_read;
     b.cw += e.cache_write;
@@ -584,11 +611,11 @@ fn build_live_telemetry(
     for (idx, &e) in all_events.iter().enumerate() {
         let tok = e.input + e.cache_read + e.cache_write + e.output;
         if e.date == today_str {
-            today_requests += 1;
+            today_requests += e.requests;
             today_tokens += tok;
             *today_by.get_mut(e.platform) += e.cost;
             *today_tokens_by.get_mut(e.platform) += tok;
-            *today_reqs_by.get_mut(e.platform) += 1;
+            *today_reqs_by.get_mut(e.platform) += e.requests;
 
             let entry = today_sessions
                 .entry((e.platform, e.session.as_str()))
@@ -603,7 +630,7 @@ fn build_live_telemetry(
                     cost: 0.0,
                     tokens: 0,
                 });
-            entry.calls += 1;
+            entry.calls += e.requests;
             entry.cost += e.cost;
             entry.tokens += tok;
             if e.ts_ms >= entry.last_ts_ms {
@@ -618,7 +645,7 @@ fn build_live_telemetry(
             let slot_i = ((sec - start_slot_sec) / 1800) as usize;
             if let Some(slot) = rolling_24h.get_mut(slot_i) {
                 *slot.cost.get_mut(e.platform) += e.cost;
-                *slot.n.get_mut(e.platform) += 1;
+                *slot.n.get_mut(e.platform) += e.requests;
                 *slot.tok.get_mut(e.platform) += tok;
             }
         }
@@ -652,6 +679,7 @@ fn build_live_telemetry(
                 ts_ms: ms,
                 time_label,
                 platform: e.platform.into(),
+                requests: e.requests,
                 model: e.model.clone(),
                 effort: e.effort.clone(),
                 project: e.project.clone(),

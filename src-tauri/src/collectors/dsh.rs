@@ -649,6 +649,7 @@ pub fn sync_and_aggregate(
 
             unified_events.push(UnifiedEvent {
                 platform: "dsh",
+                requests: 1,
                 session: f.sid.clone(),
                 project: f.project.clone(),
                 session_title: fallback_session_title(&sess.title, &f.sid),

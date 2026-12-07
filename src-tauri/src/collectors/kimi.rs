@@ -3,7 +3,7 @@ use super::thinking_agent::{
     self, AgentEvent, AgentEventKind, AgentPrompt, AgentRecords, AgentRequest, AgentSession,
     AgentToolCall, ThinkingAgentAggregate, ThinkingAgentSpec,
 };
-use crate::pricing::PricingTable;
+use crate::pricing::{CostBreakdown, PricingTable};
 use chrono::{DateTime, NaiveDate};
 use std::collections::{HashMap, HashSet};
 use std::fs;
@@ -13,9 +13,20 @@ use std::path::{Path, PathBuf};
 const SPEC: ThinkingAgentSpec = ThinkingAgentSpec {
     platform: "kimi",
     orphan_project: "未记录项目",
-    cost: PricingTable::kimi_cost,
+    cost: request_cost,
     tool_category,
 };
+
+fn request_cost(pricing: &PricingTable, a: &AgentRequest) -> Option<CostBreakdown> {
+    pricing.kimi_cost(
+        &a.model,
+        a.ts_ms,
+        a.inp,
+        a.cache_read,
+        a.cache_write,
+        a.output,
+    )
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct KimiSessionSig {
@@ -374,6 +385,7 @@ pub fn parse_session_dir(
 
                     activities.push((ts_ms.div_euclid(1000), project.clone(), id.clone()));
                     requests.push(AgentRequest {
+                        requests: 1,
                         session_id: id.clone(),
                         ts_ms,
                         project: project.clone(),

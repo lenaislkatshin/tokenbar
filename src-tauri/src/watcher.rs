@@ -26,6 +26,7 @@ fn watch_targets(home: &Path) -> Vec<(PathBuf, &'static str)> {
         (home.join(".claude/projects"), "claude"),
         (home.join(".zcode/cli/db"), "zcode"),
         (home.join(".dsh/sessions"), "dsh"),
+        (home.join(".grok/sessions"), "grok"),
         (home.join(".kimi-code/sessions"), "kimi"),
         (home.join(".minimax/v2/sqlite"), "minimax"),
     ]
@@ -43,6 +44,9 @@ fn is_usage_file(path: &Path) -> bool {
         ".jsonl",
         ".jsonl.zst",
         ".jsonl.zstd",
+        // Grok Build 在轮次结束时整体重写这两个会话文件
+        "/usage.json",
+        "/summary.json",
     ]
     .iter()
     .any(|ext| s.ends_with(ext))
@@ -54,7 +58,7 @@ fn current_slot() -> i64 {
         .div_euclid(ROLLING_SLOT_SECS)
 }
 
-/// 后台监听本机七家 AI 工具的日志目录，合并 450ms 内的密集写入后回调刷新。
+/// 后台监听本机各 AI 工具的日志目录，合并 450ms 内的密集写入后回调刷新。
 /// 跨日、跨时间槽与降级平台重读由 30 秒巡检触发，不依赖文件监听是否创建成功。
 /// `stale_platforms` 在每次巡检时向引擎查询当前需重读的平台（如启动或手动刷新期间触发的 SQLite 降级读取）
 pub fn start_watcher<F, S>(on_change: F, stale_platforms: S)

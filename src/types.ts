@@ -27,6 +27,7 @@ export interface PricingTable {
   claude: Record<string, ClaudeRate>;
   zcode: Record<string, StandardRate>;
   deepseek: Record<string, StandardRate>;
+  grok: Record<string, StandardRate>;
   kimi: Record<string, StandardRate>;
   minimax: Record<string, StandardRate>;
 }
@@ -41,7 +42,8 @@ export interface AppPreferences {
 /** 只提交改动的偏好字段，由后端在持锁状态下合并 */
 export type PreferencesPatch = Partial<AppPreferences>;
 
-export type PlatformId = "antigravity" | "claude" | "codex" | "dsh" | "kimi" | "minimax" | "zcode";
+export type PlatformId =
+  "antigravity" | "claude" | "codex" | "dsh" | "grok" | "kimi" | "minimax" | "zcode";
 export type PlatformFilter = "all" | PlatformId;
 export type RangeKey = "all" | "d90" | "d30" | "week" | "today";
 export type PlatformMap<T> = Record<PlatformId, T>;
@@ -58,6 +60,8 @@ export interface LiveEventItem {
   ts_ms: number;
   time_label: string;
   platform: PlatformId;
+  /** 本条包含的计费请求数（Grok Build 按轮次合并时大于 1） */
+  requests: number;
   model: string;
   effort: string;
   project: string;
@@ -118,6 +122,7 @@ export interface SummaryDailyRow {
   claude: PlatformDayBucket;
   codex: PlatformDayBucket;
   dsh: PlatformDayBucket;
+  grok: PlatformDayBucket;
   kimi: PlatformDayBucket;
   minimax: PlatformDayBucket;
   zcode: PlatformDayBucket;
@@ -440,7 +445,7 @@ export interface DshDetail {
   sessions: DshSessionRow[];
 }
 
-/** Kimi Code 与 MiniMax Code 共用的会话明细行 */
+/** Grok Build、Kimi Code 与 MiniMax Code 共用的会话明细行 */
 export interface ThinkingSessionRow extends BaseSessionRow {
   reqs: number;
   tools: number;
@@ -452,7 +457,7 @@ export interface ThinkingSessionRow extends BaseSessionRow {
   top_think_idx: number;
 }
 
-/** Kimi Code 与 MiniMax Code 共用的用量明细行 */
+/** Grok Build、Kimi Code 与 MiniMax Code 共用的用量明细行 */
 export type ThinkingUsageRow = readonly [
   dayIdx: number,
   hour: number,
@@ -478,7 +483,7 @@ export type ThinkingUsageRow = readonly [
   ttftN: number,
 ];
 
-/** Kimi Code 与 MiniMax Code 共用的深度专项数据 */
+/** Grok Build、Kimi Code 与 MiniMax Code 共用的深度专项数据 */
 export interface ThinkingAgentDetail {
   first_day: string;
   today: string;
@@ -507,6 +512,7 @@ export interface DashboardSnapshot {
   claude: ClaudeDetail;
   codex: CodexDetail;
   dsh: DshDetail;
+  grok: ThinkingAgentDetail;
   kimi: ThinkingAgentDetail;
   minimax: ThinkingAgentDetail;
   zcode: ZcodeDetail;

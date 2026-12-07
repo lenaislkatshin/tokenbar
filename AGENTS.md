@@ -5,20 +5,21 @@
 ## 前后端数据契约
 
 - `src-tauri/src/models.rs` 与 `src/types.ts` 必须严格保持字段名、类型和顺序一致。
-- 七端 `*UsageRow` 为紧凑有序元组（18 至 22 维），序列化为 JSON 数组。增删字段或调整列位时，必须同步更新以下四处：
-  1. 对应采集器（`src-tauri/src/collectors/<platform>.rs`）中的构造代码；Kimi Code 与 MiniMax Code 共用的 `ThinkingUsageRow` 在 `collectors/thinking_agent.rs` 中构造。
+- 各平台 `*UsageRow` 为紧凑有序元组（18 至 22 维），序列化为 JSON 数组。增删字段或调整列位时，必须同步更新以下四处：
+  1. 对应采集器（`src-tauri/src/collectors/<platform>.rs`）中的构造代码；Grok Build、Kimi Code 与 MiniMax Code 共用的 `ThinkingUsageRow` 在 `collectors/thinking_agent.rs` 中构造。
   2. `src-tauri/src/models.rs` 中的元组定义及具名访问器方法（`total_tokens()`、`tps_sample()`、`reqs()`）。
   3. `src/types.ts` 中的具名 readonly 元组定义。
-  4. `src/views/<Platform>View.tsx` 中的解构下标；Kimi Code 与 MiniMax Code 为 `src/views/ThinkingAgentView.tsx`。
+  4. `src/views/<Platform>View.tsx` 中的解构下标；Grok Build、Kimi Code 与 MiniMax Code 为 `src/views/ThinkingAgentView.tsx`。
 - 不向 IPC 快照添加前端未消费的冗余字段；需要展示的新指标随需求同步接入前后端。
 
 ## Rust 后端关键不变量
 
-- **七端采集器共享逻辑**：文件签名、家目录路径、目录列举（`list_files` / `read_dir_entries`）、SQLite 只读打开、活跃时长（`IDLE_GAP_SECS = 600`）、项目根路径解析、排序索引构建、平票稳定选取（`top_key_stable`）、空标题 12 字符回退、延迟有效性判定与 `round1/2/4` 统一位于 `src-tauri/src/collectors/common.rs`，不要在单个采集器内重新复制。
-- **家目录注入与测试**：家目录由 `UsageEngine`（`with_config` 的 `home`）经 `sync_and_aggregate` 的 `home` 参数传给采集器，采集器内不得直接调用 `home_dir()`。解析器测试放在各采集器模块内；引擎级测试在 `collectors/engine_tests.rs`，用隔离的夹具家目录校验七端口径一致（`assert_snapshot_consistent`），新增平台或改动口径时同步补充夹具。
-- **七端数据口径一致**：
-  - 所有采集器直接输出 `collectors::UnifiedEvent`。
-  - Kimi Code 与 MiniMax Code 的采集器只负责解析为 `thinking_agent::AgentRecords`，聚合统一由 `thinking_agent::aggregate` 完成，平台差异（计价函数、工具分类、回退项目名）通过 `ThinkingAgentSpec` 传入。
+- **采集器共享逻辑**：文件签名、家目录路径、目录列举（`list_files` / `read_dir_entries`）、SQLite 只读打开、活跃时长（`IDLE_GAP_SECS = 600`）、项目根路径解析、排序索引构建、平票稳定选取（`top_key_stable`）、空标题 12 字符回退、延迟有效性判定与 `round1/2/4` 统一位于 `src-tauri/src/collectors/common.rs`，不要在单个采集器内重新复制。
+- **家目录注入与测试**：家目录由 `UsageEngine`（`with_config` 的 `home`）经 `sync_and_aggregate` 的 `home` 参数传给采集器，采集器内不得直接调用 `home_dir()`。解析器测试放在各采集器模块内；引擎级测试在 `collectors/engine_tests.rs`，用隔离的夹具家目录校验各平台口径一致（`assert_snapshot_consistent`），新增平台或改动口径时同步补充夹具。
+- **各平台数据口径一致**：
+  - 所有采集器直接输出 `collectors::UnifiedEvent`。请求数一律累加 `UnifiedEvent::requests`（`AgentRequest::requests`），不得按事件条数计数：Grok Build 只按轮次记录用量，一个事件可包含多次请求。
+  - Grok Build、Kimi Code 与 MiniMax Code 的采集器只负责解析为 `thinking_agent::AgentRecords`，聚合统一由 `thinking_agent::aggregate` 完成，平台差异（计价函数、工具分类、回退项目名）通过 `ThinkingAgentSpec` 传入。
+  - Grok Build 子代理会话（`session_kind = "subagent"`）的用量已计入父会话的 `usage.json`，只采集其工具调用，不得再计入请求与 Token。
   - 项目排名统一按总 Token 降序。
   - `first_day` 必须同时覆盖 `usage`、`prompts` 与 `tools` 事件日期。
   - 所有出现在会话、提问、活跃时长或工具记录中的项目必须进入 `proj_score`，不得静默回退到索引 `0`。
@@ -35,7 +36,7 @@
 ## 前端关键不变量
 
 - **平台元数据唯一来源**：平台完整名、侧栏简称、筛选标签、配色变量与堆叠顺序均从 `src/utils/format.ts` 读取，不在视图中硬编码。
-- **七端专项页复用骨架**：`AntigravityView`、`ClaudeView`、`CodexView`、`DshView`、`ThinkingAgentView`（Kimi Code 与 MiniMax Code 共用）、`ZcodeView` 共享 `src/components/AgentDetailShell.tsx` 的筛选状态、头部筛选条、通用排行列表、核心区块与会话明细（含超过 80 条展开和空态提示）。
+- **平台专项页复用骨架**：`AntigravityView`、`ClaudeView`、`CodexView`、`DshView`、`ThinkingAgentView`（Grok Build、Kimi Code 与 MiniMax Code 共用）、`ZcodeView` 共享 `src/components/AgentDetailShell.tsx` 的筛选状态、头部筛选条、通用排行列表、核心区块与会话明细（含超过 80 条展开和空态提示）。
 - **状态同步边界**：
   - `SettingsModal` 仅在抽屉打开时同步单价草稿，打开期间不得被后台实时推送的 `data.pricing` 覆盖用户输入。
   - 5 秒相对时间刷新定时器仅保留在 `LiveView` 内部，不提升到 `App.tsx`。

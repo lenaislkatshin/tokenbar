@@ -691,6 +691,7 @@ pub fn sync_and_aggregate(
 
             unified_events.push(UnifiedEvent {
                 platform: "antigravity",
+                requests: 1,
                 session: cid.clone(),
                 project: project.clone(),
                 session_title: fallback_session_title(&sess.title, &cid),

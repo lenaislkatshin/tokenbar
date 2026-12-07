@@ -573,6 +573,7 @@ pub fn sync_and_aggregate(
 
         unified_events.push(UnifiedEvent {
             platform: "zcode",
+            requests: 1,
             session: a.session_id.clone(),
             project: a.project.clone(),
             session_title: title,

@@ -395,6 +395,7 @@ const PLATFORM_VAR_PREFIX: Record<PlatformId | "neutral", string> = {
   claude: "cl",
   codex: "cx",
   dsh: "dsh",
+  grok: "gk",
   kimi: "km",
   minimax: "mm",
   zcode: "zc",

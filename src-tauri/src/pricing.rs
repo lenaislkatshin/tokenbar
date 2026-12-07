@@ -8,6 +8,8 @@ use std::path::PathBuf;
 pub const APP_IDENTIFIER: &str = "com.tokenbar.desktop";
 pub const PRICING_CHECKED_ON: &str = "2026-12-06";
 pub const CLAUDE_HAIKU_LONG_CTX: u64 = 100_000;
+/// xAI 长上下文阈值：单次请求提示 Token（含缓存读）达到该值时整次请求按长上下文单价计费
+pub const GROK_LONG_CTX: u64 = 200_000;
 
 /// 通用三项单价（美元 / 百万 token）：输入、缓存读、输出
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -97,6 +99,8 @@ pub struct PricingTable {
     pub zcode: BTreeMap<String, StandardRate>,
     #[serde(default)]
     pub deepseek: BTreeMap<String, StandardRate>,
+    #[serde(default)]
+    pub grok: BTreeMap<String, StandardRate>,
     #[serde(default)]
     pub kimi: BTreeMap<String, StandardRate>,
     #[serde(default)]
@@ -282,6 +286,27 @@ fn default_minimax_pricing() -> BTreeMap<String, StandardRate> {
     minimax
 }
 
+fn default_grok_pricing() -> BTreeMap<String, StandardRate> {
+    let mut grok = BTreeMap::new();
+    // xAI 官方公开 API 美元单价（不足 200K 提示 Token 档）；Grok 4.7 Fast 仅在 Grok Build 与 Cursor 内提供
+    for (id, input, cache_read, output) in [
+        ("grok-4.7", 2.00, 0.50, 6.00),
+        ("grok-4.7-fast", 4.00, 1.00, 12.00),
+        ("grok-4.6", 2.00, 0.50, 6.00),
+        ("grok-4.5", 2.00, 0.30, 6.00),
+    ] {
+        grok.insert(
+            id.into(),
+            StandardRate {
+                input,
+                cache_read,
+                output,
+            },
+        );
+    }
+    grok
+}
+
 fn default_kimi_pricing() -> BTreeMap<String, StandardRate> {
     let mut kimi = BTreeMap::new();
     // Moonshot / Kimi 官方国际站公开 API 美元单价
@@ -432,6 +457,7 @@ impl PricingTable {
             claude,
             zcode: default_zcode_pricing(),
             deepseek: default_deepseek_pricing(),
+            grok: default_grok_pricing(),
             kimi: default_kimi_pricing(),
             minimax: default_minimax_pricing(),
         }
@@ -461,6 +487,9 @@ impl PricingTable {
                     for (k, v) in saved.deepseek {
                         base.deepseek.insert(k.to_lowercase(), sanitize_standard(v));
                     }
+                    for (k, v) in saved.grok {
+                        base.grok.insert(k.to_lowercase(), sanitize_standard(v));
+                    }
                     for (k, v) in saved.kimi {
                         base.kimi.insert(k.to_lowercase(), sanitize_standard(v));
                     }
@@ -483,6 +512,7 @@ impl PricingTable {
             claude: BTreeMap::new(),
             zcode: BTreeMap::new(),
             deepseek: BTreeMap::new(),
+            grok: BTreeMap::new(),
             kimi: BTreeMap::new(),
             minimax: BTreeMap::new(),
         };
@@ -523,6 +553,13 @@ impl PricingTable {
                 diff.deepseek.insert(lk, clean);
             }
         }
+        for (k, v) in &self.grok {
+            let lk = k.to_lowercase();
+            let clean = sanitize_standard(v.clone());
+            if defaults.grok.get(&lk).is_none_or(|d| !d.approx_eq(&clean)) {
+                diff.grok.insert(lk, clean);
+            }
+        }
         for (k, v) in &self.kimi {
             let lk = k.to_lowercase();
             let clean = sanitize_standard(v.clone());
@@ -550,6 +587,7 @@ impl PricingTable {
             && self.claude.is_empty()
             && self.zcode.is_empty()
             && self.deepseek.is_empty()
+            && self.grok.is_empty()
             && self.kimi.is_empty()
             && self.minimax.is_empty()
     }
@@ -578,6 +616,7 @@ impl PricingTable {
         out.claude.extend(diff.claude);
         out.zcode.extend(diff.zcode);
         out.deepseek.extend(diff.deepseek);
+        out.grok.extend(diff.grok);
         out.kimi.extend(diff.kimi);
         out.minimax.extend(diff.minimax);
         out
@@ -746,6 +785,32 @@ impl PricingTable {
         None
     }
 
+    /// Grok Build 按轮次记录用量：以本轮平均每次请求的提示 Token 判定长上下文档，
+    /// 达到阈值时标准模型按 2 倍、Fast 模型按 1.5 倍计费
+    pub fn grok_cost(
+        &self,
+        model: &str,
+        inp: u64,
+        cache_read: u64,
+        cache_write: u64,
+        out: u64,
+        requests: u64,
+    ) -> Option<CostBreakdown> {
+        let lower = model.to_lowercase();
+        let rates = self.grok.get(&lower)?;
+        let prompt_per_request =
+            inp.saturating_add(cache_read).saturating_add(cache_write) / requests.max(1);
+        let long_ctx = prompt_per_request >= GROK_LONG_CTX;
+        let mult = match (long_ctx, lower.ends_with("-fast")) {
+            (false, _) => 1.0,
+            (true, true) => 1.5,
+            (true, false) => 2.0,
+        };
+        let mut cb = standard_cost(rates, mult, inp, cache_read, cache_write, out);
+        cb.long_ctx = long_ctx;
+        Some(cb)
+    }
+
     /// Kimi Code 默认使用原生 Kimi 模型，也兼容配置的其他主流模型单价回退
     pub fn kimi_cost(
         &self,
@@ -909,7 +974,7 @@ mod tests {
     fn verify_pricing_preferences_and_deepseek_off_peak() {
         let p_icon: AppPreferences = serde_json::from_str(r#"{"tray_mode":"icon_only"}"#).unwrap();
         assert_eq!(p_icon.tray_mode, TrayMode::IconOnly);
-        assert_eq!(p_icon.enabled_platforms.len(), 7);
+        assert_eq!(p_icon.enabled_platforms.len(), 8);
         // 兼容历史遗留 today_cost 配置，平稳回落至 Today
         let p_legacy = serde_json::from_str::<AppPreferences>(
             r#"{"tray_mode":"today_cost","enabled_platforms":["minimax","codex","invalid"]}"#,
@@ -922,7 +987,7 @@ mod tests {
         let p_empty = serde_json::from_str::<AppPreferences>(r#"{"enabled_platforms":[]}"#)
             .unwrap()
             .sanitized();
-        assert_eq!(p_empty.enabled_platforms.len(), 7);
+        assert_eq!(p_empty.enabled_platforms.len(), 8);
         // 补丁只覆盖提交的字段
         let patched = p_legacy.with_patch(PreferencesPatch {
             tray_mode: Some(TrayMode::IconOnly),
@@ -995,6 +1060,27 @@ mod tests {
         assert!((km.c_cr - 0.20).abs() < 1e-9);
         assert!((km.c_out - 10.00).abs() < 1e-9);
         assert!((km.cache_saved - 1.80).abs() < 1e-9);
+
+        // Grok 4.7：$2.00 输入 / $0.50 缓存读 / $6.00 输出；与本机 Grok Build 记录的官方费用一致
+        let gk = tbl.grok_cost("grok-4.7", 7_800, 10_112, 0, 133, 1).unwrap();
+        assert!(!gk.long_ctx);
+        assert!((gk.total() - 0.021454).abs() < 1e-9);
+        // 两次请求平均提示 Token 不足 200K 时仍按标准档
+        let gk_split = tbl
+            .grok_cost("grok-4.7", 300_000, 0, 0, 1_000_000, 2)
+            .unwrap();
+        assert!(!gk_split.long_ctx);
+        assert!((gk_split.total() - 6.60).abs() < 1e-9);
+        // 单次请求达到 200K：标准模型 2 倍，Fast 模型 1.5 倍
+        let gk_long = tbl
+            .grok_cost("grok-4.7", 200_000, 0, 0, 1_000_000, 1)
+            .unwrap();
+        assert!(gk_long.long_ctx);
+        assert!((gk_long.total() - 12.80).abs() < 1e-9);
+        let gk_fast = tbl
+            .grok_cost("grok-4.7-fast", 200_000, 0, 0, 1_000_000, 1)
+            .unwrap();
+        assert!((gk_fast.total() - 19.20).abs() < 1e-9);
 
         // MiniMax-M4：$0.80 输入 / $0.05 缓存读 / $3.10 输出
         let mm = tbl

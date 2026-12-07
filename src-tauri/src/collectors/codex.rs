@@ -853,6 +853,7 @@ pub fn sync_and_aggregate(
 
             unified_events.push(UnifiedEvent {
                 platform: "codex",
+                requests: 1,
                 session: sid.clone(),
                 project: ev.project.clone(),
                 session_title: fallback_session_title(&sess.title, &sid),
