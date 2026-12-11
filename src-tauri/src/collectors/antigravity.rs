@@ -2,14 +2,15 @@ use super::common::{
     build_ranked_index, compute_active_minutes, day_offset, fallback_session_title, file_meta_sig,
     find_first_day, list_files, open_sqlite_readonly, read_text_if_exists, round1, round2, round4,
     shorten_home, should_replace_db_cache, top_key_stable, valid_agg_duration_ms, valid_ttft_ms,
-    DbReadState, ReadonlyDb,
+    DbReadState, OptKey128, ReadonlyDb, StrPool,
 };
-use super::UnifiedEvent;
+use super::{PlatformSummary, PlatformSummaryBuilder, UnifiedEvent};
 use crate::models::{AgSessionRow, AgUsageRow, AntigravityDetail};
 use crate::pricing::{CostBreakdown, PricingTable};
 use chrono::{DateTime, Local, NaiveDate, TimeZone, Timelike};
 use rayon::prelude::*;
 use rusqlite::Connection;
+use rustc_hash::FxHashSet;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -28,10 +29,10 @@ pub struct AgFileSig {
 
 #[derive(Debug, Clone)]
 pub struct RawAgGen {
-    pub mid: Option<String>,
+    pub mid: OptKey128,
     pub ts_sec: Option<i64>,
-    pub model: String,
-    pub thinking: String,
+    pub model: Arc<str>,
+    pub thinking: Arc<str>,
     pub input: u64,
     pub cache_read: u64,
     pub output: u64,
@@ -44,10 +45,9 @@ pub struct RawAgGen {
 pub struct RawAgTranscriptItem {
     pub ts_sec: Option<i64>,
     pub is_user_prompt: bool,
-    pub prompt_text: Option<String>,
     pub is_error: bool,
     pub is_checkpoint: bool,
-    pub tool_names: Vec<String>,
+    pub tool_names: Box<[Arc<str>]>,
 }
 
 #[derive(Debug, Clone)]
@@ -59,6 +59,7 @@ pub struct ParsedAgConv {
     pub stale: bool,
     pub cid: String,
     pub project: String,
+    pub title: String,
     pub gens: Vec<RawAgGen>,
     pub transcript: Vec<RawAgTranscriptItem>,
 }
@@ -74,7 +75,7 @@ impl DbReadState for ParsedAgConv {
 }
 
 pub struct AgAggregateResult {
-    pub events: Vec<UnifiedEvent>,
+    pub summary: PlatformSummary,
     pub detail: Arc<AntigravityDetail>,
     pub unpriced: BTreeMap<String, u64>,
 }
@@ -306,6 +307,7 @@ fn parse_single_conv(
         }
     }
 
+    let mut pool = StrPool::default();
     let mut gens = Vec::new();
     if let Ok(mut stmt) = conn.prepare("SELECT data FROM gen_metadata ORDER BY idx") {
         if let Ok(rows) = stmt.query_map([], |row| row.get::<_, Vec<u8>>(0)) {
@@ -332,10 +334,12 @@ fn parse_single_conv(
                     _ => 0,
                 };
                 let mid = match usage.get(&7) {
-                    Some(ProtoVal::Bytes(b)) if !b.is_empty() => Some(hex_encode(b)),
-                    _ => None,
+                    Some(ProtoVal::Bytes(b)) if !b.is_empty() => {
+                        OptKey128::hash_str(&hex_encode(b))
+                    }
+                    _ => OptKey128::NONE,
                 };
-                if mid.is_none() && inp == 0 && cache == 0 && out == 0 {
+                if mid.get().is_none() && inp == 0 && cache == 0 && out == 0 {
                     continue;
                 }
 
@@ -379,8 +383,8 @@ fn parse_single_conv(
                 gens.push(RawAgGen {
                     mid,
                     ts_sec,
-                    model,
-                    thinking,
+                    model: pool.intern(&model),
+                    thinking: pool.intern(&thinking),
                     input: inp,
                     cache_read: cache,
                     output: out,
@@ -394,6 +398,7 @@ fn parse_single_conv(
 
     // 转录读取出错时整个会话返回 None，由调用方保留上次的完整结果并在稍后重试
     let tx_text = read_text_if_exists(tx_path)?;
+    let mut title = String::new();
     let mut transcript = Vec::new();
     if let Some(content) = tx_text {
         for line in content.lines() {
@@ -411,13 +416,13 @@ fn parse_single_conv(
             let src = obj.get("source").and_then(|v| v.as_str()).unwrap_or("");
             let typ = obj.get("type").and_then(|v| v.as_str()).unwrap_or("");
             let is_user_prompt = src == "USER_EXPLICIT" && typ == "USER_INPUT";
-            let prompt_text = if is_user_prompt {
+            if is_user_prompt && title.is_empty() {
                 let cleaned =
                     clean_prompt_text(obj.get("content").and_then(|v| v.as_str()).unwrap_or(""));
-                (!cleaned.is_empty()).then_some(cleaned)
-            } else {
-                None
-            };
+                if !cleaned.is_empty() {
+                    title = cleaned;
+                }
+            }
             let is_error = typ == "ERROR_MESSAGE";
             let is_checkpoint = typ == "CHECKPOINT";
             let mut tool_names = Vec::new();
@@ -425,7 +430,7 @@ fn parse_single_conv(
                 for tc in arr {
                     if let Some(name) = tc.get("name").and_then(|v| v.as_str()) {
                         if !name.is_empty() {
-                            tool_names.push(name.to_string());
+                            tool_names.push(pool.intern(name));
                         }
                     }
                 }
@@ -439,14 +444,16 @@ fn parse_single_conv(
                 transcript.push(RawAgTranscriptItem {
                     ts_sec,
                     is_user_prompt,
-                    prompt_text,
                     is_error,
                     is_checkpoint,
-                    tool_names,
+                    tool_names: tool_names.into_boxed_slice(),
                 });
             }
         }
     }
+
+    gens.shrink_to_fit();
+    transcript.shrink_to_fit();
 
     Some(ParsedAgConv {
         sig,
@@ -454,6 +461,7 @@ fn parse_single_conv(
         stale: degraded,
         cid,
         project,
+        title,
         gens,
         transcript,
     })
@@ -540,9 +548,9 @@ pub fn sync_and_aggregate(
         }
     }
 
-    let mut seen_ids: HashSet<String> = HashSet::new();
+    let mut seen_ids: FxHashSet<u128> = FxHashSet::default();
     let mut unpriced: BTreeMap<String, u64> = BTreeMap::new();
-    let mut unified_events: Vec<UnifiedEvent> = Vec::new();
+    let mut summary_builder = PlatformSummaryBuilder::new("antigravity", today);
 
     #[derive(Default)]
     struct AgUsageBucket {
@@ -594,11 +602,7 @@ pub fn sync_and_aggregate(
         let cid = conv.cid.clone();
         let project = conv.project.clone();
 
-        let first_title = conv
-            .transcript
-            .iter()
-            .find_map(|t| t.prompt_text.clone())
-            .unwrap_or_default();
+        let first_title = conv.title.clone();
         let fallback_ts = conv
             .gens
             .iter()
@@ -623,8 +627,8 @@ pub fn sync_and_aggregate(
         });
 
         for g in &conv.gens {
-            if let Some(ref mid) = g.mid {
-                if !seen_ids.insert(mid.clone()) {
+            if let Some(mid) = g.mid.get() {
+                if !seen_ids.insert(mid) {
                     continue;
                 }
             }
@@ -639,7 +643,7 @@ pub fn sync_and_aggregate(
             let cb = match pricing.antigravity_cost(&g.model, g.input, g.cache_read, g.output) {
                 Some(b) => b,
                 None => {
-                    *unpriced.entry(g.model.clone()).or_insert(0) += 1;
+                    *unpriced.entry(g.model.to_string()).or_insert(0) += 1;
                     CostBreakdown::default()
                 }
             };
@@ -656,8 +660,8 @@ pub fn sync_and_aggregate(
                     day,
                     dt.hour(),
                     project.clone(),
-                    g.model.clone(),
-                    g.thinking.clone(),
+                    g.model.to_string(),
+                    g.thinking.to_string(),
                 ))
                 .or_default();
             b.n += 1;
@@ -687,10 +691,10 @@ pub fn sync_and_aggregate(
             sess.cr += g.cache_read;
             sess.out += g.output;
             sess.cost += cost;
-            *sess.models.entry(g.model.clone()).or_insert(0) += 1;
-            *sess.thinkings.entry(g.thinking.clone()).or_insert(0) += 1;
+            *sess.models.entry(g.model.to_string()).or_insert(0) += 1;
+            *sess.thinkings.entry(g.thinking.to_string()).or_insert(0) += 1;
 
-            unified_events.push(UnifiedEvent {
+            summary_builder.push(UnifiedEvent {
                 platform: "antigravity",
                 requests: 1,
                 session: cid.as_str().into(),
@@ -698,8 +702,8 @@ pub fn sync_and_aggregate(
                 session_title: fallback_session_title(&sess.title, &cid).into(),
                 ts_ms: ts_sec * 1000,
                 date: day,
-                model: g.model.as_str().into(),
-                effort: g.thinking.as_str().into(),
+                model: Arc::clone(&g.model),
+                effort: Arc::clone(&g.thinking),
                 input: g.input,
                 cache_read: g.cache_read,
                 cache_write: 0,
@@ -747,11 +751,11 @@ pub fn sync_and_aggregate(
                 }
             }
 
-            for tname in &item.tool_names {
+            for tname in item.tool_names.iter() {
                 sess.tools += 1;
                 if let Some(d) = day {
                     *tools_map
-                        .entry((d, project.clone(), tname.clone()))
+                        .entry((d, project.clone(), tname.to_string()))
                         .or_insert(0) += 1;
                 }
             }
@@ -949,7 +953,7 @@ pub fn sync_and_aggregate(
     };
 
     Some(AgAggregateResult {
-        events: unified_events,
+        summary: summary_builder.finish(),
         detail: Arc::new(detail),
         unpriced,
     })
@@ -1151,12 +1155,9 @@ mod tests {
         assert_eq!(conv.gens.len(), 2);
 
         let a = &conv.gens[0];
-        assert_eq!(a.mid.as_deref(), Some("abcd"));
+        assert_eq!(a.mid, OptKey128::hash_str("abcd"));
         assert_eq!(a.ts_sec, Some(ts));
-        assert_eq!(
-            (a.model.as_str(), a.thinking.as_str()),
-            ("Gemini 4 Carbon", "High")
-        );
+        assert_eq!((&*a.model, &*a.thinking), ("Gemini 4 Carbon", "High"));
         assert_eq!((a.input, a.cache_read, a.output), (1000, 4000, 300));
         assert_eq!(
             (a.ttft_ms, a.decode_ms, a.e2e_ms),
@@ -1165,20 +1166,20 @@ mod tests {
 
         // 括号内不是已知思考档位时归为未记录
         let b = &conv.gens[1];
-        assert_eq!(b.mid, None);
+        assert_eq!(b.mid, OptKey128::NONE);
         assert_eq!(b.ts_sec, Some(ts + 30));
-        assert_eq!(
-            (b.model.as_str(), b.thinking.as_str()),
-            ("Claude Opus 5.5", "未记录")
-        );
+        assert_eq!((&*b.model, &*b.thinking), ("Claude Opus 5.5", "未记录"));
         assert_eq!(b.e2e_ms, None);
 
         // 无时间戳且非提问、报错、检查点或工具调用的记录不保留
         assert_eq!(conv.transcript.len(), 4);
+        assert_eq!(conv.title, "修复 登录");
         let t = &conv.transcript;
         assert!(t[0].is_user_prompt);
-        assert_eq!(t[0].prompt_text.as_deref(), Some("修复 登录"));
-        assert_eq!(t[1].tool_names, ["view_file"]);
+        assert_eq!(
+            t[1].tool_names.iter().map(|s| &**s).collect::<Vec<_>>(),
+            ["view_file"]
+        );
         assert!(t[2].is_error && t[2].ts_sec.is_none());
         assert!(t[3].is_checkpoint);
 

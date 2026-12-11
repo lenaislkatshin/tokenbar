@@ -7,6 +7,7 @@ use collectors::{RefreshScope, UsageEngine, PLATFORMS};
 use models::{DashboardSnapshot, TraySnapshot};
 use pricing::{AppPreferences, PreferencesPatch, PricingTable, TrayMode};
 use serde::Serialize;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 use tauri::image::Image;
@@ -23,11 +24,30 @@ const TRAY_WINDOW_LABEL: &str = "tray";
 const TRAY_WIDTH: f64 = 308.0;
 const TRAY_DEFAULT_HEIGHT: f64 = 320.0;
 const TRAY_BLUR_GUARD: Duration = Duration::from_millis(250);
+const TRAY_IDLE_DESTROY: Duration = Duration::from_secs(30);
+const EXIT_SUPPRESS_WINDOW: Duration = Duration::from_secs(2);
 const EVENT_USAGE_UPDATED: &str = "usage-updated";
 const EVENT_NAVIGATE_VIEW: &str = "navigate-view";
 
 struct AppState {
     engine: Arc<Mutex<UsageEngine>>,
+    suppress_exit_until: Arc<Mutex<Option<Instant>>>,
+    tray_hide_gen: Arc<AtomicU64>,
+}
+
+fn mark_suppress_exit(slot: &Mutex<Option<Instant>>) {
+    if let Ok(mut guard) = slot.lock() {
+        *guard = Some(Instant::now() + EXIT_SUPPRESS_WINDOW);
+    }
+}
+
+fn consume_suppress_exit(slot: &Mutex<Option<Instant>>) -> bool {
+    if let Ok(mut guard) = slot.lock() {
+        if let Some(deadline) = guard.take() {
+            return Instant::now() <= deadline;
+        }
+    }
+    false
 }
 
 #[derive(Serialize)]
@@ -51,33 +71,44 @@ fn lock_engine(engine: &Mutex<UsageEngine>) -> MutexGuard<'_, UsageEngine> {
     engine.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+/// 向目标窗口推送更新：菜单栏面板直接接收轻量 `TraySnapshot`，
+/// 主窗口仅接收 `revision` 版本号并自行通过 `ipc://` 拉取，避免 `evaluateJavaScript` 反复注入兆字节 JSON
 fn emit_snapshot(app: &AppHandle, label: &str, snap: &DashboardSnapshot) {
     if label == TRAY_WINDOW_LABEL {
         let _ = app.emit_to(label, EVENT_USAGE_UPDATED, TraySnapshot::from(snap));
     } else {
-        let _ = app.emit_to(label, EVENT_USAGE_UPDATED, snap);
+        let _ = app.emit_to(label, EVENT_USAGE_UPDATED, snap.revision);
     }
 }
 
-/// 更新托盘，并向可见窗口推送其使用的快照。重新获得焦点时由 `push_latest_snapshot` 补发。
+/// 更新托盘，并向可见且未最小化的窗口通知更新。重新获得焦点时由 `push_latest_snapshot` 补发。
 fn publish_snapshot(app: &AppHandle, snap: &DashboardSnapshot) {
     update_tray(app, snap);
     for (label, win) in app.webview_windows() {
-        if win.is_visible().unwrap_or(false) {
+        if win.is_visible().unwrap_or(false) && !win.is_minimized().unwrap_or(false) {
             emit_snapshot(app, &label, snap);
         }
     }
 }
 
-/// 窗口获得焦点时补发最新快照，前端按 `revision` 忽略已收到的版本。
+/// 窗口获得焦点时补发最新状态，前端按 `revision` 忽略已收到的版本。
 /// 在后台线程取锁，避免巡检刷新持锁期间阻塞主线程
 fn push_latest_snapshot(app: &AppHandle, label: &'static str) {
     let app = app.clone();
     std::thread::spawn(move || {
         let engine = Arc::clone(&app.state::<AppState>().engine);
-        let snap = lock_engine(&engine).last_snapshot.clone();
-        if let Some(snap) = snap {
-            emit_snapshot(&app, label, &snap);
+        let guard = lock_engine(&engine);
+        let Some(snap) = guard.last_snapshot.as_ref() else {
+            return;
+        };
+        if label == TRAY_WINDOW_LABEL {
+            let tray_snap = TraySnapshot::from(snap);
+            drop(guard);
+            let _ = app.emit_to(label, EVENT_USAGE_UPDATED, tray_snap);
+        } else {
+            let rev = snap.revision;
+            drop(guard);
+            let _ = app.emit_to(label, EVENT_USAGE_UPDATED, rev);
         }
     });
 }
@@ -199,10 +230,7 @@ async fn save_preferences(
 #[tauri::command]
 fn open_main_window(app: AppHandle, view: Option<String>) {
     hide_tray_window(&app);
-    show_main_window(&app);
-    if let Some(target) = view {
-        let _ = app.emit_to(MAIN_WINDOW_LABEL, EVENT_NAVIGATE_VIEW, target);
-    }
+    show_main_window(&app, view.as_deref());
 }
 
 #[tauri::command]
@@ -259,17 +287,73 @@ fn format_usd(v: f64) -> String {
     }
 }
 
-fn show_main_window(app: &AppHandle) {
+fn build_main_window(app: &AppHandle, view: Option<&str>) -> tauri::Result<WebviewWindow> {
+    let url = match view {
+        Some(v) if !v.is_empty() && v.bytes().all(|b| b.is_ascii_alphanumeric()) => {
+            format!("index.html?view={v}")
+        }
+        _ => "index.html".to_string(),
+    };
+    let builder = WebviewWindowBuilder::new(app, MAIN_WINDOW_LABEL, WebviewUrl::App(url.into()))
+        .title("TokenBar")
+        .inner_size(1280.0, 840.0)
+        .min_inner_size(960.0, 640.0)
+        .resizable(true)
+        .center();
+    #[cfg(target_os = "macos")]
+    let builder = builder
+        .title_bar_style(tauri::TitleBarStyle::Overlay)
+        .hidden_title(true);
+    builder.build()
+}
+
+fn show_main_window(app: &AppHandle, view: Option<&str>) {
     if let Some(win) = app.get_webview_window(MAIN_WINDOW_LABEL) {
         let _ = win.unminimize();
+        let _ = win.show();
+        let _ = win.set_focus();
+        if let Some(target) = view {
+            let _ = app.emit_to(MAIN_WINDOW_LABEL, EVENT_NAVIGATE_VIEW, target);
+        }
+    } else if let Ok(win) = build_main_window(app, view) {
         let _ = win.show();
         let _ = win.set_focus();
     }
 }
 
+/// 隐藏菜单栏面板后延迟释放其 WebView，兼顾短时间连续点开速度与后台零 WebKit 占用
+fn schedule_tray_idle_destroy(app: &AppHandle) {
+    let state = app.state::<AppState>();
+    let gen = state.tray_hide_gen.fetch_add(1, Ordering::SeqCst) + 1;
+    let gen_ref = Arc::clone(&state.tray_hide_gen);
+    let suppress_exit = Arc::clone(&state.suppress_exit_until);
+    let handle = app.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(TRAY_IDLE_DESTROY);
+        if gen_ref.load(Ordering::SeqCst) != gen {
+            return;
+        }
+        let main_handle = handle.clone();
+        let _ = handle.run_on_main_thread(move || {
+            if gen_ref.load(Ordering::SeqCst) != gen {
+                return;
+            }
+            if let Some(win) = main_handle.get_webview_window(TRAY_WINDOW_LABEL) {
+                if !win.is_visible().unwrap_or(false) {
+                    if main_handle.webview_windows().len() <= 1 {
+                        mark_suppress_exit(&suppress_exit);
+                    }
+                    let _ = win.destroy();
+                }
+            }
+        });
+    });
+}
+
 fn hide_tray_window(app: &AppHandle) {
     if let Some(win) = app.get_webview_window(TRAY_WINDOW_LABEL) {
         let _ = win.hide();
+        schedule_tray_idle_destroy(app);
     }
 }
 
@@ -342,7 +426,9 @@ fn toggle_tray_popover(
 ) -> tauri::Result<()> {
     let win = app.get_webview_window(TRAY_WINDOW_LABEL);
     if let Some(win) = win.as_ref().filter(|win| win.is_visible().unwrap_or(false)) {
-        return win.hide();
+        let res = win.hide();
+        schedule_tray_idle_destroy(app);
+        return res;
     }
     // 点击托盘图标收起面板时，macOS 会先触发失焦隐藏再回调 Click；短时间窗口内不重新弹出
     if let Ok(guard) = last_blur.lock() {
@@ -350,6 +436,9 @@ fn toggle_tray_popover(
             return Ok(());
         }
     }
+    app.state::<AppState>()
+        .tray_hide_gen
+        .fetch_add(1, Ordering::SeqCst);
     let win = match win {
         Some(win) => win,
         None => WebviewWindowBuilder::new(
@@ -423,11 +512,18 @@ fn update_tray(app: &AppHandle, snap: &DashboardSnapshot) {
 pub fn run() {
     let engine = Arc::new(Mutex::new(UsageEngine::new()));
     let last_tray_blur = Arc::new(Mutex::new(None::<Instant>));
+    let suppress_exit_until = Arc::new(Mutex::new(None::<Instant>));
+    let tray_hide_gen = Arc::new(AtomicU64::new(0));
     let state = AppState {
         engine: Arc::clone(&engine),
+        suppress_exit_until: Arc::clone(&suppress_exit_until),
+        tray_hide_gen: Arc::clone(&tray_hide_gen),
     };
     let blur_for_tray = Arc::clone(&last_tray_blur);
     let blur_for_win = Arc::clone(&last_tray_blur);
+    let suppress_for_win = Arc::clone(&suppress_exit_until);
+    let suppress_for_run = Arc::clone(&suppress_exit_until);
+    let tray_gen_for_win = Arc::clone(&tray_hide_gen);
 
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_autostart::init(
@@ -485,7 +581,7 @@ pub fn run() {
                     match id {
                         "open" => {
                             hide_tray_window(app_handle);
-                            show_main_window(app_handle);
+                            show_main_window(app_handle, None);
                         }
                         "refresh" => {
                             let eng = Arc::clone(&engine_for_menu);
@@ -531,20 +627,25 @@ pub fn run() {
             Ok(())
         })
         .on_window_event(move |window, event| match window.label() {
-            // 关闭主窗口时隐藏到菜单栏常驻，而不是退出进程
+            // 关闭主窗口时直接销毁 WebView 释放 WebKit 内存，后台仅保留纯 Rust 菜单栏常驻
             MAIN_WINDOW_LABEL => match event {
-                WindowEvent::CloseRequested { api, .. } => {
-                    api.prevent_close();
-                    let _ = window.hide();
+                WindowEvent::CloseRequested { .. } => {
+                    if window.app_handle().webview_windows().len() <= 1 {
+                        mark_suppress_exit(&suppress_for_win);
+                    }
                 }
                 WindowEvent::Focused(true) => {
                     push_latest_snapshot(window.app_handle(), MAIN_WINDOW_LABEL);
                 }
+                WindowEvent::Destroyed => {
+                    collectors::common::release_unused_memory();
+                }
                 _ => {}
             },
-            // 菜单栏面板首次点击时创建，收起后保留窗口以便再次打开。
+            // 菜单栏面板首次点击时创建，失焦后短时保活并在空闲后销毁释放 WebView
             TRAY_WINDOW_LABEL => match event {
                 WindowEvent::Focused(true) => {
+                    tray_gen_for_win.fetch_add(1, Ordering::SeqCst);
                     push_latest_snapshot(window.app_handle(), TRAY_WINDOW_LABEL);
                 }
                 WindowEvent::Focused(false) => {
@@ -552,10 +653,15 @@ pub fn run() {
                         *guard = Some(Instant::now());
                     }
                     let _ = window.hide();
+                    schedule_tray_idle_destroy(window.app_handle());
                 }
-                WindowEvent::CloseRequested { api, .. } => {
-                    api.prevent_close();
-                    let _ = window.hide();
+                WindowEvent::CloseRequested { .. } => {
+                    if window.app_handle().webview_windows().len() <= 1 {
+                        mark_suppress_exit(&suppress_for_win);
+                    }
+                }
+                WindowEvent::Destroyed => {
+                    collectors::common::release_unused_memory();
                 }
                 _ => {}
             },
@@ -564,19 +670,22 @@ pub fn run() {
         .build(tauri::generate_context!())
         .expect("构建 TokenBar 桌面应用失败");
 
-    app.run(|app_handle, event| {
-        #[cfg(target_os = "macos")]
-        if let RunEvent::Reopen {
-            has_visible_windows,
-            ..
-        } = event
-        {
-            if !has_visible_windows {
-                show_main_window(app_handle);
+    app.run(move |app_handle, event| match event {
+        RunEvent::ExitRequested { code, api, .. } => {
+            if code.is_none() && consume_suppress_exit(&suppress_for_run) {
+                api.prevent_exit();
             }
         }
-        #[cfg(not(target_os = "macos"))]
-        let _ = (app_handle, event);
+        #[cfg(target_os = "macos")]
+        RunEvent::Reopen {
+            has_visible_windows,
+            ..
+        } => {
+            if !has_visible_windows {
+                show_main_window(app_handle, None);
+            }
+        }
+        _ => {}
     });
 }
 

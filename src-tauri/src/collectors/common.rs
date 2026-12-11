@@ -400,6 +400,61 @@ pub fn key128(s: &str) -> u128 {
     (u128::from(half(0)) << 64) | u128::from(half(1))
 }
 
+/// 8 字节对齐的 128 位去重键，避免原生 `u128` 的 16 字节对齐在紧凑记录中引入填充空洞
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Key128([u64; 2]);
+
+impl Key128 {
+    pub fn from_u128(v: u128) -> Self {
+        Self([(v >> 64) as u64, v as u64])
+    }
+
+    pub fn hash_str(s: &str) -> Self {
+        Self::from_u128(key128(s))
+    }
+
+    pub fn as_u128(self) -> u128 {
+        (u128::from(self.0[0]) << 64) | u128::from(self.0[1])
+    }
+}
+
+/// 可选 128 位去重键（16 字节、8 字节对齐，全零表示空），替代占 32 字节的 `Option<u128>`
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub struct OptKey128([u64; 2]);
+
+impl OptKey128 {
+    pub const NONE: Self = Self([0, 0]);
+
+    pub fn hash_str(s: &str) -> Self {
+        let raw = key128(s);
+        let non_zero = if raw == 0 { 1 } else { raw };
+        Self([(non_zero >> 64) as u64, non_zero as u64])
+    }
+
+    pub fn get(self) -> Option<u128> {
+        if self.0 == [0, 0] {
+            None
+        } else {
+            Some((u128::from(self.0[0]) << 64) | u128::from(self.0[1]))
+        }
+    }
+}
+
+/// 通知操作系统回收分配器保留的空闲大块内存页，避免冷扫或聚合峰值后的空页长期计入常驻内存
+#[cfg(target_os = "macos")]
+pub fn release_unused_memory() {
+    extern "C" {
+        fn malloc_zone_pressure_relief(zone: *mut std::ffi::c_void, goal: usize) -> usize;
+    }
+    // SAFETY: 传入 NULL 与 goal=0 是 macOS libmalloc 文档规定的全区空闲页回收调用
+    unsafe {
+        malloc_zone_pressure_relief(std::ptr::null_mut(), 0);
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn release_unused_memory() {}
+
 /// 按次数最高、名称字典序最小稳定选取主导项，避免 HashMap 遍历随机性
 pub fn top_key_stable(counts: &HashMap<String, u64>) -> Option<&str> {
     counts

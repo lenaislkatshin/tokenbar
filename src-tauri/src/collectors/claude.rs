@@ -1,10 +1,11 @@
 use super::common::{
     build_ranked_index, compute_active_minutes, day_offset, fallback_session_title, file_sig,
     find_first_day, find_git_root_path, key128, list_files, round1, round2, round4, shorten_home,
-    valid_agg_duration_ms, FileSig, LocalClock, StrPool, TextLines, READ_BUF_BYTES,
+    valid_agg_duration_ms, FileSig, Key128, LocalClock, OptKey128, StrPool, TextLines,
+    READ_BUF_BYTES,
 };
 use super::log_json::LogJson::{self, Array, Object, Value};
-use super::UnifiedEvent;
+use super::{PlatformSummary, PlatformSummaryBuilder, UnifiedEvent};
 use crate::models::{ClaudeDetail, ClaudeSessionRow, ClaudeUsageRow};
 use crate::pricing::{CostBreakdown, PricingTable};
 use chrono::{DateTime, Local, NaiveDate, TimeZone, Timelike};
@@ -18,7 +19,6 @@ use std::sync::Arc;
 use xxhash_rust::xxh3::Xxh3Default;
 
 pub const CLAUDE_EFFORTS: [&str; 6] = ["low", "medium", "high", "xhigh", "max", "未记录"];
-const EFFORT_UNRECORDED: &str = "未记录";
 
 const SYSTEM_TEXT_PREFIXES: [&str; 6] = [
     "[Request interrupted",
@@ -75,14 +75,21 @@ const LOG_RECORD: LogJson = Object(&[
     ),
 ]);
 
-#[derive(Debug, Clone)]
-pub struct RawClaudeIter {
-    pub model: Arc<str>,
-    pub input: u64,
-    pub cache_read: u64,
-    pub cw_5m: u64,
-    pub cw_1h: u64,
-    pub output: u64,
+const ENTRY_LABELS: [&str; 5] = ["桌面版", "终端版", "VS Code", "SDK", "其他"];
+const NO_STR: u32 = u32::MAX;
+const NO_TS: i64 = i64::MIN;
+const FLAG_PROMPT: u8 = 1 << 0;
+const FLAG_IMAGE: u8 = 1 << 1;
+const FLAG_INTERRUPT: u8 = 1 << 2;
+
+#[derive(Debug, Clone, Copy)]
+struct ClaudeIterRec {
+    model: u32,
+    input: u64,
+    cache_read: u64,
+    cw_5m: u64,
+    cw_1h: u64,
+    output: u64,
 }
 
 /// 计入按日运行事件的 system 记录子类型
@@ -93,56 +100,216 @@ pub enum ClaudeSystemEvent {
     RefusalFallback,
 }
 
-/// 单条日志解析后的紧凑记录。去重键（uuid、请求 ID）以 `key128` 哈希保存，
-/// 字符串字段在同一文件内驻留共享，降低全量历史常驻缓存的内存占用
 #[derive(Debug, Clone)]
-pub enum RawClaudeRecord {
-    AiTitle {
-        uuid: Option<u128>,
-        session_id: Arc<str>,
-        title: Box<str>,
-    },
-    CustomTitle {
-        uuid: Option<u128>,
-        session_id: Arc<str>,
-        title: Box<str>,
-    },
-    User {
-        uuid: Option<u128>,
-        session_id: Arc<str>,
-        cwd: Arc<str>,
-        ts_ms: i64,
-        is_prompt: bool,
-        entrypoint: &'static str,
-        has_image: bool,
-        is_interrupt: bool,
-        lines_added: u64,
-        lines_removed: u64,
-    },
-    Assistant {
-        uuid: Option<u128>,
-        session_id: Arc<str>,
-        cwd: Option<Arc<str>>,
-        ts_ms: i64,
-        /// 请求发起时刻（优先匹配 api-request.id，旧日志回退到紧邻前序 user 时间戳）
-        req_start_ts_ms: Option<i64>,
-        dedup_key: u128,
-        effort: &'static str,
-        /// 经过解析的迭代用量列表（常规为 1 项；发生拒绝回退等多轮服务端迭代时为多项）
-        iterations: Box<[RawClaudeIter]>,
-        tool_names: Box<[Arc<str>]>,
-    },
-    System {
-        uuid: Option<u128>,
-        ts_ms: i64,
-        event: ClaudeSystemEvent,
-    },
+struct ClaudeTitleRec {
+    uuid: OptKey128,
+    session: u32,
+    is_custom: bool,
+    title: Box<str>,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct ClaudeSystemRec {
+    uuid: OptKey128,
+    ts_ms: i64,
+    event: ClaudeSystemEvent,
+}
+
+/// 仅记录会影响会话首工作目录判断的 `(session, cwd)` 首次出现
+#[derive(Debug, Clone, Copy)]
+struct SessionFirstCwd {
+    uuid: OptKey128,
+    session: u32,
+    cwd: u32,
+    require_unseen_uuid: bool,
+}
+
+/// 包含提问、中断或代码行变更的 user 记录（同时计入活跃时长）
+#[derive(Debug, Clone, Copy)]
+struct ClaudeUserEventRec {
+    uuid: OptKey128,
+    ts_ms: i64,
+    session: u32,
+    cwd: u32,
+    lines_added: u64,
+    lines_removed: u64,
+    flags: u8,
+    entry_idx: u8,
+}
+
+/// 纯活跃度采样（普通 tool_result 与无工具调用的 assistant 记录）
+#[derive(Debug, Clone, Copy)]
+struct ClaudeActivityRec {
+    uuid: OptKey128,
+    ts_sec: i64,
+    session: u32,
+    cwd: u32,
+}
+
+/// 带工具调用的 assistant 记录（`cwd != NO_STR` 时同时计入活跃时长）
+#[derive(Debug, Clone, Copy)]
+struct ClaudeToolBatch {
+    uuid: OptKey128,
+    ts_ms: i64,
+    session: u32,
+    cwd: u32,
+    tool_start: u32,
+    tool_len: u32,
+}
+
+/// 文件内按 `dedup_key` 合并终帧后的紧凑用量记录，迭代列表扁平存放在 `iters` 中
+#[derive(Debug, Clone, Copy)]
+struct ClaudeUsageRec {
+    dedup_key: Key128,
+    ts_ms: i64,
+    end_ts_ms: i64,
+    req_start_ts_ms: i64,
+    session: u32,
+    cwd: u32,
+    iter_start: u32,
+    iter_len: u16,
+    effort_idx: u8,
+}
+
+/// 单文件解析后的紧凑列式缓存：文件内字符串表按 `u32` 索引共享，
+/// 流式分片在解析阶段即按 `dedup_key` 合并，大幅降低常驻内存与堆分配次数
+#[derive(Debug, Clone, Default)]
+struct ClaudeFileData {
+    strings: Vec<Box<str>>,
+    titles: Vec<ClaudeTitleRec>,
+    systems: Vec<ClaudeSystemRec>,
+    session_first_cwds: Vec<SessionFirstCwd>,
+    user_events: Vec<ClaudeUserEventRec>,
+    activities: Vec<ClaudeActivityRec>,
+    tool_batches: Vec<ClaudeToolBatch>,
+    tool_name_ids: Vec<u32>,
+    usages: Vec<ClaudeUsageRec>,
+    iters: Vec<ClaudeIterRec>,
+}
+
+impl ClaudeFileData {
+    fn str_at(&self, idx: u32) -> &str {
+        &self.strings[idx as usize]
+    }
+
+    fn shrink_to_fit(&mut self) {
+        self.strings.shrink_to_fit();
+        self.titles.shrink_to_fit();
+        self.systems.shrink_to_fit();
+        self.session_first_cwds.shrink_to_fit();
+        self.user_events.shrink_to_fit();
+        self.activities.shrink_to_fit();
+        self.tool_batches.shrink_to_fit();
+        self.tool_name_ids.shrink_to_fit();
+        self.usages.shrink_to_fit();
+        self.iters.shrink_to_fit();
+    }
+
+    fn append(&mut self, other: ClaudeFileData) {
+        let mut index: FxHashMap<Box<str>, u32> = self
+            .strings
+            .iter()
+            .enumerate()
+            .map(|(i, s)| (s.clone(), i as u32))
+            .collect();
+        let mut remap = Vec::with_capacity(other.strings.len());
+        for s in other.strings {
+            let id = if let Some(&existing) = index.get(&s) {
+                existing
+            } else {
+                let next = self.strings.len() as u32;
+                self.strings.push(s.clone());
+                index.insert(s, next);
+                next
+            };
+            remap.push(id);
+        }
+        let map_opt = |id: u32| {
+            if id == NO_STR {
+                NO_STR
+            } else {
+                remap[id as usize]
+            }
+        };
+
+        self.titles.extend(other.titles.into_iter().map(|mut t| {
+            t.session = remap[t.session as usize];
+            t
+        }));
+        self.systems.extend(other.systems);
+        self.session_first_cwds
+            .extend(other.session_first_cwds.into_iter().map(|mut s| {
+                s.session = remap[s.session as usize];
+                s.cwd = remap[s.cwd as usize];
+                s
+            }));
+        self.user_events
+            .extend(other.user_events.into_iter().map(|mut u| {
+                u.session = remap[u.session as usize];
+                u.cwd = remap[u.cwd as usize];
+                u
+            }));
+        self.activities
+            .extend(other.activities.into_iter().map(|mut a| {
+                a.session = remap[a.session as usize];
+                a.cwd = remap[a.cwd as usize];
+                a
+            }));
+
+        let tool_base = self.tool_name_ids.len() as u32;
+        self.tool_name_ids
+            .extend(other.tool_name_ids.into_iter().map(|id| remap[id as usize]));
+        self.tool_batches
+            .extend(other.tool_batches.into_iter().map(|mut b| {
+                b.session = remap[b.session as usize];
+                b.cwd = map_opt(b.cwd);
+                b.tool_start += tool_base;
+                b
+            }));
+
+        let iter_base = self.iters.len() as u32;
+        self.iters.extend(other.iters.into_iter().map(|mut it| {
+            it.model = remap[it.model as usize];
+            it
+        }));
+        self.usages.extend(other.usages.into_iter().map(|mut u| {
+            u.session = remap[u.session as usize];
+            u.cwd = map_opt(u.cwd);
+            u.iter_start += iter_base;
+            u
+        }));
+        self.shrink_to_fit();
+    }
+}
+
+#[derive(Default)]
+struct FileStrings {
+    index: FxHashMap<Box<str>, u32>,
+    list: Vec<Box<str>>,
+}
+
+impl FileStrings {
+    fn intern(&mut self, s: &str) -> u32 {
+        if let Some(&id) = self.index.get(s) {
+            return id;
+        }
+        let id = self.list.len() as u32;
+        let boxed: Box<str> = s.into();
+        self.list.push(boxed.clone());
+        self.index.insert(boxed, id);
+        id
+    }
+
+    fn into_vec(mut self) -> Vec<Box<str>> {
+        self.list.shrink_to_fit();
+        self.list
+    }
 }
 
 #[derive(Debug, Clone)]
 pub struct ParsedClaudeFile {
     pub sig: FileSig,
-    pub records: Vec<RawClaudeRecord>,
+    data: ClaudeFileData,
     checkpoint: Option<ClaudeCheckpoint>,
 }
 
@@ -159,7 +326,7 @@ struct ClaudeParseState {
 }
 
 struct ClaudeFileUpdate {
-    records: Vec<RawClaudeRecord>,
+    data: ClaudeFileData,
     checkpoint: Option<ClaudeCheckpoint>,
     resumed: bool,
 }
@@ -184,19 +351,24 @@ impl Read for ClaudeLogReader {
 }
 
 pub struct ClaudeAggregateResult {
-    pub events: Vec<UnifiedEvent>,
+    pub summary: PlatformSummary,
     pub detail: Arc<ClaudeDetail>,
     pub unpriced: BTreeMap<String, u64>,
 }
 
-fn entrypoint_label(ep: Option<&str>) -> &'static str {
+fn entrypoint_idx(ep: Option<&str>) -> u8 {
     match ep.unwrap_or("") {
-        "claude-desktop" => "桌面版",
-        "cli" => "终端版",
-        "claude-vscode" => "VS Code",
-        "sdk-cli" => "SDK",
-        _ => "其他",
+        "claude-desktop" => 0,
+        "cli" => 1,
+        "claude-vscode" => 2,
+        "sdk-cli" => 3,
+        _ => 4,
     }
+}
+
+fn effort_index(e: Option<&str>) -> u8 {
+    e.and_then(|val| CLAUDE_EFFORTS.iter().position(|&x| x == val))
+        .unwrap_or(CLAUDE_EFFORTS.len() - 1) as u8
 }
 
 fn tool_display(name: &str) -> (String, String) {
@@ -296,8 +468,8 @@ fn first_text_and_flags(content: Option<&serde_json::Value>) -> (String, bool, b
 fn parse_usage_iter(
     obj: &serde_json::Map<String, serde_json::Value>,
     fallback_model: &str,
-    pool: &mut StrPool,
-) -> Option<RawClaudeIter> {
+    strings: &mut FileStrings,
+) -> Option<ClaudeIterRec> {
     let model = obj
         .get("model")
         .and_then(|v| v.as_str())
@@ -334,14 +506,23 @@ fn parse_usage_iter(
         .get("output_tokens")
         .and_then(|v| v.as_u64())
         .unwrap_or(0);
-    Some(RawClaudeIter {
-        model: pool.intern(model),
+    Some(ClaudeIterRec {
+        model: strings.intern(model),
         input,
         cache_read,
         cw_5m,
         cw_1h,
         output,
     })
+}
+
+fn iter_slice_rank(iters: &[ClaudeIterRec]) -> (u64, u64, usize) {
+    let out: u64 = iters.iter().map(|i| i.output).sum();
+    let inp: u64 = iters
+        .iter()
+        .map(|i| i.input + i.cache_read + i.cw_5m + i.cw_1h)
+        .sum();
+    (out, inp, iters.len())
 }
 
 fn parse_single_file(
@@ -354,7 +535,7 @@ fn parse_single_file(
     };
     if update.resumed {
         let mut cached = previous.expect("追加解析需要旧缓存");
-        cached.records.append(&mut update.records);
+        cached.data.append(update.data);
         cached.sig = sig;
         if let (Some(old), Some(next)) = (cached.checkpoint.take(), update.checkpoint.as_mut()) {
             let mut requests = old.state.requests;
@@ -366,7 +547,7 @@ fn parse_single_file(
     }
     Some(ParsedClaudeFile {
         sig,
-        records: update.records,
+        data: update.data,
         checkpoint: update.checkpoint,
     })
 }
@@ -411,7 +592,7 @@ fn parse_file_update(
         last_input_ts: base.and_then(|prior| prior.last_input_ts),
         ..ClaudeParseState::default()
     };
-    let records = parse_claude_lines(lines, path, base, &mut state)?;
+    let data = parse_claude_lines(lines, path, base, &mut state)?;
     if reader.file.limit() != 0 {
         return Err(io::ErrorKind::UnexpectedEof.into());
     }
@@ -423,7 +604,7 @@ fn parse_file_update(
             state,
         });
     Ok(ClaudeFileUpdate {
-        records,
+        data,
         checkpoint,
         resumed: base.is_some(),
     })
@@ -434,7 +615,7 @@ fn parse_claude_lines(
     path: &Path,
     base: Option<&ClaudeParseState>,
     state: &mut ClaudeParseState,
-) -> io::Result<Vec<RawClaudeRecord>> {
+) -> io::Result<ClaudeFileData> {
     let fname = path
         .file_name()
         .map(|s| s.to_string_lossy().into_owned())
@@ -444,8 +625,23 @@ fn parse_claude_lines(
         .map(|s| s.to_string_lossy().into_owned())
         .unwrap_or_default();
 
-    let mut records = Vec::new();
-    let mut pool = StrPool::default();
+    let mut strings = FileStrings::default();
+    let mut titles = Vec::new();
+    let mut systems = Vec::new();
+    let mut session_first_cwds = Vec::new();
+    let mut settled_sessions: FxHashSet<u32> = FxHashSet::default();
+    let mut user_events = Vec::new();
+    let mut activities = Vec::new();
+    let mut tool_batches = Vec::new();
+    let mut tool_name_ids = Vec::new();
+    let mut usages: Vec<ClaudeUsageRec> = Vec::new();
+    let mut iters: Vec<ClaudeIterRec> = Vec::new();
+    let mut local_usage_idx: FxHashMap<Key128, usize> = FxHashMap::default();
+    let mut local_uuids: FxHashSet<u128> = FxHashSet::default();
+    let mut has_dead_iters = false;
+
+    let mut iter_scratch: Vec<ClaudeIterRec> = Vec::new();
+    let mut tool_scratch: Vec<u32> = Vec::new();
 
     while let Some(line) = lines.next_line()? {
         if line.is_empty() {
@@ -458,7 +654,7 @@ fn parse_claude_lines(
             .get("uuid")
             .and_then(|v| v.as_str())
             .filter(|s| !s.is_empty())
-            .map(key128);
+            .map_or(OptKey128::NONE, OptKey128::hash_str);
         let kind = d.get("type").and_then(|v| v.as_str()).unwrap_or("");
 
         if kind == "ai-title" {
@@ -466,11 +662,15 @@ fn parse_claude_lines(
                 d.get("sessionId").and_then(|v| v.as_str()),
                 d.get("aiTitle").and_then(|v| v.as_str()),
             ) {
-                records.push(RawClaudeRecord::AiTitle {
-                    uuid,
-                    session_id: pool.intern(sid),
-                    title: title.into(),
-                });
+                if uuid.get().is_none_or(|u| local_uuids.insert(u)) {
+                    let session = strings.intern(sid);
+                    titles.push(ClaudeTitleRec {
+                        uuid,
+                        session,
+                        is_custom: false,
+                        title: title.into(),
+                    });
+                }
             }
             continue;
         }
@@ -479,11 +679,15 @@ fn parse_claude_lines(
                 d.get("sessionId").and_then(|v| v.as_str()),
                 d.get("customTitle").and_then(|v| v.as_str()),
             ) {
-                records.push(RawClaudeRecord::CustomTitle {
-                    uuid,
-                    session_id: pool.intern(sid),
-                    title: title.into(),
-                });
+                if uuid.get().is_none_or(|u| local_uuids.insert(u)) {
+                    let session = strings.intern(sid);
+                    titles.push(ClaudeTitleRec {
+                        uuid,
+                        session,
+                        is_custom: true,
+                        title: title.into(),
+                    });
+                }
             }
             continue;
         }
@@ -520,7 +724,9 @@ fn parse_claude_lines(
                     _ => None,
                 };
                 if let Some(event) = event.filter(|_| d.get("cwd").is_some()) {
-                    records.push(RawClaudeRecord::System { uuid, ts_ms, event });
+                    if uuid.get().is_none_or(|u| local_uuids.insert(u)) {
+                        systems.push(ClaudeSystemRec { uuid, ts_ms, event });
+                    }
                 }
             }
             continue;
@@ -534,6 +740,9 @@ fn parse_claude_lines(
             let Some(sid) = d.get("sessionId").and_then(|v| v.as_str()) else {
                 continue;
             };
+            if !uuid.get().is_none_or(|u| local_uuids.insert(u)) {
+                continue;
+            }
             let content = d.get("message").and_then(|m| m.get("content"));
             let (first_text, has_tool_result, has_image) = first_text_and_flags(content);
 
@@ -574,18 +783,50 @@ fn parse_claude_lines(
                 .map(changed_lines)
                 .unwrap_or((0, 0));
 
-            records.push(RawClaudeRecord::User {
-                uuid,
-                session_id: pool.intern(sid),
-                cwd: pool.intern(cwd),
-                ts_ms,
-                is_prompt,
-                entrypoint: entrypoint_label(d.get("entrypoint").and_then(|v| v.as_str())),
-                has_image,
-                is_interrupt,
-                lines_added,
-                lines_removed,
-            });
+            let session = strings.intern(sid);
+            let cwd_id = strings.intern(cwd);
+            if !settled_sessions.contains(&session) {
+                let require_unseen = uuid.get().is_some();
+                session_first_cwds.push(SessionFirstCwd {
+                    uuid,
+                    session,
+                    cwd: cwd_id,
+                    require_unseen_uuid: require_unseen,
+                });
+                if !require_unseen {
+                    settled_sessions.insert(session);
+                }
+            }
+
+            if is_prompt || is_interrupt || lines_added > 0 || lines_removed > 0 {
+                let mut flags = 0u8;
+                if is_prompt {
+                    flags |= FLAG_PROMPT;
+                }
+                if has_image {
+                    flags |= FLAG_IMAGE;
+                }
+                if is_interrupt {
+                    flags |= FLAG_INTERRUPT;
+                }
+                user_events.push(ClaudeUserEventRec {
+                    uuid,
+                    ts_ms,
+                    session,
+                    cwd: cwd_id,
+                    lines_added,
+                    lines_removed,
+                    flags,
+                    entry_idx: entrypoint_idx(d.get("entrypoint").and_then(|v| v.as_str())),
+                });
+            } else {
+                activities.push(ClaudeActivityRec {
+                    uuid,
+                    ts_sec: ts_ms.div_euclid(1000),
+                    session,
+                    cwd: cwd_id,
+                });
+            }
             continue;
         }
 
@@ -593,25 +834,25 @@ fn parse_claude_lines(
             continue;
         };
         let usage = msg.get("usage").and_then(|v| v.as_object());
-        let mut tool_names = Vec::new();
+        tool_scratch.clear();
         if kind == "assistant" {
             if let Some(arr) = msg.get("content").and_then(|v| v.as_array()) {
                 for block in arr {
                     if block.get("type").and_then(|v| v.as_str()) == Some("tool_use") {
                         if let Some(name) = block.get("name").and_then(|v| v.as_str()) {
-                            tool_names.push(pool.intern(name));
+                            tool_scratch.push(strings.intern(name));
                         }
                     }
                 }
             }
         }
 
-        if usage.is_none() && tool_names.is_empty() && kind != "assistant" {
+        if usage.is_none() && tool_scratch.is_empty() && kind != "assistant" {
             continue;
         }
 
         let model_raw = msg.get("model").and_then(|v| v.as_str()).unwrap_or("");
-        let mut iterations = Vec::new();
+        iter_scratch.clear();
         if let Some(u) = usage {
             let multi_iters = u
                 .get("iterations")
@@ -620,71 +861,162 @@ fn parse_claude_lines(
             if let Some(arr) = multi_iters {
                 for item in arr {
                     if let Some(obj) = item.as_object() {
-                        if let Some(parsed) = parse_usage_iter(obj, model_raw, &mut pool) {
-                            iterations.push(parsed);
+                        if let Some(parsed) = parse_usage_iter(obj, model_raw, &mut strings) {
+                            iter_scratch.push(parsed);
                         }
                     }
                 }
             }
-            if iterations.is_empty() {
-                if let Some(parsed) = parse_usage_iter(u, model_raw, &mut pool) {
-                    iterations.push(parsed);
+            if iter_scratch.is_empty() {
+                if let Some(parsed) = parse_usage_iter(u, model_raw, &mut strings) {
+                    iter_scratch.push(parsed);
                 }
             }
         }
 
-        let tot_out: u64 = iterations.iter().map(|it| it.output).sum();
-        let req_id = d.get("requestId").and_then(|v| v.as_str()).unwrap_or("");
-        let msg_id = msg.get("id").and_then(|v| v.as_str()).unwrap_or("");
-        let dedup_key = if !req_id.is_empty() || !msg_id.is_empty() {
-            key128(&format!("{}|{}", req_id, msg_id))
-        } else {
-            key128(&format!("{}:{}:{}", fname, ts_str, tot_out))
-        };
-
-        let effort = d
-            .get("effort")
-            .and_then(|v| v.as_str())
-            .and_then(|e| CLAUDE_EFFORTS.iter().find(|&&x| x == e))
-            .copied()
-            .unwrap_or(EFFORT_UNRECORDED);
-
-        let session_id = pool.intern(
+        let session = strings.intern(
             d.get("sessionId")
                 .and_then(|v| v.as_str())
                 .unwrap_or(&file_stem),
         );
-
-        let req_start_ts_ms = d
-            .get("requestRef")
+        let cwd_id = d
+            .get("cwd")
             .and_then(|v| v.as_str())
-            .and_then(|rref| {
-                let key = key128(rref);
-                state
-                    .requests
-                    .get(&key)
-                    .or_else(|| base.and_then(|checkpoint| checkpoint.requests.get(&key)))
-                    .copied()
-            })
-            .or(state.last_input_ts);
+            .map_or(NO_STR, |s| strings.intern(s));
+        if cwd_id != NO_STR && !settled_sessions.contains(&session) {
+            session_first_cwds.push(SessionFirstCwd {
+                uuid: OptKey128::NONE,
+                session,
+                cwd: cwd_id,
+                require_unseen_uuid: false,
+            });
+            settled_sessions.insert(session);
+        }
 
-        records.push(RawClaudeRecord::Assistant {
-            uuid,
-            session_id,
-            cwd: d
-                .get("cwd")
+        if !iter_scratch.is_empty() {
+            let tot_out: u64 = iter_scratch.iter().map(|it| it.output).sum();
+            let req_id = d.get("requestId").and_then(|v| v.as_str()).unwrap_or("");
+            let msg_id = msg.get("id").and_then(|v| v.as_str()).unwrap_or("");
+            let dedup_key = if !req_id.is_empty() || !msg_id.is_empty() {
+                Key128::hash_str(&format!("{}|{}", req_id, msg_id))
+            } else {
+                Key128::hash_str(&format!("{}:{}:{}", fname, ts_str, tot_out))
+            };
+            let effort_idx = effort_index(d.get("effort").and_then(|v| v.as_str()));
+            let req_start_ts_ms = d
+                .get("requestRef")
                 .and_then(|v| v.as_str())
-                .map(|s| pool.intern(s)),
-            ts_ms,
-            req_start_ts_ms,
-            dedup_key,
-            effort,
-            iterations: iterations.into_boxed_slice(),
-            tool_names: tool_names.into_boxed_slice(),
-        });
+                .and_then(|rref| {
+                    let key = key128(rref);
+                    state
+                        .requests
+                        .get(&key)
+                        .or_else(|| base.and_then(|checkpoint| checkpoint.requests.get(&key)))
+                        .copied()
+                })
+                .or(state.last_input_ts)
+                .unwrap_or(NO_TS);
+
+            if let Some(&idx) = local_usage_idx.get(&dedup_key) {
+                let prev = &mut usages[idx];
+                let merged_end = prev.end_ts_ms.max(ts_ms);
+                let merged_start = if prev.req_start_ts_ms != NO_TS {
+                    prev.req_start_ts_ms
+                } else {
+                    req_start_ts_ms
+                };
+                let pr_start = prev.iter_start as usize;
+                let pr_len = prev.iter_len as usize;
+                let pr = iter_slice_rank(&iters[pr_start..pr_start + pr_len]);
+                let cr = iter_slice_rank(&iter_scratch);
+                let replace = cr > pr || (cr == pr && prev.cwd == NO_STR && cwd_id != NO_STR);
+                if replace {
+                    prev.session = session;
+                    prev.cwd = cwd_id;
+                    prev.ts_ms = ts_ms;
+                    prev.effort_idx = effort_idx;
+                    if iter_scratch.len() == pr_len {
+                        iters[pr_start..pr_start + pr_len].copy_from_slice(&iter_scratch);
+                    } else {
+                        has_dead_iters = true;
+                        let new_start = iters.len() as u32;
+                        iters.extend_from_slice(&iter_scratch);
+                        prev.iter_start = new_start;
+                        prev.iter_len = iter_scratch.len() as u16;
+                    }
+                }
+                prev.end_ts_ms = merged_end;
+                prev.req_start_ts_ms = merged_start;
+            } else {
+                let iter_start = iters.len() as u32;
+                let iter_len = iter_scratch.len() as u16;
+                iters.extend_from_slice(&iter_scratch);
+                let idx = usages.len();
+                usages.push(ClaudeUsageRec {
+                    dedup_key,
+                    ts_ms,
+                    end_ts_ms: ts_ms,
+                    req_start_ts_ms,
+                    session,
+                    cwd: cwd_id,
+                    iter_start,
+                    iter_len,
+                    effort_idx,
+                });
+                local_usage_idx.insert(dedup_key, idx);
+            }
+        }
+
+        if !uuid.get().is_none_or(|u| local_uuids.insert(u)) {
+            continue;
+        }
+        if !tool_scratch.is_empty() {
+            let tool_start = tool_name_ids.len() as u32;
+            let tool_len = tool_scratch.len() as u32;
+            tool_name_ids.extend_from_slice(&tool_scratch);
+            tool_batches.push(ClaudeToolBatch {
+                uuid,
+                ts_ms,
+                session,
+                cwd: cwd_id,
+                tool_start,
+                tool_len,
+            });
+        } else if cwd_id != NO_STR {
+            activities.push(ClaudeActivityRec {
+                uuid,
+                ts_sec: ts_ms.div_euclid(1000),
+                session,
+                cwd: cwd_id,
+            });
+        }
     }
 
-    Ok(records)
+    if has_dead_iters {
+        let mut compacted = Vec::with_capacity(iters.len());
+        for u in &mut usages {
+            let s = u.iter_start as usize;
+            let e = s + u.iter_len as usize;
+            u.iter_start = compacted.len() as u32;
+            compacted.extend_from_slice(&iters[s..e]);
+        }
+        iters = compacted;
+    }
+
+    let mut data = ClaudeFileData {
+        strings: strings.into_vec(),
+        titles,
+        systems,
+        session_first_cwds,
+        user_events,
+        activities,
+        tool_batches,
+        tool_name_ids,
+        usages,
+        iters,
+    };
+    data.shrink_to_fit();
+    Ok(data)
 }
 
 pub fn sync_and_aggregate(
@@ -810,10 +1142,24 @@ fn aggregate<'a>(
 ) -> ClaudeAggregateResult {
     let mut clock = LocalClock::default();
     let mut projects = ProjectResolver::new(home);
-    let record_count: usize = files.iter().map(|f| f.records.len()).sum();
+    let uuid_count: usize = files
+        .iter()
+        .map(|f| {
+            f.data.titles.len()
+                + f.data.systems.len()
+                + f.data.user_events.len()
+                + f.data.activities.len()
+                + f.data.tool_batches.len()
+        })
+        .sum();
+    let act_count: usize = files
+        .iter()
+        .map(|f| f.data.user_events.len() + f.data.activities.len() + f.data.tool_batches.len())
+        .sum();
     let mut seen_uuids: FxHashSet<u128> =
-        FxHashSet::with_capacity_and_hasher(record_count, Default::default());
-    let mut first_seen = |uuid: &Option<u128>| uuid.is_none_or(|u| seen_uuids.insert(u));
+        FxHashSet::with_capacity_and_hasher(uuid_count, Default::default());
+    let first_seen =
+        |seen: &mut FxHashSet<u128>, uuid: OptKey128| uuid.get().is_none_or(|u| seen.insert(u));
 
     let mut titles: FxHashMap<&'a str, &'a str> = FxHashMap::default();
     let mut custom_titles: FxHashMap<&'a str, &'a str> = FxHashMap::default();
@@ -824,7 +1170,7 @@ fn aggregate<'a>(
     // 按日运行事件：[中断, API 错误, 上下文压缩, 拒绝回退, 含截图提问]
     let mut events_map: BTreeMap<NaiveDate, [u64; 5]> = BTreeMap::new();
     let mut session_days: FxHashSet<(NaiveDate, &'a str)> = FxHashSet::default();
-    let mut activity: Vec<(i64, Arc<str>, &'a str)> = Vec::with_capacity(record_count);
+    let mut activity: Vec<(i64, Arc<str>, &'a str)> = Vec::with_capacity(act_count);
 
     struct SessMeta {
         project: Arc<str>,
@@ -834,174 +1180,188 @@ fn aggregate<'a>(
     let mut sessions: FxHashMap<&'a str, SessMeta> = FxHashMap::default();
 
     struct DedupUsage<'r> {
-        session_id: &'r Arc<str>,
+        file: &'r ClaudeFileData,
+        session_id: &'r str,
         project: Option<Arc<str>>,
         ts_ms: i64,
         end_ts_ms: i64,
         req_start_ts_ms: Option<i64>,
         effort: &'static str,
-        iterations: &'r [RawClaudeIter],
+        iterations: &'r [ClaudeIterRec],
     }
     impl DedupUsage<'_> {
         fn rank(&self) -> (u64, u64, usize) {
-            let out: u64 = self.iterations.iter().map(|i| i.output).sum();
-            let inp: u64 = self
-                .iterations
-                .iter()
-                .map(|i| i.input + i.cache_read + i.cw_5m + i.cw_1h)
-                .sum();
-            (out, inp, self.iterations.len())
+            iter_slice_rank(self.iterations)
         }
     }
-    let mut usage_dedup: FxHashMap<u128, DedupUsage<'a>> = FxHashMap::default();
+    let usage_cap: usize = files.iter().map(|f| f.data.usages.len()).sum();
+    let mut usage_dedup: FxHashMap<Key128, DedupUsage<'a>> =
+        FxHashMap::with_capacity_and_hasher(usage_cap, Default::default());
 
-    for rec in files.iter().flat_map(|f| f.records.iter()) {
-        match rec {
-            RawClaudeRecord::AiTitle {
-                uuid,
-                session_id,
-                title,
-            } => {
-                if first_seen(uuid) {
-                    titles.insert(session_id, title);
-                }
-            }
-            RawClaudeRecord::CustomTitle {
-                uuid,
-                session_id,
-                title,
-            } => {
-                if first_seen(uuid) {
-                    custom_titles.insert(session_id, title);
-                }
-            }
-            RawClaudeRecord::System { uuid, ts_ms, event } => {
-                if !first_seen(uuid) {
-                    continue;
-                }
-                if let Some(dt) = clock.local(*ts_ms) {
-                    let e = events_map.entry(dt.date()).or_insert([0; 5]);
-                    match event {
-                        ClaudeSystemEvent::ApiError => e[1] += 1,
-                        ClaudeSystemEvent::CompactBoundary => e[2] += 1,
-                        ClaudeSystemEvent::RefusalFallback => e[3] += 1,
-                    }
-                }
-            }
-            RawClaudeRecord::User {
-                uuid,
-                session_id,
-                cwd,
-                ts_ms,
-                is_prompt,
-                entrypoint,
-                has_image,
-                is_interrupt,
-                lines_added,
-                lines_removed,
-            } => {
-                if !first_seen(uuid) {
-                    continue;
-                }
-                let Some(dt) = clock.local(*ts_ms) else {
-                    continue;
-                };
-                let day = dt.date();
-                let ts_sec = ts_ms.div_euclid(1000);
-                let project = projects.project(cwd, session_id);
-                activity.push((ts_sec, Arc::clone(&project), session_id));
+    for file in files {
+        let data = &file.data;
 
-                if *is_prompt {
-                    *prompts_map
-                        .entry((day, dt.hour(), Arc::clone(&project), *entrypoint))
-                        .or_insert(0) += 1;
-                    session_days.insert((day, session_id));
-                    let info = sessions.entry(session_id).or_insert_with(|| SessMeta {
-                        project: Arc::clone(&project),
-                        start_ts: ts_sec,
-                        prompts: 0,
-                    });
-                    info.prompts += 1;
-                    info.start_ts = info.start_ts.min(ts_sec);
-                    if *has_image {
-                        events_map.entry(day).or_insert([0; 5])[4] += 1;
-                    }
-                } else if *is_interrupt {
-                    events_map.entry(day).or_insert([0; 5])[0] += 1;
-                }
+        // 按本文件原顺序预热会话首工作目录，保证拆分为列式数组后项目根归属完全不变
+        for entry in &data.session_first_cwds {
+            let sid = data.str_at(entry.session);
+            if projects.session_roots.contains_key(sid) {
+                continue;
+            }
+            if entry.require_unseen_uuid
+                && entry.uuid.get().is_some_and(|u| seen_uuids.contains(&u))
+            {
+                continue;
+            }
+            let _ = projects.project(data.str_at(entry.cwd), sid);
+        }
 
-                if *lines_added > 0 || *lines_removed > 0 {
-                    let b = lines_map.entry((day, dt.hour(), project)).or_insert((0, 0));
-                    b.0 += *lines_added;
-                    b.1 += *lines_removed;
+        for t in &data.titles {
+            if first_seen(&mut seen_uuids, t.uuid) {
+                let sid = data.str_at(t.session);
+                if t.is_custom {
+                    custom_titles.insert(sid, &t.title);
+                } else {
+                    titles.insert(sid, &t.title);
                 }
             }
-            RawClaudeRecord::Assistant {
-                uuid,
-                session_id,
-                cwd,
-                ts_ms,
+        }
+
+        for s in &data.systems {
+            if !first_seen(&mut seen_uuids, s.uuid) {
+                continue;
+            }
+            if let Some(dt) = clock.local(s.ts_ms) {
+                let e = events_map.entry(dt.date()).or_insert([0; 5]);
+                match s.event {
+                    ClaudeSystemEvent::ApiError => e[1] += 1,
+                    ClaudeSystemEvent::CompactBoundary => e[2] += 1,
+                    ClaudeSystemEvent::RefusalFallback => e[3] += 1,
+                }
+            }
+        }
+
+        for u in &data.user_events {
+            if !first_seen(&mut seen_uuids, u.uuid) {
+                continue;
+            }
+            let Some(dt) = clock.local(u.ts_ms) else {
+                continue;
+            };
+            let day = dt.date();
+            let ts_sec = u.ts_ms.div_euclid(1000);
+            let sid = data.str_at(u.session);
+            let project = projects.project(data.str_at(u.cwd), sid);
+            activity.push((ts_sec, Arc::clone(&project), sid));
+
+            let is_prompt = (u.flags & FLAG_PROMPT) != 0;
+            let has_image = (u.flags & FLAG_IMAGE) != 0;
+            let is_interrupt = (u.flags & FLAG_INTERRUPT) != 0;
+            let entrypoint = ENTRY_LABELS
+                .get(u.entry_idx as usize)
+                .copied()
+                .unwrap_or("其他");
+
+            if is_prompt {
+                *prompts_map
+                    .entry((day, dt.hour(), Arc::clone(&project), entrypoint))
+                    .or_insert(0) += 1;
+                session_days.insert((day, sid));
+                let info = sessions.entry(sid).or_insert_with(|| SessMeta {
+                    project: Arc::clone(&project),
+                    start_ts: ts_sec,
+                    prompts: 0,
+                });
+                info.prompts += 1;
+                info.start_ts = info.start_ts.min(ts_sec);
+                if has_image {
+                    events_map.entry(day).or_insert([0; 5])[4] += 1;
+                }
+            } else if is_interrupt {
+                events_map.entry(day).or_insert([0; 5])[0] += 1;
+            }
+
+            if u.lines_added > 0 || u.lines_removed > 0 {
+                let b = lines_map.entry((day, dt.hour(), project)).or_insert((0, 0));
+                b.0 += u.lines_added;
+                b.1 += u.lines_removed;
+            }
+        }
+
+        for a in &data.activities {
+            if !first_seen(&mut seen_uuids, a.uuid) {
+                continue;
+            }
+            let sid = data.str_at(a.session);
+            let project = projects.project(data.str_at(a.cwd), sid);
+            activity.push((a.ts_sec, project, sid));
+        }
+
+        for b in &data.tool_batches {
+            if !first_seen(&mut seen_uuids, b.uuid) {
+                continue;
+            }
+            if b.cwd == NO_STR {
+                continue;
+            }
+            let Some(dt) = clock.local(b.ts_ms) else {
+                continue;
+            };
+            let sid = data.str_at(b.session);
+            let project = projects.project(data.str_at(b.cwd), sid);
+            let day = dt.date();
+            let start = b.tool_start as usize;
+            let end = start + b.tool_len as usize;
+            for &tid in &data.tool_name_ids[start..end] {
+                *tools_map
+                    .entry((day, Arc::clone(&project), data.str_at(tid)))
+                    .or_insert(0) += 1;
+            }
+            activity.push((b.ts_ms.div_euclid(1000), project, sid));
+        }
+
+        for rec in &data.usages {
+            let sid = data.str_at(rec.session);
+            let proj_opt = (rec.cwd != NO_STR).then(|| projects.project(data.str_at(rec.cwd), sid));
+            let iter_start = rec.iter_start as usize;
+            let iter_end = iter_start + rec.iter_len as usize;
+            let req_start_ts_ms = (rec.req_start_ts_ms != NO_TS).then_some(rec.req_start_ts_ms);
+            let effort = CLAUDE_EFFORTS
+                .get(rec.effort_idx as usize)
+                .copied()
+                .unwrap_or("未记录");
+            let cand = DedupUsage {
+                file: data,
+                session_id: sid,
+                project: proj_opt,
+                ts_ms: rec.ts_ms,
+                end_ts_ms: rec.end_ts_ms,
                 req_start_ts_ms,
-                dedup_key,
                 effort,
-                iterations,
-                tool_names,
-            } => {
-                let Some(dt) = clock.local(*ts_ms) else {
-                    continue;
-                };
-                let proj_opt = cwd.as_deref().map(|c| projects.project(c, session_id));
-
-                // 流式写入同一 requestId|msg_id 时按 (output, total_in, iter_count) 取最完整终帧，
-                // 先于 uuid 去重执行，避免不同 chunk 的 uuid 影响终帧合并；工具与活跃度仍在下方按 uuid 去重。
-                if !iterations.is_empty() {
-                    let cand = DedupUsage {
-                        session_id,
-                        project: proj_opt.clone(),
-                        ts_ms: *ts_ms,
-                        end_ts_ms: *ts_ms,
-                        req_start_ts_ms: *req_start_ts_ms,
-                        effort,
-                        iterations,
-                    };
-                    match usage_dedup.get_mut(dedup_key) {
-                        None => {
-                            usage_dedup.insert(*dedup_key, cand);
-                        }
-                        Some(prev) => {
-                            let merged_end = prev.end_ts_ms.max(*ts_ms);
-                            let merged_start = prev.req_start_ts_ms.or(*req_start_ts_ms);
-                            let cr = cand.rank();
-                            let pr = prev.rank();
-                            let replace = cr > pr
-                                || (cr == pr && prev.project.is_none() && cand.project.is_some());
-                            if replace {
-                                *prev = cand;
-                            }
-                            prev.end_ts_ms = merged_end;
-                            prev.req_start_ts_ms = merged_start;
-                        }
-                    }
+                iterations: &data.iters[iter_start..iter_end],
+            };
+            match usage_dedup.get_mut(&rec.dedup_key) {
+                None => {
+                    usage_dedup.insert(rec.dedup_key, cand);
                 }
-
-                if !first_seen(uuid) {
-                    continue;
-                }
-                if let Some(project) = proj_opt {
-                    let day = dt.date();
-                    for tname in tool_names.iter() {
-                        *tools_map
-                            .entry((day, Arc::clone(&project), tname))
-                            .or_insert(0) += 1;
+                Some(prev) => {
+                    let merged_end = prev.end_ts_ms.max(rec.end_ts_ms);
+                    let merged_start = prev.req_start_ts_ms.or(req_start_ts_ms);
+                    let cr = cand.rank();
+                    let pr = prev.rank();
+                    let replace =
+                        cr > pr || (cr == pr && prev.project.is_none() && cand.project.is_some());
+                    if replace {
+                        *prev = cand;
                     }
-                    activity.push((ts_ms.div_euclid(1000), project, session_id));
+                    prev.end_ts_ms = merged_end;
+                    prev.req_start_ts_ms = merged_start;
                 }
             }
         }
     }
 
     let mut unpriced: BTreeMap<String, u64> = BTreeMap::new();
-    let mut unified_events: Vec<UnifiedEvent> = Vec::with_capacity(usage_dedup.len());
+    let mut summary_builder = PlatformSummaryBuilder::new("claude", today);
     #[derive(Default)]
     struct ClaudeUsageBucket {
         n: u64,
@@ -1046,7 +1406,7 @@ fn aggregate<'a>(
     let unrecorded_project: Arc<str> = Arc::from("未记录项目");
     let mut event_titles: FxHashMap<&'a str, Arc<str>> = FxHashMap::default();
     let mut short_projects: FxHashMap<Arc<str>, Arc<str>> = FxHashMap::default();
-    let mut effort_labels = StrPool::default();
+    let mut agg_pool = StrPool::default();
 
     for rec in usage_dedup.into_values() {
         let Some(end_dt) = clock.local(rec.end_ts_ms) else {
@@ -1091,11 +1451,14 @@ fn aggregate<'a>(
                 .entry(Arc::clone(&proj_raw))
                 .or_insert_with(|| shorten_home(Path::new(&*proj_raw), home).into()),
         );
-        let effort = effort_labels.intern(rec.effort);
+        let session_arc = agg_pool.intern(sid);
+        let effort = agg_pool.intern(rec.effort);
 
         for iter in rec.iterations {
+            let model_str = rec.file.str_at(iter.model);
+            let model_arc = agg_pool.intern(model_str);
             let cb = match pricing.claude_cost(
-                &iter.model,
+                model_str,
                 iter.input,
                 iter.cw_5m,
                 iter.cw_1h,
@@ -1104,21 +1467,21 @@ fn aggregate<'a>(
             ) {
                 Some(b) => b,
                 None => {
-                    *unpriced.entry(iter.model.to_string()).or_insert(0) += 1;
+                    *unpriced.entry(model_str.to_string()).or_insert(0) += 1;
                     CostBreakdown::default()
                 }
             };
             let cost = cb.total();
 
-            unified_events.push(UnifiedEvent {
+            summary_builder.push(UnifiedEvent {
                 platform: "claude",
                 requests: 1,
-                session: Arc::clone(rec.session_id),
+                session: Arc::clone(&session_arc),
                 project: Arc::clone(&proj_short),
                 session_title: Arc::clone(&title),
                 ts_ms: rec.end_ts_ms,
                 date: end_date,
-                model: Arc::clone(&iter.model),
+                model: Arc::clone(&model_arc),
                 effort: Arc::clone(&effort),
                 input: iter.input,
                 cache_read: iter.cache_read,
@@ -1139,7 +1502,7 @@ fn aggregate<'a>(
                     end_date,
                     end_hour,
                     Arc::clone(&proj_raw),
-                    Arc::clone(&iter.model),
+                    Arc::clone(&model_arc),
                 ))
                 .or_default();
             row.n += 1;
@@ -1160,7 +1523,7 @@ fn aggregate<'a>(
             }
 
             *effort_map
-                .entry((end_date, Arc::clone(&iter.model), rec.effort))
+                .entry((end_date, model_arc, rec.effort))
                 .or_insert(0) += 1;
 
             let su = session_usage.entry(sid).or_default();
@@ -1409,7 +1772,7 @@ fn aggregate<'a>(
     };
 
     ClaudeAggregateResult {
-        events: unified_events,
+        summary: summary_builder.finish(),
         detail: Arc::new(detail),
         unpriced,
     }
@@ -1446,20 +1809,19 @@ mod tests {
         let tail = parse_file_update(&path, &sig, Some(&checkpointed)).unwrap();
         assert!(tail.resumed);
         let resumed = parse_single_file(&path, sig, Some(checkpointed)).unwrap();
-        let start = |records: &[RawClaudeRecord]| match &records[0] {
-            RawClaudeRecord::Assistant {
-                req_start_ts_ms, ..
-            } => req_start_ts_ms.unwrap(),
-            _ => panic!("预期助手记录"),
+        let start = |data: &ClaudeFileData| {
+            let ts = data.usages[0].req_start_ts_ms;
+            assert_ne!(ts, NO_TS);
+            ts
         };
-        assert_eq!(start(&resumed.records), 1_796_443_200_500);
+        assert_eq!(start(&resumed.data), 1_796_443_200_500);
 
         let rewritten = prefix.replace("00.500Z", "00.600Z");
         fs::write(&path, format!("{rewritten}{assistant}\n\n")).unwrap();
         let sig = file_sig(&path).unwrap();
         let rebuilt = parse_file_update(&path, &sig, Some(&resumed)).unwrap();
         assert!(!rebuilt.resumed);
-        assert_eq!(start(&rebuilt.records), 1_796_443_200_600);
+        assert_eq!(start(&rebuilt.data), 1_796_443_200_600);
 
         fs::write(
             &path,
@@ -1468,20 +1830,20 @@ mod tests {
         .unwrap();
         let sig = file_sig(&path).unwrap();
         let incomplete = parse_single_file(&path, sig, Some(resumed)).unwrap();
-        assert!(incomplete.records.is_empty());
+        assert!(incomplete.data.usages.is_empty());
         assert!(incomplete.checkpoint.is_none());
         let mut file = fs::OpenOptions::new().append(true).open(&path).unwrap();
         writeln!(file, "}}}}").unwrap();
         drop(file);
         let sig = file_sig(&path).unwrap();
         let complete = parse_single_file(&path, sig, Some(incomplete)).unwrap();
-        assert_eq!(start(&complete.records), 1_796_443_200_500);
+        assert_eq!(start(&complete.data), 1_796_443_200_500);
         let cached_sig = complete.sig.clone();
         let mut short_read = cached_sig.clone();
         short_read.size += 8;
         let retained = parse_single_file(&path, short_read, Some(complete)).unwrap();
         assert_eq!(retained.sig, cached_sig);
-        assert_eq!(start(&retained.records), 1_796_443_200_500);
+        assert_eq!(start(&retained.data), 1_796_443_200_500);
         let _ = fs::remove_dir_all(&dir);
     }
 
@@ -1506,31 +1868,22 @@ mod tests {
 
         let parsed = parse_single_file(&path, file_sig(&path).unwrap(), None).unwrap();
         let _ = fs::remove_dir_all(&dir);
-        assert_eq!(parsed.records.len(), 8);
-        assert!(matches!(
-            &parsed.records[0],
-            RawClaudeRecord::AiTitle { title, .. } if &**title == "修复登录"
-        ));
+        let data = &parsed.data;
+        assert_eq!(data.titles.len(), 1);
+        assert!(!data.titles[0].is_custom);
+        assert_eq!(&*data.titles[0].title, "修复登录");
 
-        let users: Vec<(bool, bool, bool, u64, u64)> = parsed
-            .records
+        let users: Vec<(bool, bool, bool, u64, u64)> = data
+            .user_events
             .iter()
-            .filter_map(|r| match r {
-                RawClaudeRecord::User {
-                    is_prompt,
-                    has_image,
-                    is_interrupt,
-                    lines_added,
-                    lines_removed,
-                    ..
-                } => Some((
-                    *is_prompt,
-                    *has_image,
-                    *is_interrupt,
-                    *lines_added,
-                    *lines_removed,
-                )),
-                _ => None,
+            .map(|u| {
+                (
+                    (u.flags & FLAG_PROMPT) != 0,
+                    (u.flags & FLAG_IMAGE) != 0,
+                    (u.flags & FLAG_INTERRUPT) != 0,
+                    u.lines_added,
+                    u.lines_removed,
+                )
             })
             .collect();
         // 文本提问、工具结果回传、用户中断、纯图片提问
@@ -1544,41 +1897,35 @@ mod tests {
             ]
         );
 
-        let assistants: Vec<_> = parsed
-            .records
-            .iter()
-            .filter_map(|r| match r {
-                RawClaudeRecord::Assistant {
-                    req_start_ts_ms,
-                    dedup_key,
-                    effort,
-                    iterations,
-                    tool_names,
-                    ..
-                } => Some((req_start_ts_ms, dedup_key, effort, iterations, tool_names)),
-                _ => None,
-            })
-            .collect();
-        assert_eq!(assistants.len(), 3);
+        // <synthetic> 占位回复不产生用量，因此仅保留 2 条用量记录
+        assert_eq!(data.usages.len(), 2);
         let t0 = 1_796_443_200_000;
 
         // 优先匹配 api-request 的发起时刻；仅有 cache_creation 总量时计入 5 分钟缓存写
-        let (start, key, effort, iters, tools) = &assistants[0];
-        assert_eq!(**start, Some(t0 + 500));
-        assert_eq!(**key, key128("req1|m1"));
-        assert_eq!(**effort, "high");
-        assert_eq!(iters.len(), 1);
-        assert_eq!((iters[0].cw_5m, iters[0].cw_1h), (40, 0));
-        assert_eq!(tools.iter().map(|t| &**t).collect::<Vec<_>>(), ["Edit"]);
+        let u0 = &data.usages[0];
+        assert_eq!(u0.req_start_ts_ms, t0 + 500);
+        assert_eq!(u0.dedup_key.as_u128(), key128("req1|m1"));
+        assert_eq!(CLAUDE_EFFORTS[u0.effort_idx as usize], "high");
+        let iters0 =
+            &data.iters[u0.iter_start as usize..(u0.iter_start as usize + u0.iter_len as usize)];
+        assert_eq!(iters0.len(), 1);
+        assert_eq!((iters0[0].cw_5m, iters0[0].cw_1h), (40, 0));
+        assert_eq!(data.tool_batches.len(), 1);
+        let tb = &data.tool_batches[0];
+        let tools: Vec<&str> = data.tool_name_ids
+            [tb.tool_start as usize..(tb.tool_start + tb.tool_len) as usize]
+            .iter()
+            .map(|&id| data.str_at(id))
+            .collect();
+        assert_eq!(tools, ["Edit"]);
 
         // 无 requestRef 时回退到最近一次用户输入；多轮迭代逐项记录，缺省模型沿用消息模型
-        let (start, _, effort, iters, _) = &assistants[1];
-        assert_eq!(**start, Some(t0 + 30_000));
-        assert_eq!(**effort, "未记录");
-        let models: Vec<&str> = iters.iter().map(|it| &*it.model).collect();
+        let u1 = &data.usages[1];
+        assert_eq!(u1.req_start_ts_ms, t0 + 30_000);
+        assert_eq!(CLAUDE_EFFORTS[u1.effort_idx as usize], "未记录");
+        let iters1 =
+            &data.iters[u1.iter_start as usize..(u1.iter_start as usize + u1.iter_len as usize)];
+        let models: Vec<&str> = iters1.iter().map(|it| data.str_at(it.model)).collect();
         assert_eq!(models, ["claude-opus-5-5", "claude-sonnet-5-5"]);
-
-        // <synthetic> 占位回复不产生用量
-        assert!(assistants[2].3.is_empty());
     }
 }

@@ -3,7 +3,7 @@ use super::common::{
     open_sqlite_readonly, resolve_project_root, round1, round2, round4, should_replace_db_cache,
     top_key_stable, valid_agg_duration_ms, DbReadState, ReadonlyDb, SqliteFileSig,
 };
-use super::UnifiedEvent;
+use super::{PlatformSummary, PlatformSummaryBuilder, UnifiedEvent};
 use crate::models::{ZcodeDetail, ZcodeSessionRow, ZcodeUsageRow};
 use crate::pricing::{CostBreakdown, PricingTable};
 use chrono::{Local, NaiveDate, TimeZone, Timelike};
@@ -73,7 +73,7 @@ impl DbReadState for ParsedZcodeDb {
 }
 
 pub struct ZcodeAggregateResult {
-    pub events: Vec<UnifiedEvent>,
+    pub summary: PlatformSummary,
     pub detail: Arc<ZcodeDetail>,
     pub unpriced: BTreeMap<String, u64>,
 }
@@ -328,6 +328,11 @@ fn parse_db(db_path: &Path, sig: SqliteFileSig, home: &Path) -> Option<ParsedZco
         }
     }
 
+    assistants.shrink_to_fit();
+    prompts.shrink_to_fit();
+    tools.shrink_to_fit();
+    activities.shrink_to_fit();
+
     Some(ParsedZcodeDb {
         sig,
         degraded,
@@ -394,7 +399,7 @@ pub fn sync_and_aggregate(
     };
 
     let mut unpriced: BTreeMap<String, u64> = BTreeMap::new();
-    let mut unified_events: Vec<UnifiedEvent> = Vec::new();
+    let mut summary_builder = PlatformSummaryBuilder::new("zcode", today);
     #[derive(Default)]
     struct ZcodeUsageBucket {
         n: u64,
@@ -554,7 +559,7 @@ pub fn sync_and_aggregate(
             fallback_session_title("", &a.session_id)
         };
 
-        unified_events.push(UnifiedEvent {
+        summary_builder.push(UnifiedEvent {
             platform: "zcode",
             requests: 1,
             session: a.session_id.as_str().into(),
@@ -734,7 +739,7 @@ pub fn sync_and_aggregate(
         .collect();
 
     Some(ZcodeAggregateResult {
-        events: unified_events,
+        summary: summary_builder.finish(),
         detail: Arc::new(ZcodeDetail {
             first_day: first_day.format("%Y-%m-%d").to_string(),
             day_count: (today - first_day).num_days() + 1,
@@ -762,7 +767,7 @@ pub fn sync_and_aggregate(
 fn empty_result(today: NaiveDate) -> ZcodeAggregateResult {
     let ts = today.format("%Y-%m-%d").to_string();
     ZcodeAggregateResult {
-        events: Vec::new(),
+        summary: PlatformSummaryBuilder::new("zcode", today).finish(),
         detail: Arc::new(ZcodeDetail {
             first_day: ts,
             day_count: 1,

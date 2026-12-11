@@ -616,7 +616,7 @@ mod tests {
             NaiveDate::from_ymd_opt(2026, 12, 6).unwrap(),
         );
         assert!(agg.unpriced.is_empty());
-        assert_eq!(agg.events.len(), 1);
+        assert_eq!(agg.summary.recent_events.len(), 1);
         assert_eq!(agg.detail.events.len(), 1);
         assert_eq!(agg.detail.events[0].3, 1);
         assert_eq!(agg.detail.tools[0].1, "读文件与搜索");

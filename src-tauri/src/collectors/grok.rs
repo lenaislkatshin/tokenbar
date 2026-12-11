@@ -954,9 +954,9 @@ mod tests {
             NaiveDate::from_ymd_opt(2026, 12, 7).unwrap(),
         );
         assert!(agg.unpriced.is_empty());
-        assert_eq!(agg.events.len(), 1);
-        assert_eq!(agg.events[0].requests, 3);
-        assert_eq!(agg.events[0].e2e_ms, Some(6_650));
+        assert_eq!(agg.summary.recent_events.len(), 1);
+        assert_eq!(agg.summary.recent_events[0].1.requests, 3);
+        assert_eq!(agg.summary.recent_events[0].1.e2e_ms, Some(6_650));
         assert_eq!(agg.detail.sessions.len(), 1);
         assert_eq!(agg.detail.sessions[0].reqs, 3);
         // 子代理工具归属父会话，会话明细工具数与全局工具明细一致
@@ -966,7 +966,7 @@ mod tests {
         assert_eq!(agg.detail.usage[0].5, 3);
         assert_eq!(agg.detail.usage[0].tps_sample(), (356, 6_650));
         // 官方单价 $2 / $0.5 / $6：21219×2 + 31872×0.5 + 356×6 = 60510 微美元
-        assert!((agg.events[0].cost - 0.06051).abs() < 1e-9);
+        assert!((agg.summary.recent_events[0].1.cost - 0.06051).abs() < 1e-9);
 
         let _ = fs::remove_dir_all(&root);
     }
@@ -1017,8 +1017,8 @@ mod tests {
         let today = NaiveDate::from_ymd_opt(2026, 12, 7).unwrap();
         let mut cache = HashMap::new();
         let agg1 = sync_and_aggregate(&mut cache, &home, &pricing, today, true).unwrap();
-        assert_eq!(agg1.events.len(), 1);
-        assert_eq!(agg1.events[0].requests, 3);
+        assert_eq!(agg1.summary.recent_events.len(), 1);
+        assert_eq!(agg1.summary.recent_events[0].1.requests, 3);
         assert_eq!(agg1.detail.sessions.len(), 1);
         assert_eq!(agg1.detail.sessions[0].title, "sess-parent");
 
@@ -1032,9 +1032,10 @@ mod tests {
         fs::write(parent.join("usage.json"), "{\"turns\": [").unwrap();
         assert!(sync_and_aggregate(&mut cache, &home, &pricing, today, false).is_none());
         let agg_partial = sync_and_aggregate(&mut cache, &home, &pricing, today, true).unwrap();
-        assert_eq!(agg_partial.events.len(), 1);
+        assert_eq!(agg_partial.summary.recent_events.len(), 1);
         assert_eq!(
-            agg_partial.events[0].input + agg_partial.events[0].cache_read,
+            agg_partial.summary.recent_events[0].1.input
+                + agg_partial.summary.recent_events[0].1.cache_read,
             53_091
         );
 
@@ -1042,7 +1043,7 @@ mod tests {
         fs::write(parent.join("usage.json"), orig_usage).unwrap();
         fs::write(parent.join("summary.json"), "").unwrap();
         let agg_empty = sync_and_aggregate(&mut cache, &home, &pricing, today, true).unwrap();
-        assert_eq!(agg_empty.events.len(), 1);
+        assert_eq!(agg_empty.summary.recent_events.len(), 1);
         assert_eq!(agg_empty.detail.sessions[0].reqs, 3);
 
         assert_eq!(normalize_grok_model("grok-4.7-build-fast"), "grok-4.7-fast");

@@ -19,8 +19,8 @@ use crate::models::{
 use crate::pricing::{AppPreferences, PricingTable};
 use chrono::{Duration, FixedOffset, Local, NaiveDate, TimeZone};
 use common::{
-    calc_live_tps, home_dir, round4, valid_agg_duration_ms, valid_ttft_ms, MAX_DURATION_MS,
-    MIN_DURATION_MS,
+    calc_live_tps, home_dir, release_unused_memory, round4, valid_agg_duration_ms, valid_ttft_ms,
+    MAX_DURATION_MS, MIN_DURATION_MS,
 };
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::cmp::Reverse;
@@ -114,6 +114,209 @@ pub struct UnifiedEvent {
     pub e2e_ms: Option<u64>,
     pub decode_ms: Option<u64>,
     pub ttft_ms: Option<u64>,
+}
+
+/// 最近 48 小时滚窗样本，供半小时 `SlotRollover` 在不重扫文件的前提下重算 24h 分箱
+#[derive(Debug, Clone, Copy)]
+pub struct RollingSample {
+    pub ts_ms: i64,
+    pub requests: u64,
+    pub tokens: u64,
+    pub cost: f64,
+}
+
+/// 单平台流式汇总结果：避免在内存中长期保留全量历史 `Vec<UnifiedEvent>`
+pub struct PlatformSummary {
+    pub platform: &'static str,
+    pub daily: BTreeMap<NaiveDate, PlatformDayBucket>,
+    pub models: [Vec<SummaryModelRow>; 5],
+    pub sessions: RangeCountMap,
+    pub today_cost: f64,
+    pub today_tokens: u64,
+    pub today_requests: u64,
+    pub active_sessions: Vec<LiveSessionItem>,
+    /// 本平台最新的最多 60 条事件，附带平台内采集序号以保持并列时间戳的稳定顺序
+    pub recent_events: Vec<(usize, UnifiedEvent)>,
+    pub rolling_events: Vec<RollingSample>,
+}
+
+/// 在各平台聚合阶段流式消费 `UnifiedEvent`，直接折叠为紧凑的 `PlatformSummary`
+pub struct PlatformSummaryBuilder {
+    platform: &'static str,
+    today: NaiveDate,
+    week_start: NaiveDate,
+    d30_start: NaiveDate,
+    d90_start: NaiveDate,
+    rolling_cutoff: NaiveDate,
+    seq: usize,
+    daily: BTreeMap<NaiveDate, PlatformDayBucket>,
+    model_buckets: [FxHashMap<Arc<str>, ModelAcc>; 5],
+    sess_sets: [FxHashSet<Arc<str>>; 5],
+    today_cost: f64,
+    today_tokens: u64,
+    today_requests: u64,
+    today_sessions: FxHashMap<Arc<str>, LiveSessionItem>,
+    recent_slots: Vec<UnifiedEvent>,
+    latest: BinaryHeap<Reverse<(i64, Reverse<usize>, usize)>>,
+    rolling_events: Vec<RollingSample>,
+}
+
+impl PlatformSummaryBuilder {
+    pub fn new(platform: &'static str, today: NaiveDate) -> Self {
+        Self {
+            platform,
+            today,
+            week_start: today - Duration::days(6),
+            d30_start: today - Duration::days(29),
+            d90_start: today - Duration::days(89),
+            rolling_cutoff: today - Duration::days(2),
+            seq: 0,
+            daily: BTreeMap::new(),
+            model_buckets: std::array::from_fn(|_| FxHashMap::default()),
+            sess_sets: std::array::from_fn(|_| FxHashSet::default()),
+            today_cost: 0.0,
+            today_tokens: 0,
+            today_requests: 0,
+            today_sessions: FxHashMap::default(),
+            recent_slots: Vec::with_capacity(RECENT_EVENT_LIMIT),
+            latest: BinaryHeap::with_capacity(RECENT_EVENT_LIMIT),
+            rolling_events: Vec::new(),
+        }
+    }
+
+    pub fn push(&mut self, e: UnifiedEvent) {
+        let seq = self.seq;
+        self.seq += 1;
+
+        let b = self.daily.entry(e.date).or_default();
+        b.n += e.requests;
+        b.r#in += e.input;
+        b.cr += e.cache_read;
+        b.cw += e.cache_write;
+        b.out += e.output;
+        b.cost += e.cost;
+        b.ci += e.ci;
+        b.ccr += e.ccr;
+        b.ccw += e.ccw;
+        b.co += e.co;
+
+        let in_ranges = [
+            e.date == self.today,
+            e.date >= self.week_start,
+            e.date >= self.d30_start,
+            e.date >= self.d90_start,
+            true,
+        ];
+        for (r_idx, &matched) in in_ranges.iter().enumerate() {
+            if !matched {
+                continue;
+            }
+            if !self.sess_sets[r_idx].contains(&e.session) {
+                self.sess_sets[r_idx].insert(Arc::clone(&e.session));
+            }
+            accumulate_model(&mut self.model_buckets[r_idx], &e);
+        }
+
+        let tok = e.input + e.cache_read + e.cache_write + e.output;
+        if e.date == self.today {
+            self.today_cost += e.cost;
+            self.today_tokens += tok;
+            self.today_requests += e.requests;
+
+            let entry = if let Some(existing) = self.today_sessions.get_mut(&e.session) {
+                existing
+            } else {
+                self.today_sessions
+                    .entry(Arc::clone(&e.session))
+                    .or_insert_with(|| LiveSessionItem {
+                        platform: e.platform.into(),
+                        session_id: e.session.to_string(),
+                        project: e.project.to_string(),
+                        title: e.session_title.to_string(),
+                        model: e.model.to_string(),
+                        last_ts_ms: e.ts_ms,
+                        calls: 0,
+                        cost: 0.0,
+                        tokens: 0,
+                    })
+            };
+            entry.calls += e.requests;
+            entry.cost += e.cost;
+            entry.tokens += tok;
+            if e.ts_ms >= entry.last_ts_ms {
+                entry.last_ts_ms = e.ts_ms;
+                entry.model = e.model.to_string();
+            }
+        }
+
+        if e.date >= self.rolling_cutoff {
+            self.rolling_events.push(RollingSample {
+                ts_ms: e.ts_ms,
+                requests: e.requests,
+                tokens: tok,
+                cost: e.cost,
+            });
+        }
+
+        if self.recent_slots.len() < RECENT_EVENT_LIMIT {
+            let slot = self.recent_slots.len();
+            let key = Reverse((e.ts_ms, Reverse(seq), slot));
+            self.recent_slots.push(e);
+            self.latest.push(key);
+        } else if let Some(mut oldest) = self.latest.peek_mut() {
+            if (e.ts_ms, Reverse(seq)) > ((oldest.0).0, (oldest.0).1) {
+                let slot = (oldest.0).2;
+                let ts_ms = e.ts_ms;
+                self.recent_slots[slot] = e;
+                *oldest = Reverse((ts_ms, Reverse(seq), slot));
+            }
+        }
+    }
+
+    pub fn finish(mut self) -> PlatformSummary {
+        let models = self
+            .model_buckets
+            .map(|map| finalize_platform_model_rows(self.platform, map));
+        let sessions = RangeCountMap {
+            today: self.sess_sets[0].len(),
+            week: self.sess_sets[1].len(),
+            d30: self.sess_sets[2].len(),
+            d90: self.sess_sets[3].len(),
+            all: self.sess_sets[4].len(),
+        };
+        let active_sessions: Vec<LiveSessionItem> = self
+            .today_sessions
+            .into_values()
+            .map(|mut s| {
+                s.cost = round4(s.cost);
+                s
+            })
+            .collect();
+
+        let mut slots: Vec<Option<UnifiedEvent>> =
+            self.recent_slots.into_iter().map(Some).collect();
+        let recent_events: Vec<(usize, UnifiedEvent)> = self
+            .latest
+            .into_sorted_vec()
+            .into_iter()
+            .filter_map(|Reverse((_, Reverse(seq), slot))| slots[slot].take().map(|e| (seq, e)))
+            .collect();
+
+        self.rolling_events.shrink_to_fit();
+
+        PlatformSummary {
+            platform: self.platform,
+            daily: self.daily,
+            models,
+            sessions,
+            today_cost: self.today_cost,
+            today_tokens: self.today_tokens,
+            today_requests: self.today_requests,
+            active_sessions,
+            recent_events,
+            rolling_events: self.rolling_events,
+        }
+    }
 }
 
 pub struct UsageEngine {
@@ -350,25 +553,25 @@ impl UsageEngine {
         let km = self.km_agg.as_ref().expect("kimi agg initialized");
         let mm = self.mm_agg.as_ref().expect("minimax agg initialized");
 
-        let all_events: Vec<&UnifiedEvent> = ag
-            .events
-            .iter()
-            .chain(cl.events.iter())
-            .chain(cx.events.iter())
-            .chain(dsh_res.events.iter())
-            .chain(gk.events.iter())
-            .chain(km.events.iter())
-            .chain(mm.events.iter())
-            .chain(zc.events.iter())
-            .collect();
+        // 保持与历史顺序一致的平台链顺序，保证同毫秒事件排序稳定
+        let summaries: [&PlatformSummary; 8] = [
+            &ag.summary,
+            &cl.summary,
+            &cx.summary,
+            &dsh_res.summary,
+            &gk.summary,
+            &km.summary,
+            &mm.summary,
+            &zc.summary,
+        ];
 
         let d90_start = today - Duration::days(89);
         let d30_start = today - Duration::days(29);
         let week_start = today - Duration::days(6);
 
-        let start_day = all_events
+        let start_day = summaries
             .iter()
-            .map(|e| e.date)
+            .filter_map(|s| s.daily.keys().next().copied())
             .min()
             .unwrap_or(today)
             .min(today);
@@ -378,39 +581,12 @@ impl UsageEngine {
                 .take(span_days)
                 .collect();
 
-        let mut model_buckets: [FxHashMap<(&'static str, &str), ModelAcc<'_>>; 5] =
-            std::array::from_fn(|_| FxHashMap::default());
-        let mut sess_sets: PlatformMap<[FxHashSet<&str>; 5]> = PlatformMap::default();
-
-        for &e in &all_events {
-            let day_idx = (e.date - start_day).num_days() as usize;
-            if let Some(buckets) = daily.get_mut(day_idx) {
-                let b = buckets.get_mut(e.platform);
-                b.n += e.requests;
-                b.r#in += e.input;
-                b.cr += e.cache_read;
-                b.cw += e.cache_write;
-                b.out += e.output;
-                b.cost += e.cost;
-                b.ci += e.ci;
-                b.ccr += e.ccr;
-                b.ccw += e.ccw;
-                b.co += e.co;
-            }
-
-            let in_ranges = [
-                e.date == today,
-                e.date >= week_start,
-                e.date >= d30_start,
-                e.date >= d90_start,
-                true,
-            ];
-            for (r_idx, &matched) in in_ranges.iter().enumerate() {
-                if !matched {
-                    continue;
+        for s in &summaries {
+            for (&date, bucket) in &s.daily {
+                let day_idx = (date - start_day).num_days() as usize;
+                if let Some(buckets) = daily.get_mut(day_idx) {
+                    *buckets.get_mut(s.platform) = bucket.clone();
                 }
-                sess_sets.get_mut(e.platform)[r_idx].insert(&e.session);
-                accumulate_model(&mut model_buckets[r_idx], e);
             }
         }
 
@@ -432,28 +608,23 @@ impl UsageEngine {
 
         let models_by_range: BTreeMap<String, Vec<SummaryModelRow>> = RANGE_KEYS
             .into_iter()
-            .zip(model_buckets)
-            .map(|(key, map)| (key.into(), finalize_model_rows(map)))
-            .collect();
-
-        let sessions_map: BTreeMap<String, RangeCountMap> = PLATFORMS
-            .iter()
-            .map(|p| {
-                let sets = sess_sets.get(p.id);
-                (
-                    p.id.into(),
-                    RangeCountMap {
-                        today: sets[0].len(),
-                        week: sets[1].len(),
-                        d30: sets[2].len(),
-                        d90: sets[3].len(),
-                        all: sets[4].len(),
-                    },
-                )
+            .enumerate()
+            .map(|(r_idx, key)| {
+                let mut rows: Vec<SummaryModelRow> = summaries
+                    .iter()
+                    .flat_map(|s| s.models[r_idx].iter().cloned())
+                    .collect();
+                sort_model_rows(&mut rows);
+                (key.into(), rows)
             })
             .collect();
 
-        let live = build_live_telemetry(&all_events, &now, today);
+        let sessions_map: BTreeMap<String, RangeCountMap> = summaries
+            .iter()
+            .map(|s| (s.platform.into(), s.sessions.clone()))
+            .collect();
+
+        let live = build_live_telemetry(&summaries, &now, today);
 
         let summary = SummaryData {
             d90_start: format_day(d90_start),
@@ -493,14 +664,15 @@ impl UsageEngine {
         };
 
         self.last_snapshot = Some(snapshot.clone());
+        if aggregate_changed {
+            release_unused_memory();
+        }
         snapshot
     }
 }
 
-struct ModelAcc<'a> {
-    platform: &'static str,
-    model: &'a str,
-    sessions: FxHashSet<&'a str>,
+struct ModelAcc {
+    sessions: FxHashSet<Arc<str>>,
     n: u64,
     inp: u64,
     cr: u64,
@@ -515,15 +687,11 @@ struct ModelAcc<'a> {
     ttft_n: u64,
 }
 
-fn accumulate_model<'a>(
-    map: &mut FxHashMap<(&'static str, &'a str), ModelAcc<'a>>,
-    e: &'a UnifiedEvent,
-) {
-    let b = map
-        .entry((e.platform, &e.model))
-        .or_insert_with(|| ModelAcc {
-            platform: e.platform,
-            model: &e.model,
+fn accumulate_model(map: &mut FxHashMap<Arc<str>, ModelAcc>, e: &UnifiedEvent) {
+    let b = if let Some(existing) = map.get_mut(&e.model) {
+        existing
+    } else {
+        map.entry(Arc::clone(&e.model)).or_insert_with(|| ModelAcc {
             sessions: FxHashSet::default(),
             n: 0,
             inp: 0,
@@ -537,8 +705,11 @@ fn accumulate_model<'a>(
             dec_ms: 0,
             ttft_ms: 0,
             ttft_n: 0,
-        });
-    b.sessions.insert(&e.session);
+        })
+    };
+    if !b.sessions.contains(&e.session) {
+        b.sessions.insert(Arc::clone(&e.session));
+    }
     b.n += e.requests;
     b.inp += e.input;
     b.cr += e.cache_read;
@@ -559,12 +730,14 @@ fn accumulate_model<'a>(
     }
 }
 
-fn finalize_model_rows(map: FxHashMap<(&'static str, &str), ModelAcc<'_>>) -> Vec<SummaryModelRow> {
-    let mut rows: Vec<SummaryModelRow> = map
-        .into_values()
-        .map(|b| SummaryModelRow {
-            platform: b.platform.into(),
-            model: b.model.into(),
+fn finalize_platform_model_rows(
+    platform: &'static str,
+    map: FxHashMap<Arc<str>, ModelAcc>,
+) -> Vec<SummaryModelRow> {
+    map.into_iter()
+        .map(|(model, b)| SummaryModelRow {
+            platform: platform.into(),
+            model: model.to_string(),
             sessions: b.sessions.len(),
             n: b.n,
             r#in: b.inp,
@@ -579,7 +752,10 @@ fn finalize_model_rows(map: FxHashMap<(&'static str, &str), ModelAcc<'_>>) -> Ve
             ttft_ms: b.ttft_ms,
             ttft_n: b.ttft_n,
         })
-        .collect();
+        .collect()
+}
+
+fn sort_model_rows(rows: &mut [SummaryModelRow]) {
     rows.sort_by(|a, b| {
         let ta = a.r#in + a.cr + a.cw + a.out;
         let tb = b.r#in + b.cr + b.cw + b.out;
@@ -592,7 +768,6 @@ fn finalize_model_rows(map: FxHashMap<(&'static str, &str), ModelAcc<'_>>) -> Ve
             .then_with(|| a.platform.cmp(&b.platform))
             .then_with(|| a.model.cmp(&b.model))
     });
-    rows
 }
 
 fn format_day(d: NaiveDate) -> String {
@@ -600,7 +775,7 @@ fn format_day(d: NaiveDate) -> String {
 }
 
 fn build_live_telemetry(
-    all_events: &[&UnifiedEvent],
+    summaries: &[&PlatformSummary],
     now: &chrono::DateTime<Local>,
     today: NaiveDate,
 ) -> LiveTelemetry {
@@ -625,54 +800,28 @@ fn build_live_telemetry(
         })
         .collect();
 
-    let mut latest = BinaryHeap::with_capacity(RECENT_EVENT_LIMIT);
-    let mut today_sessions: FxHashMap<(&'static str, &str), LiveSessionItem> = FxHashMap::default();
+    let mut active_sessions: Vec<LiveSessionItem> = Vec::new();
+    let mut recent_candidates: Vec<(usize, usize, &UnifiedEvent)> = Vec::new();
 
-    for (idx, &e) in all_events.iter().enumerate() {
-        let tok = e.input + e.cache_read + e.cache_write + e.output;
-        if e.date == today {
-            *today_by.get_mut(e.platform) += e.cost;
-            *today_tokens_by.get_mut(e.platform) += tok;
-            *today_reqs_by.get_mut(e.platform) += e.requests;
+    for (plat_order, s) in summaries.iter().enumerate() {
+        *today_by.get_mut(s.platform) = s.today_cost;
+        *today_tokens_by.get_mut(s.platform) = s.today_tokens;
+        *today_reqs_by.get_mut(s.platform) = s.today_requests;
+        active_sessions.extend(s.active_sessions.iter().cloned());
 
-            let entry = today_sessions
-                .entry((e.platform, &e.session))
-                .or_insert_with(|| LiveSessionItem {
-                    platform: e.platform.into(),
-                    session_id: e.session.to_string(),
-                    project: e.project.to_string(),
-                    title: e.session_title.to_string(),
-                    model: e.model.to_string(),
-                    last_ts_ms: e.ts_ms,
-                    calls: 0,
-                    cost: 0.0,
-                    tokens: 0,
-                });
-            entry.calls += e.requests;
-            entry.cost += e.cost;
-            entry.tokens += tok;
-            if e.ts_ms >= entry.last_ts_ms {
-                entry.last_ts_ms = e.ts_ms;
-                entry.model = e.model.to_string();
-            }
+        for (seq, e) in &s.recent_events {
+            recent_candidates.push((plat_order, *seq, e));
         }
 
-        // 时间相同时沿用采集顺序，堆顶保留当前第 60 条的排序键。
-        let key = Reverse((e.ts_ms, Reverse(idx)));
-        if latest.len() < RECENT_EVENT_LIMIT {
-            latest.push(key);
-        } else if let Some(mut oldest) = latest.peek_mut() {
-            if key < *oldest {
-                *oldest = key;
-            }
-        }
-        let sec = e.ts_ms.div_euclid(1000);
-        if sec >= start_slot_sec && sec < cur_slot_sec + ROLLING_SLOT_SECS {
-            let slot_i = ((sec - start_slot_sec) / ROLLING_SLOT_SECS) as usize;
-            if let Some(slot) = rolling_24h.get_mut(slot_i) {
-                *slot.cost.get_mut(e.platform) += e.cost;
-                *slot.n.get_mut(e.platform) += e.requests;
-                *slot.tok.get_mut(e.platform) += tok;
+        for r in &s.rolling_events {
+            let sec = r.ts_ms.div_euclid(1000);
+            if sec >= start_slot_sec && sec < cur_slot_sec + ROLLING_SLOT_SECS {
+                let slot_i = ((sec - start_slot_sec) / ROLLING_SLOT_SECS) as usize;
+                if let Some(slot) = rolling_24h.get_mut(slot_i) {
+                    *slot.cost.get_mut(s.platform) += r.cost;
+                    *slot.n.get_mut(s.platform) += r.requests;
+                    *slot.tok.get_mut(s.platform) += r.tokens;
+                }
             }
         }
     }
@@ -681,11 +830,18 @@ fn build_live_telemetry(
         round_platform_costs(&mut slot.cost);
     }
 
-    let recent_events: Vec<LiveEventItem> = latest
-        .into_sorted_vec()
+    recent_candidates.sort_by(|a, b| {
+        b.2.ts_ms
+            .cmp(&a.2.ts_ms)
+            .then_with(|| a.0.cmp(&b.0))
+            .then_with(|| a.1.cmp(&b.1))
+    });
+    recent_candidates.truncate(RECENT_EVENT_LIMIT);
+
+    let recent_events: Vec<LiveEventItem> = recent_candidates
         .into_iter()
-        .map(|Reverse((ms, Reverse(idx)))| {
-            let e = all_events[idx];
+        .map(|(_, _, e)| {
+            let ms = e.ts_ms;
             let dt = Local.timestamp_millis_opt(ms).single().unwrap_or(*now);
             let time_label = if dt.date_naive() == today {
                 dt.format("%H:%M:%S").to_string()
@@ -720,15 +876,7 @@ fn build_live_telemetry(
         })
         .collect();
 
-    let mut active_sessions: Vec<LiveSessionItem> = today_sessions
-        .into_values()
-        .map(|mut s| {
-            s.cost = round4(s.cost);
-            s
-        })
-        .collect();
     active_sessions.sort_by(|a, b| b.last_ts_ms.cmp(&a.last_ts_ms));
-
     round_platform_costs(&mut today_by);
 
     LiveTelemetry {

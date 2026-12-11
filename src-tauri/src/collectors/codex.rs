@@ -1,14 +1,15 @@
 use super::common::{
     build_ranked_index, compute_active_minutes, day_offset, fallback_session_title, file_sig,
     find_first_day, list_files, read_text_lines, resolve_project_root, round1, round2, round4,
-    top_key_stable, valid_agg_duration_ms, FileSig, TextLines,
+    top_key_stable, valid_agg_duration_ms, FileSig, OptKey128, StrPool, TextLines,
 };
 use super::log_json::LogJson::{self, Array, Object, Value};
-use super::UnifiedEvent;
+use super::{PlatformSummary, PlatformSummaryBuilder, UnifiedEvent};
 use crate::models::{CodexDetail, CodexSessionRow, CodexUsageRow};
 use crate::pricing::{CostBreakdown, PricingTable};
 use chrono::{DateTime, Local, NaiveDate, TimeZone, Timelike};
 use rayon::prelude::*;
+use rustc_hash::FxHashSet;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::io::BufRead;
@@ -74,11 +75,11 @@ const LOG_RECORD: LogJson = Object(&[
 
 #[derive(Debug, Clone)]
 pub struct RawCodexTokenEvent {
-    pub response_id: Option<String>,
+    pub response_id: OptKey128,
     pub ts_ms: i64,
-    pub model: String,
-    pub effort: String,
-    pub project: String,
+    pub model: Arc<str>,
+    pub effort: Arc<str>,
+    pub project: Arc<str>,
     pub cur_total: u64,
     pub raw_in: u64,
     pub cache_read: u64,
@@ -91,15 +92,15 @@ pub struct RawCodexTokenEvent {
 #[derive(Debug, Clone)]
 pub struct RawCodexPrompt {
     pub ts_sec: i64,
-    pub project: String,
-    pub entry: String,
+    pub project: Arc<str>,
+    pub entry: Arc<str>,
 }
 
 #[derive(Debug, Clone)]
 pub struct RawCodexTool {
     pub ts_sec: Option<i64>,
-    pub project: String,
-    pub name: String,
+    pub project: Arc<str>,
+    pub name: Arc<str>,
 }
 
 #[derive(Debug, Clone)]
@@ -108,32 +109,32 @@ pub struct ParsedCodexFile {
     pub sid: String,
     pub is_auto_review: bool,
     pub start_ts: Option<i64>,
-    pub project: String,
-    pub entry: String,
+    pub project: Arc<str>,
+    pub entry: Arc<str>,
     pub title: String,
     pub token_events: Vec<RawCodexTokenEvent>,
     pub prompts: Vec<RawCodexPrompt>,
     pub tools: Vec<RawCodexTool>,
     pub compactions: Vec<i64>,
     pub aborts: Vec<i64>,
-    pub activities: Vec<(i64, String)>,
+    pub activities: Vec<(i64, Arc<str>)>,
 }
 
 pub struct CodexAggregateResult {
-    pub events: Vec<UnifiedEvent>,
+    pub summary: PlatformSummary,
     pub detail: Arc<CodexDetail>,
     pub unpriced: BTreeMap<String, u64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 enum CodexDedupKey {
-    ResponseId(String),
+    ResponseId(u128),
     Legacy(String, i64, u64, u64, u64, u64),
 }
 
 fn token_dedup_key(sid: &str, ev: &RawCodexTokenEvent) -> CodexDedupKey {
-    match &ev.response_id {
-        Some(rid) => CodexDedupKey::ResponseId(rid.clone()),
+    match ev.response_id.get() {
+        Some(rid) => CodexDedupKey::ResponseId(rid),
         None => CodexDedupKey::Legacy(
             sid.to_string(),
             ev.ts_ms,
@@ -235,15 +236,16 @@ fn parse_codex_lines(
     sig: FileSig,
     home: &Path,
 ) -> Option<ParsedCodexFile> {
-    let mut cur_model = "unknown".to_string();
-    let mut first_known_model: Option<String> = None;
-    let mut cur_effort = "未记录".to_string();
-    let mut cur_project = "未记录项目".to_string();
-    let mut sess_project = "未记录项目".to_string();
+    let mut pool = StrPool::default();
+    let mut cur_model = pool.intern("unknown");
+    let mut first_known_model: Option<Arc<str>> = None;
+    let mut cur_effort = pool.intern("未记录");
+    let mut cur_project = pool.intern("未记录项目");
+    let mut sess_project = Arc::clone(&cur_project);
     let mut proj_cache: HashMap<String, String> = HashMap::new();
     let mut originator = String::new();
     let mut thread_source = "user".to_string();
-    let mut entry = "其他".to_string();
+    let mut entry = pool.intern("其他");
     let mut title = String::new();
     let mut start_ts: Option<i64> = None;
     let mut prev_total: u64 = 0;
@@ -314,18 +316,19 @@ fn parse_codex_lines(
                 }
                 if let Some(cwd) = pl.get("cwd").and_then(|v| v.as_str()) {
                     if !cwd.is_empty() {
-                        cur_project = resolve_project_root(cwd, home, &mut proj_cache);
-                        sess_project = cur_project.clone();
+                        let resolved = resolve_project_root(cwd, home, &mut proj_cache);
+                        cur_project = pool.intern(&resolved);
+                        sess_project = Arc::clone(&cur_project);
                     }
                 }
-                entry = entry_label(&originator, &thread_source);
+                entry = pool.intern(&entry_label(&originator, &thread_source));
             }
             "turn_context" => {
                 if let Some(m) = pl.get("model").and_then(|v| v.as_str()) {
                     if !m.is_empty() {
-                        cur_model = m.to_string();
+                        cur_model = pool.intern(m);
                         if first_known_model.is_none() {
-                            first_known_model = Some(cur_model.clone());
+                            first_known_model = Some(Arc::clone(&cur_model));
                         }
                     }
                 }
@@ -338,16 +341,17 @@ fn parse_codex_lines(
                 if let Some(eff) = eff_opt {
                     let lower = eff.to_lowercase();
                     cur_effort = if EFFORT_ORDER.contains(&lower.as_str()) {
-                        lower
+                        pool.intern(&lower)
                     } else {
-                        "未记录".into()
+                        pool.intern("未记录")
                     };
                 }
                 if let Some(cwd) = pl.get("cwd").and_then(|v| v.as_str()) {
                     if !cwd.is_empty() {
-                        cur_project = resolve_project_root(cwd, home, &mut proj_cache);
-                        if sess_project == "未记录项目" {
-                            sess_project = cur_project.clone();
+                        let resolved = resolve_project_root(cwd, home, &mut proj_cache);
+                        cur_project = pool.intern(&resolved);
+                        if &*sess_project == "未记录项目" {
+                            sess_project = Arc::clone(&cur_project);
                         }
                     }
                 }
@@ -383,13 +387,13 @@ fn parse_codex_lines(
                     .get("response_id")
                     .and_then(|v| v.as_str())
                     .filter(|s| !s.is_empty())
-                    .map(|s| s.to_string());
+                    .map_or(OptKey128::NONE, OptKey128::hash_str);
                 let rec_model = pl
                     .get("model")
                     .and_then(|v| v.as_str())
                     .filter(|s| !s.is_empty())
-                    .map(|s| s.to_string())
-                    .unwrap_or_else(|| cur_model.clone());
+                    .map(|s| pool.intern(s))
+                    .unwrap_or_else(|| Arc::clone(&cur_model));
                 let e2e_ms = tur_start_ms.and_then(|st| {
                     let end = tur_last_model_ms
                         .filter(|&e| e > st && e <= ms)
@@ -402,8 +406,8 @@ fn parse_codex_lines(
                     response_id,
                     ts_ms: ms,
                     model: rec_model,
-                    effort: cur_effort.clone(),
-                    project: cur_project.clone(),
+                    effort: Arc::clone(&cur_effort),
+                    project: Arc::clone(&cur_project),
                     cur_total,
                     raw_in,
                     cache_read,
@@ -426,18 +430,15 @@ fn parse_codex_lines(
                         tur_last_model_ms = Some(ms);
                         tc_last_model_ms = Some(ms);
                     }
-                    let tname = pl
-                        .get("name")
-                        .and_then(|v| v.as_str())
-                        .unwrap_or("unknown")
-                        .to_string();
+                    let tname =
+                        pool.intern(pl.get("name").and_then(|v| v.as_str()).unwrap_or("unknown"));
                     tools.push(RawCodexTool {
                         ts_sec,
-                        project: cur_project.clone(),
+                        project: Arc::clone(&cur_project),
                         name: tname,
                     });
                     if let Some(s) = ts_sec {
-                        activities.push((s, cur_project.clone()));
+                        activities.push((s, Arc::clone(&cur_project)));
                     }
                 } else if pt == "custom_tool_call_output" || pt == "function_call_output" {
                     if let Some(ms) = ts_ms {
@@ -466,7 +467,7 @@ fn parse_codex_lines(
                         }
                     }
                     if let Some(s) = ts_sec {
-                        activities.push((s, cur_project.clone()));
+                        activities.push((s, Arc::clone(&cur_project)));
                     }
                 } else if pt == "message" || pt == "agent_message" {
                     if pt == "agent_message"
@@ -479,7 +480,7 @@ fn parse_codex_lines(
                         }
                     }
                     if let Some(s) = ts_sec {
-                        activities.push((s, cur_project.clone()));
+                        activities.push((s, Arc::clone(&cur_project)));
                     }
                 }
             }
@@ -494,13 +495,13 @@ fn parse_codex_lines(
                         tc_last_model_ms = None;
                     }
                     if let Some(s) = ts_sec {
-                        entry = entry_label(&originator, &thread_source);
+                        entry = pool.intern(&entry_label(&originator, &thread_source));
                         prompts.push(RawCodexPrompt {
                             ts_sec: s,
-                            project: cur_project.clone(),
-                            entry: entry.clone(),
+                            project: Arc::clone(&cur_project),
+                            entry: Arc::clone(&entry),
                         });
-                        activities.push((s, cur_project.clone()));
+                        activities.push((s, Arc::clone(&cur_project)));
                     }
                 } else if pt == "item_completed" {
                     if pl
@@ -566,11 +567,11 @@ fn parse_codex_lines(
                     tc_last_model_ms = None;
                     tc_saw_model_output = false;
                     tc_events.push(RawCodexTokenEvent {
-                        response_id: None,
+                        response_id: OptKey128::NONE,
                         ts_ms: ms,
-                        model: cur_model.clone(),
-                        effort: cur_effort.clone(),
-                        project: cur_project.clone(),
+                        model: Arc::clone(&cur_model),
+                        effort: Arc::clone(&cur_effort),
+                        project: Arc::clone(&cur_project),
                         cur_total,
                         raw_in,
                         cache_read,
@@ -591,15 +592,22 @@ fn parse_codex_lines(
         tc_events
     };
     for ev in &mut token_events {
-        if ev.model == "unknown" {
+        if &*ev.model == "unknown" {
             if let Some(ref fm) = first_known_model {
-                ev.model = fm.clone();
+                ev.model = Arc::clone(fm);
             }
         }
-        if ev.project == "未记录项目" && sess_project != "未记录项目" {
-            ev.project = sess_project.clone();
+        if &*ev.project == "未记录项目" && &*sess_project != "未记录项目" {
+            ev.project = Arc::clone(&sess_project);
         }
     }
+
+    token_events.shrink_to_fit();
+    prompts.shrink_to_fit();
+    tools.shrink_to_fit();
+    compactions.shrink_to_fit();
+    aborts.shrink_to_fit();
+    activities.shrink_to_fit();
 
     Some(ParsedCodexFile {
         sig,
@@ -694,9 +702,9 @@ pub fn sync_and_aggregate(
         }
     }
 
-    let mut seen_token_keys: HashSet<CodexDedupKey> = HashSet::new();
+    let mut seen_token_keys: FxHashSet<CodexDedupKey> = FxHashSet::default();
     let mut unpriced: BTreeMap<String, u64> = BTreeMap::new();
-    let mut unified_events: Vec<UnifiedEvent> = Vec::new();
+    let mut summary_builder = PlatformSummaryBuilder::new("codex", today);
 
     #[derive(Default)]
     struct CodexUsageBucket {
@@ -760,8 +768,8 @@ pub fn sync_and_aggregate(
         let sess = sessions.entry(sid.clone()).or_insert_with(|| SessAcc {
             id: sid.clone(),
             start_ts: file.start_ts,
-            project: file.project.clone(),
-            entry: file.entry.clone(),
+            project: file.project.to_string(),
+            entry: file.entry.to_string(),
             title: file.title.clone(),
             prompts: 0,
             requests: 0,
@@ -778,15 +786,15 @@ pub fn sync_and_aggregate(
                 sess.start_ts = Some(st);
             }
         }
-        if sess.project == "未记录项目" && file.project != "未记录项目" {
-            sess.project = file.project.clone();
+        if sess.project == "未记录项目" && &*file.project != "未记录项目" {
+            sess.project = file.project.to_string();
         }
         if sess.title.is_empty() && !file.title.is_empty() {
             sess.title = file.title.clone();
         }
 
         for &(s, ref proj) in &file.activities {
-            activity.push((s, proj.clone(), sid.clone()));
+            activity.push((s, proj.to_string(), sid.clone()));
         }
         for &s in &file.compactions {
             if let Some(dt) = Local.timestamp_opt(s, 0).single() {
@@ -804,7 +812,7 @@ pub fn sync_and_aggregate(
                 if let Some(dt) = Local.timestamp_opt(s, 0).single() {
                     let day = dt.date_naive();
                     *tools_map
-                        .entry((day, t.project.clone(), t.name.clone()))
+                        .entry((day, t.project.to_string(), t.name.to_string()))
                         .or_insert(0) += 1;
                 }
             }
@@ -814,7 +822,7 @@ pub fn sync_and_aggregate(
                 let day = dt.date_naive();
                 session_days.insert((day, sid.clone()));
                 *prompts_map
-                    .entry((day, dt.hour(), pr.project.clone(), pr.entry.clone()))
+                    .entry((day, dt.hour(), pr.project.to_string(), pr.entry.to_string()))
                     .or_insert(0) += 1;
                 sess.prompts += 1;
             }
@@ -828,11 +836,15 @@ pub fn sync_and_aggregate(
                 continue;
             };
             let day = dt.date_naive();
-            if ev.model == "codex-auto-review" {
+            if &*ev.model == "codex-auto-review" {
                 events_map.entry(day).or_insert((0, 0, 0, 0)).0 += 1;
                 continue;
             }
-            activity.push((ev.ts_ms.div_euclid(1000), ev.project.clone(), sid.clone()));
+            activity.push((
+                ev.ts_ms.div_euclid(1000),
+                ev.project.to_string(),
+                sid.clone(),
+            ));
             session_days.insert((day, sid.clone()));
 
             // 未定价模型保留 Token 与请求统计，仅将费用计为 $0
@@ -845,7 +857,7 @@ pub fn sync_and_aggregate(
             ) {
                 Some(b) => b,
                 None => {
-                    *unpriced.entry(ev.model.clone()).or_insert(0) += 1;
+                    *unpriced.entry(ev.model.to_string()).or_insert(0) += 1;
                     CostBreakdown::default()
                 }
             };
@@ -863,9 +875,9 @@ pub fn sync_and_aggregate(
                 .entry((
                     day,
                     dt.hour(),
-                    ev.project.clone(),
-                    ev.model.clone(),
-                    ev.effort.clone(),
+                    ev.project.to_string(),
+                    ev.model.to_string(),
+                    ev.effort.to_string(),
                 ))
                 .or_default();
             b.n += 1;
@@ -891,18 +903,18 @@ pub fn sync_and_aggregate(
             sess.cw += ev.cache_write;
             sess.out += ev.output;
             sess.cost += cost;
-            *sess.models.entry(ev.model.clone()).or_insert(0) += 1;
+            *sess.models.entry(ev.model.to_string()).or_insert(0) += 1;
 
-            unified_events.push(UnifiedEvent {
+            summary_builder.push(UnifiedEvent {
                 platform: "codex",
                 requests: 1,
                 session: sid.as_str().into(),
-                project: ev.project.as_str().into(),
+                project: Arc::clone(&ev.project),
                 session_title: fallback_session_title(&sess.title, &sid).into(),
                 ts_ms: ev.ts_ms,
                 date: day,
-                model: ev.model.as_str().into(),
-                effort: ev.effort.as_str().into(),
+                model: Arc::clone(&ev.model),
+                effort: Arc::clone(&ev.effort),
                 input: inp,
                 cache_read: ev.cache_read,
                 cache_write: ev.cache_write,
@@ -1126,7 +1138,7 @@ pub fn sync_and_aggregate(
     };
 
     Some(CodexAggregateResult {
-        events: unified_events,
+        summary: summary_builder.finish(),
         detail: Arc::new(detail),
         unpriced,
     })
@@ -1158,8 +1170,8 @@ mod tests {
             Path::new("/Users/alice"),
         );
         assert_eq!(parsed.token_events.len(), 1);
-        assert_eq!(parsed.token_events[0].model, "unknown");
-        assert_eq!(parsed.token_events[0].project, "~/work/app");
+        assert_eq!(&*parsed.token_events[0].model, "unknown");
+        assert_eq!(&*parsed.token_events[0].project, "~/work/app");
     }
 
     #[test]

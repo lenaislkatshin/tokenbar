@@ -537,22 +537,21 @@ fn verify_recent_events_keep_input_order_at_the_limit() {
     );
     engine.refresh(RefreshScope::All);
 
-    let template = &engine.cl_agg.as_ref().unwrap().events[0];
-    let events: Vec<_> = (0..=80)
-        .map(|i| {
-            let mut event = template.clone();
-            event.ts_ms = match i {
-                0..20 => T0 - 1,
-                80 => T0 + 1,
-                _ => T0,
-            };
-            event.model = Arc::from(i.to_string());
-            event
-        })
-        .collect();
+    let template = &engine.cl_agg.as_ref().unwrap().summary.recent_events[0].1;
     let now = Local.timestamp_millis_opt(T0).unwrap();
-    let live =
-        super::build_live_telemetry(&events.iter().collect::<Vec<_>>(), &now, now.date_naive());
+    let mut builder = super::PlatformSummaryBuilder::new("claude", now.date_naive());
+    for i in 0..=80 {
+        let mut event = template.clone();
+        event.ts_ms = match i {
+            0..20 => T0 - 1,
+            80 => T0 + 1,
+            _ => T0,
+        };
+        event.model = Arc::from(i.to_string());
+        builder.push(event);
+    }
+    let summary = builder.finish();
+    let live = super::build_live_telemetry(&[&summary], &now, now.date_naive());
     let selected: Vec<_> = live
         .recent_events
         .iter()

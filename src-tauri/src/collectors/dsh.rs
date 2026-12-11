@@ -3,7 +3,7 @@ use super::common::{
     find_first_day, list_files, read_text_lines, resolve_project_root, round1, round2, round4,
     top_key_stable, valid_agg_duration_ms, valid_ttft_ms, FileSig,
 };
-use super::UnifiedEvent;
+use super::{PlatformSummary, PlatformSummaryBuilder, UnifiedEvent};
 use crate::models::{DshDetail, DshSessionRow, DshUsageRow};
 use crate::pricing::{CostBreakdown, PricingTable};
 use chrono::{Local, NaiveDate, TimeZone, Timelike};
@@ -50,7 +50,7 @@ pub struct ParsedDshFile {
 }
 
 pub struct DshAggregateResult {
-    pub events: Vec<UnifiedEvent>,
+    pub summary: PlatformSummary,
     pub detail: Arc<DshDetail>,
     pub unpriced: BTreeMap<String, u64>,
 }
@@ -435,7 +435,7 @@ pub fn sync_and_aggregate(
     }
 
     let mut unpriced: BTreeMap<String, u64> = BTreeMap::new();
-    let mut unified_events: Vec<UnifiedEvent> = Vec::new();
+    let mut summary_builder = PlatformSummaryBuilder::new("dsh", today);
     #[derive(Default)]
     struct DshUsageBucket {
         n: u64,
@@ -623,7 +623,7 @@ pub fn sync_and_aggregate(
             *sess.models.entry(u.model.clone()).or_insert(0) += 1;
             *sess.providers.entry(prov_lbl.clone()).or_insert(0) += 1;
 
-            unified_events.push(UnifiedEvent {
+            summary_builder.push(UnifiedEvent {
                 platform: "dsh",
                 requests: 1,
                 session: f.sid.as_str().into(),
@@ -816,7 +816,7 @@ pub fn sync_and_aggregate(
         .collect();
 
     Some(DshAggregateResult {
-        events: unified_events,
+        summary: summary_builder.finish(),
         detail: Arc::new(DshDetail {
             first_day: first_day.format("%Y-%m-%d").to_string(),
             day_count: (today - first_day).num_days() + 1,

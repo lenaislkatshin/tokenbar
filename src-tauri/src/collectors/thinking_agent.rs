@@ -5,7 +5,7 @@ use super::common::{
     build_ranked_index, compute_active_minutes, day_offset, fallback_session_title, find_first_day,
     round1, round2, round4, top_key_stable, valid_agg_duration_ms, valid_ttft_ms,
 };
-use super::UnifiedEvent;
+use super::{PlatformSummary, PlatformSummaryBuilder, UnifiedEvent};
 use crate::models::{ThinkingAgentDetail, ThinkingSessionRow, ThinkingUsageRow};
 use crate::pricing::{CostBreakdown, PricingTable};
 use chrono::{Local, NaiveDate, TimeZone, Timelike};
@@ -91,7 +91,7 @@ pub struct ThinkingAgentSpec {
 }
 
 pub struct ThinkingAgentAggregate {
-    pub events: Vec<UnifiedEvent>,
+    pub summary: PlatformSummary,
     pub detail: Arc<ThinkingAgentDetail>,
     pub unpriced: BTreeMap<String, u64>,
 }
@@ -164,7 +164,7 @@ pub fn aggregate<'a>(
     let records: Vec<&AgentRecords> = records.into_iter().collect();
 
     let mut unpriced: BTreeMap<String, u64> = BTreeMap::new();
-    let mut unified_events: Vec<UnifiedEvent> = Vec::new();
+    let mut summary_builder = PlatformSummaryBuilder::new(spec.platform, today);
     let mut usage_map: HashMap<(NaiveDate, u32, String, String, String), UsageBucket> =
         HashMap::new();
     let mut prompts_map: HashMap<(NaiveDate, u32, String), u64> = HashMap::new();
@@ -287,7 +287,7 @@ pub fn aggregate<'a>(
         *s.models.entry(a.model.clone()).or_insert(0) += a.requests;
         *s.thinkings.entry(a.thinking.clone()).or_insert(0) += a.requests;
 
-        unified_events.push(UnifiedEvent {
+        summary_builder.push(UnifiedEvent {
             platform: spec.platform,
             requests: a.requests,
             session: a.session_id.as_str().into(),
@@ -489,7 +489,7 @@ pub fn aggregate<'a>(
         .collect();
 
     ThinkingAgentAggregate {
-        events: unified_events,
+        summary: summary_builder.finish(),
         detail: Arc::new(ThinkingAgentDetail {
             first_day: first_day.format("%Y-%m-%d").to_string(),
             day_count: (today - first_day).num_days() + 1,

@@ -72,10 +72,18 @@ const VIEW_TITLES: Record<NavView, string> = {
   zcode: PLATFORM_META.zcode.name,
 };
 
+function readInitialView(): NavView {
+  const raw = new URLSearchParams(window.location.search).get("view");
+  if (raw && raw in VIEW_TITLES) {
+    return raw as NavView;
+  }
+  return "overview";
+}
+
 export function App() {
   const [data, setData] = useState<DashboardSnapshot | null>(null);
   const [error, setError] = useState<string>("");
-  const [view, setView] = useState<NavView>("overview");
+  const [view, setView] = useState<NavView>(readInitialView);
   const [range, setRange] = useState<RangeKey>("all");
   const [platform, setPlatform] = useState<PlatformFilter>("all");
   const [modelsViewMode, setModelsViewMode] = useState<ModelsViewMode>("rank");
@@ -93,6 +101,8 @@ export function App() {
   const navBtnRefs = useRef<Record<string, HTMLButtonElement | null>>({});
   const navMeasuredRef = useRef(false);
   const revisionRef = useRef(-1);
+  const notifiedRevisionRef = useRef(-1);
+  const pullInFlightRef = useRef(false);
   const [navPill, setNavPill] = useState<{
     top: number;
     height: number;
@@ -167,13 +177,36 @@ export function App() {
 
   useEffect(() => {
     let active = true;
-    invoke<DashboardSnapshot>("get_snapshot")
-      .then((snap) => {
-        if (active) acceptSnapshot(snap);
-      })
-      .catch((err) => {
-        if (active) setError(String(err));
-      });
+
+    const pullLatest = () => {
+      if (!active || document.hidden || pullInFlightRef.current) return;
+      if (revisionRef.current >= 0 && notifiedRevisionRef.current <= revisionRef.current) {
+        return;
+      }
+      pullInFlightRef.current = true;
+      let succeeded = false;
+      invoke<DashboardSnapshot>("get_snapshot")
+        .then((snap) => {
+          succeeded = true;
+          if (active) acceptSnapshot(snap);
+        })
+        .catch((err) => {
+          if (active) setError(String(err));
+        })
+        .finally(() => {
+          pullInFlightRef.current = false;
+          if (
+            succeeded &&
+            active &&
+            !document.hidden &&
+            notifiedRevisionRef.current > revisionRef.current
+          ) {
+            pullLatest();
+          }
+        });
+    };
+
+    pullLatest();
 
     isAutostartEnabled()
       .then((v) => {
@@ -181,10 +214,19 @@ export function App() {
       })
       .catch(() => {});
 
-    const unlistenPromise = listen<DashboardSnapshot>("usage-updated", (event) => {
+    // 后端对主窗口仅推送轻量版本号，前端按需通过 ipc:// 拉取完整快照
+    const unlistenPromise = listen<number>("usage-updated", (event) => {
       if (!active) return;
-      acceptSnapshot(event.payload);
+      if (typeof event.payload === "number" && event.payload > notifiedRevisionRef.current) {
+        notifiedRevisionRef.current = event.payload;
+      }
+      pullLatest();
     });
+
+    const onVisible = () => {
+      if (!document.hidden) pullLatest();
+    };
+    document.addEventListener("visibilitychange", onVisible);
 
     const unlistenNavPromise = listen<string>("navigate-view", (event) => {
       if (!active) return;
@@ -196,6 +238,7 @@ export function App() {
 
     return () => {
       active = false;
+      document.removeEventListener("visibilitychange", onVisible);
       unlistenPromise.then((fn) => fn());
       unlistenNavPromise.then((fn) => fn());
     };
