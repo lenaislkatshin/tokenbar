@@ -12,6 +12,7 @@ use rayon::prelude::*;
 use rusqlite::Connection;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 pub const THINKING_ORDER: [&str; 5] = ["Low", "Medium", "High", "XHigh", "未记录"];
 
@@ -74,7 +75,7 @@ impl DbReadState for ParsedAgConv {
 
 pub struct AgAggregateResult {
     pub events: Vec<UnifiedEvent>,
-    pub detail: AntigravityDetail,
+    pub detail: Arc<AntigravityDetail>,
     pub unpriced: BTreeMap<String, u64>,
 }
 
@@ -949,7 +950,7 @@ pub fn sync_and_aggregate(
 
     Some(AgAggregateResult {
         events: unified_events,
-        detail,
+        detail: Arc::new(detail),
         unpriced,
     })
 }

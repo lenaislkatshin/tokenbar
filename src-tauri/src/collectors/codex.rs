@@ -12,6 +12,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 pub const EFFORT_ORDER: [&str; 7] = ["low", "medium", "high", "xhigh", "ultra", "max", "未记录"];
 
@@ -78,7 +79,7 @@ pub struct ParsedCodexFile {
 
 pub struct CodexAggregateResult {
     pub events: Vec<UnifiedEvent>,
-    pub detail: CodexDetail,
+    pub detail: Arc<CodexDetail>,
     pub unpriced: BTreeMap<String, u64>,
 }
 
@@ -1085,7 +1086,7 @@ pub fn sync_and_aggregate(
 
     Some(CodexAggregateResult {
         events: unified_events,
-        detail,
+        detail: Arc::new(detail),
         unpriced,
     })
 }

@@ -10,6 +10,7 @@ use crate::models::{ThinkingAgentDetail, ThinkingSessionRow, ThinkingUsageRow};
 use crate::pricing::{CostBreakdown, PricingTable};
 use chrono::{Local, NaiveDate, TimeZone, Timelike};
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::sync::Arc;
 
 /// 会话缺少思考强度记录时的显示名
 const UNRECORDED_THINKING: &str = "未记录";
@@ -91,7 +92,7 @@ pub struct ThinkingAgentSpec {
 
 pub struct ThinkingAgentAggregate {
     pub events: Vec<UnifiedEvent>,
-    pub detail: ThinkingAgentDetail,
+    pub detail: Arc<ThinkingAgentDetail>,
     pub unpriced: BTreeMap<String, u64>,
 }
 
@@ -489,7 +490,7 @@ pub fn aggregate<'a>(
 
     ThinkingAgentAggregate {
         events: unified_events,
-        detail: ThinkingAgentDetail {
+        detail: Arc::new(ThinkingAgentDetail {
             first_day: first_day.format("%Y-%m-%d").to_string(),
             day_count: (today - first_day).num_days() + 1,
             projects,
@@ -509,7 +510,7 @@ pub fn aggregate<'a>(
             events: event_rows,
             session_days: session_day_rows,
             sessions: session_rows,
-        },
+        }),
         unpriced,
     }
 }

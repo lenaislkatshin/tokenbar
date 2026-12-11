@@ -505,3 +505,12 @@ export interface DashboardSnapshot {
   minimax: ThinkingAgentDetail;
   zcode: ZcodeDetail;
 }
+
+export interface TraySnapshot {
+  revision: number;
+  generated_at: string;
+  preferences: AppPreferences;
+  today_by_platform: PlatformMap<number>;
+  today_tokens_by_platform: PlatformMap<number>;
+  today_requests_by_platform: PlatformMap<number>;
+}

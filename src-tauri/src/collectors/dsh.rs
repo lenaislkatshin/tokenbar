@@ -10,6 +10,7 @@ use chrono::{Local, NaiveDate, TimeZone, Timelike};
 use rayon::prelude::*;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 #[derive(Debug, Clone)]
 pub struct RawDshUsage {
@@ -50,7 +51,7 @@ pub struct ParsedDshFile {
 
 pub struct DshAggregateResult {
     pub events: Vec<UnifiedEvent>,
-    pub detail: DshDetail,
+    pub detail: Arc<DshDetail>,
     pub unpriced: BTreeMap<String, u64>,
 }
 
@@ -817,7 +818,7 @@ pub fn sync_and_aggregate(
 
     Some(DshAggregateResult {
         events: unified_events,
-        detail: DshDetail {
+        detail: Arc::new(DshDetail {
             first_day: first_day.format("%Y-%m-%d").to_string(),
             day_count: (today - first_day).num_days() + 1,
             projects,
@@ -837,7 +838,7 @@ pub fn sync_and_aggregate(
             events: event_rows,
             session_days: session_day_rows,
             sessions: session_rows,
-        },
+        }),
         unpriced,
     })
 }

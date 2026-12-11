@@ -1,6 +1,7 @@
 use crate::pricing::{AppPreferences, PricingTable};
 use serde::Serialize;
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 /// 按平台名索引的统一映射结构
 #[derive(Debug, Clone, Serialize, Default)]
@@ -66,16 +67,40 @@ pub struct DashboardSnapshot {
     pub generated_at: String,
     pub pricing: PricingTable,
     pub preferences: AppPreferences,
-    pub live: LiveTelemetry,
-    pub summary: SummaryData,
-    pub antigravity: AntigravityDetail,
-    pub claude: ClaudeDetail,
-    pub codex: CodexDetail,
-    pub dsh: DshDetail,
-    pub grok: ThinkingAgentDetail,
-    pub kimi: ThinkingAgentDetail,
-    pub minimax: ThinkingAgentDetail,
-    pub zcode: ZcodeDetail,
+    pub live: Arc<LiveTelemetry>,
+    pub summary: Arc<SummaryData>,
+    pub antigravity: Arc<AntigravityDetail>,
+    pub claude: Arc<ClaudeDetail>,
+    pub codex: Arc<CodexDetail>,
+    pub dsh: Arc<DshDetail>,
+    pub grok: Arc<ThinkingAgentDetail>,
+    pub kimi: Arc<ThinkingAgentDetail>,
+    pub minimax: Arc<ThinkingAgentDetail>,
+    pub zcode: Arc<ZcodeDetail>,
+}
+
+/// 菜单栏面板仅展示已汇总的今日用量与偏好。
+#[derive(Debug, Clone, Serialize)]
+pub struct TraySnapshot {
+    pub revision: u64,
+    pub generated_at: String,
+    pub preferences: AppPreferences,
+    pub today_by_platform: PlatformMap<f64>,
+    pub today_tokens_by_platform: PlatformMap<u64>,
+    pub today_requests_by_platform: PlatformMap<u64>,
+}
+
+impl From<&DashboardSnapshot> for TraySnapshot {
+    fn from(snap: &DashboardSnapshot) -> Self {
+        Self {
+            revision: snap.revision,
+            generated_at: snap.generated_at.clone(),
+            preferences: snap.preferences.clone(),
+            today_by_platform: snap.live.today_by_platform.clone(),
+            today_tokens_by_platform: snap.live.today_tokens_by_platform.clone(),
+            today_requests_by_platform: snap.live.today_requests_by_platform.clone(),
+        }
+    }
 }
 
 /// 实时态势与脉冲流

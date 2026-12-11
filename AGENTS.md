@@ -28,7 +28,7 @@
   - 读取数据库、日志文件或列举目录发生瞬态失败时，必须保留原有缓存，不得清空。目录或文件不存在视为没有数据，其他读取错误（含权限错误）视为瞬态失败：解析返回 `None` 并保留上次结果，不得把读取失败当作空数据写入缓存；可能不存在的文件统一用 `read_text_if_exists` 读取。SQLite 走 `immutable` 降级打开时（`ReadonlyDb::degraded`），结果标记为待重读（`stale`），由 `UsageEngine::stale_platforms` 交给下一次巡检重试；已有完整结果时由 `should_replace_db_cache` 保留完整结果，降级结果不得覆盖它。
 - **文件监听与线程安全**：
   - `src-tauri/src/watcher.rs` 中短超时防抖等待（`DEBOUNCE_DELAY` / `MAX_DEBOUNCE_WAIT`）与 30 秒低频巡检（`HOUSEKEEPING_INTERVAL`）保持独立计时，不得在短超时分支直接执行目录巡检。跨日（`DayRollover`）与跨半小时时间槽（`SlotRollover`）刷新由巡检触发，文件监听器创建失败时巡检照常运行并重试创建。
-  - `src-tauri/src/lib.rs` 中菜单栏点击回调不得在主线程同步阻塞持锁或写磁盘；状态加锁统一通过 `lock_engine`，偏好修改统一通过 `update_preferences` 在同一把锁内完成读取、修改与保存，托盘更新与事件广播统一通过 `publish_snapshot`：完整快照只推送给可见窗口，窗口获得焦点时由 `push_latest_snapshot` 补发最新快照。
+  - `src-tauri/src/lib.rs` 中菜单栏点击回调不得在主线程同步阻塞持锁或写磁盘。状态加锁统一通过 `lock_engine`，偏好修改统一通过 `update_preferences` 在同一把锁内完成读取、修改与保存。托盘更新与可见窗口的事件广播统一通过 `publish_snapshot`，窗口获得焦点时由 `push_latest_snapshot` 补发。主窗口接收完整快照，菜单栏面板只接收今日汇总与偏好。
 - **单价与偏好**：
   - 单价和偏好增量存储在 `~/Library/Application Support/com.tokenbar.desktop/`。
   - `TrayMode` 为强枚举（`Today` / `IconOnly`），偏好加载、清洗（含 `enabled_platforms`）与保存方法归属 `AppPreferences`。

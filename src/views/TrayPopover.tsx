@@ -2,7 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { ArrowUpRight, Power, RefreshCw } from "lucide-react";
-import { DashboardSnapshot, PlatformId, PreferencesPatch, ThemeChoice, TrayMode } from "../types";
+import { PlatformId, PreferencesPatch, ThemeChoice, TrayMode, TraySnapshot } from "../types";
 import {
   fmtInt,
   fmtTok,
@@ -31,7 +31,7 @@ interface TrayFailure {
 
 /** 顶部菜单栏轻量账本面板：展示今日汇总与各平台明细，点击直达主面板对应视图 */
 export function TrayPopover() {
-  const [data, setData] = useState<DashboardSnapshot | null>(null);
+  const [data, setData] = useState<TraySnapshot | null>(null);
   const [refreshing, setRefreshing] = useState(false);
   const [savingMode, setSavingMode] = useState(false);
   const [failure, setFailure] = useState<TrayFailure | null>(null);
@@ -46,7 +46,7 @@ export function TrayPopover() {
 
   const isDark = theme === "dark" || (theme === "system" && systemDark);
 
-  const acceptSnapshot = useCallback((snap: DashboardSnapshot) => {
+  const acceptSnapshot = useCallback((snap: TraySnapshot) => {
     if (snap.revision <= revisionRef.current) return;
     revisionRef.current = snap.revision;
     setData(snap);
@@ -58,7 +58,7 @@ export function TrayPopover() {
     setFailure((prev) => (prev?.action === action ? null : prev));
 
   const loadSnapshot = useCallback(() => {
-    invoke<DashboardSnapshot>("get_snapshot")
+    invoke<TraySnapshot>("get_snapshot")
       .then(acceptSnapshot)
       .catch((e) => setFailure({ action: "load", detail: String(e) }));
   }, [acceptSnapshot]);
@@ -94,7 +94,7 @@ export function TrayPopover() {
     let active = true;
     loadSnapshot();
 
-    const unlistenPromise = listen<DashboardSnapshot>("usage-updated", (event) => {
+    const unlistenPromise = listen<TraySnapshot>("usage-updated", (event) => {
       if (active) acceptSnapshot(event.payload);
     });
 
@@ -135,17 +135,16 @@ export function TrayPopover() {
     [data?.preferences.enabled_platforms]
   );
 
-  const live = data?.live;
   const rows = useMemo(
     () =>
       enabledPlatforms.map((pid) => ({
         pid,
         meta: PLATFORM_META[pid],
-        tokens: live?.today_tokens_by_platform[pid] || 0,
-        cost: live?.today_by_platform[pid] || 0,
-        reqs: live?.today_requests_by_platform[pid] || 0,
+        tokens: data?.today_tokens_by_platform[pid] || 0,
+        cost: data?.today_by_platform[pid] || 0,
+        reqs: data?.today_requests_by_platform[pid] || 0,
       })),
-    [enabledPlatforms, live]
+    [enabledPlatforms, data]
   );
 
   const totalTokens = rows.reduce((sum, r) => sum + r.tokens, 0);
@@ -163,7 +162,7 @@ export function TrayPopover() {
     if (refreshing) return;
     setRefreshing(true);
     try {
-      const snap = await invoke<DashboardSnapshot>("refresh_now");
+      const snap = await invoke<TraySnapshot>("refresh_now");
       acceptSnapshot(snap);
     } catch (e) {
       setFailure({ action: "refresh", detail: String(e) });
@@ -178,7 +177,7 @@ export function TrayPopover() {
     const patch: PreferencesPatch = { tray_mode: nextMode };
     setSavingMode(true);
     try {
-      const snap = await invoke<DashboardSnapshot>("save_preferences", { patch });
+      const snap = await invoke<TraySnapshot>("save_preferences", { patch });
       acceptSnapshot(snap);
       clearFailure("save");
     } catch (e) {

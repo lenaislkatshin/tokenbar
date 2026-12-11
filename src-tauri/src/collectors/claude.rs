@@ -98,7 +98,7 @@ pub struct ParsedClaudeFile {
 
 pub struct ClaudeAggregateResult {
     pub events: Vec<UnifiedEvent>,
-    pub detail: ClaudeDetail,
+    pub detail: Arc<ClaudeDetail>,
     pub unpriced: BTreeMap<String, u64>,
 }
 
@@ -1230,7 +1230,7 @@ fn aggregate<'a>(
 
     ClaudeAggregateResult {
         events: unified_events,
-        detail,
+        detail: Arc::new(detail),
         unpriced,
     }
 }

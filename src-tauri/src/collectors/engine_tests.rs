@@ -10,6 +10,7 @@ use serde_json::json;
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
 /// 夹具基准时刻：2026-12-05T04:00:00Z
@@ -463,6 +464,7 @@ fn verify_fixture_home_consistency_and_cache_retention() {
     // 时间槽切换与偏好修改只更新版本号与汇总，不重扫文件也不改变统计结果
     let slot_snap = engine.refresh(RefreshScope::SlotRollover);
     assert!(slot_snap.revision > snap.revision);
+    assert!(Arc::ptr_eq(&snap.claude, &slot_snap.claude));
     assert_eq!(slot_snap.summary.daily.len(), snap.summary.daily.len());
     for (platform, tokens) in expected_tokens {
         assert_eq!(daily_tokens(&slot_snap, platform), tokens);
@@ -520,6 +522,46 @@ fn verify_fixture_home_consistency_and_cache_retention() {
     assert_eq!(daily_tokens(&removed, "minimax"), 0);
     assert_snapshot_consistent(&removed);
 
+    let _ = fs::remove_dir_all(&home);
+}
+
+#[test]
+fn verify_recent_events_keep_input_order_at_the_limit() {
+    let home = std::env::temp_dir().join(format!("tokenbar_recent_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&home);
+    write_claude(&home);
+    let mut engine = UsageEngine::with_config(
+        home.clone(),
+        PricingTable::default_table(),
+        AppPreferences::default(),
+    );
+    engine.refresh(RefreshScope::All);
+
+    let template = &engine.cl_agg.as_ref().unwrap().events[0];
+    let events: Vec<_> = (0..=80)
+        .map(|i| {
+            let mut event = template.clone();
+            event.ts_ms = match i {
+                0..20 => T0 - 1,
+                80 => T0 + 1,
+                _ => T0,
+            };
+            event.model = Arc::from(i.to_string());
+            event
+        })
+        .collect();
+    let now = Local.timestamp_millis_opt(T0).unwrap();
+    let live =
+        super::build_live_telemetry(&events.iter().collect::<Vec<_>>(), &now, now.date_naive());
+    let selected: Vec<_> = live
+        .recent_events
+        .iter()
+        .map(|event| event.model.parse::<u32>().unwrap())
+        .collect();
+    assert_eq!(
+        selected,
+        std::iter::once(80).chain(20..79).collect::<Vec<_>>()
+    );
     let _ = fs::remove_dir_all(&home);
 }
 

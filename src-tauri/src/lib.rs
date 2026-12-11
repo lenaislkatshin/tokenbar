@@ -4,8 +4,9 @@ pub mod pricing;
 pub mod watcher;
 
 use collectors::{RefreshScope, UsageEngine, PLATFORMS};
-use models::DashboardSnapshot;
+use models::{DashboardSnapshot, TraySnapshot};
 use pricing::{AppPreferences, PreferencesPatch, PricingTable, TrayMode};
+use serde::Serialize;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 use tauri::image::Image;
@@ -29,17 +30,41 @@ struct AppState {
     engine: Arc<Mutex<UsageEngine>>,
 }
 
+#[derive(Serialize)]
+#[serde(untagged)]
+enum WindowSnapshot {
+    Dashboard(DashboardSnapshot),
+    Tray(TraySnapshot),
+}
+
+impl WindowSnapshot {
+    fn for_window(snap: DashboardSnapshot, window: &WebviewWindow) -> Self {
+        if window.label() == TRAY_WINDOW_LABEL {
+            Self::Tray(TraySnapshot::from(&snap))
+        } else {
+            Self::Dashboard(snap)
+        }
+    }
+}
+
 fn lock_engine(engine: &Mutex<UsageEngine>) -> MutexGuard<'_, UsageEngine> {
     engine.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// 更新托盘，并只向可见窗口推送完整快照。快照约 1MB，隐藏窗口收到后仍会解析并重新渲染；
-/// 隐藏或最小化的窗口改为在重新获得焦点时由 `push_latest_snapshot` 补发
+fn emit_snapshot(app: &AppHandle, label: &str, snap: &DashboardSnapshot) {
+    if label == TRAY_WINDOW_LABEL {
+        let _ = app.emit_to(label, EVENT_USAGE_UPDATED, TraySnapshot::from(snap));
+    } else {
+        let _ = app.emit_to(label, EVENT_USAGE_UPDATED, snap);
+    }
+}
+
+/// 更新托盘，并向可见窗口推送其使用的快照。重新获得焦点时由 `push_latest_snapshot` 补发。
 fn publish_snapshot(app: &AppHandle, snap: &DashboardSnapshot) {
     update_tray(app, snap);
     for (label, win) in app.webview_windows() {
         if win.is_visible().unwrap_or(false) {
-            let _ = app.emit_to(label.as_str(), EVENT_USAGE_UPDATED, snap);
+            emit_snapshot(app, &label, snap);
         }
     }
 }
@@ -52,7 +77,7 @@ fn push_latest_snapshot(app: &AppHandle, label: &'static str) {
         let engine = Arc::clone(&app.state::<AppState>().engine);
         let snap = lock_engine(&engine).last_snapshot.clone();
         if let Some(snap) = snap {
-            let _ = app.emit_to(label, EVENT_USAGE_UPDATED, &snap);
+            emit_snapshot(&app, label, &snap);
         }
     });
 }
@@ -61,7 +86,8 @@ fn push_latest_snapshot(app: &AppHandle, label: &'static str) {
 async fn get_snapshot(
     app: AppHandle,
     state: State<'_, AppState>,
-) -> Result<DashboardSnapshot, String> {
+    window: WebviewWindow,
+) -> Result<WindowSnapshot, String> {
     let engine = Arc::clone(&state.engine);
     let (snap, initialized_now) = tauri::async_runtime::spawn_blocking(move || {
         let mut guard = lock_engine(&engine);
@@ -75,14 +101,15 @@ async fn get_snapshot(
     if initialized_now {
         update_tray(&app, &snap);
     }
-    Ok(snap)
+    Ok(WindowSnapshot::for_window(snap, &window))
 }
 
 #[tauri::command]
 async fn refresh_now(
     app: AppHandle,
     state: State<'_, AppState>,
-) -> Result<DashboardSnapshot, String> {
+    window: WebviewWindow,
+) -> Result<WindowSnapshot, String> {
     let engine = Arc::clone(&state.engine);
     let snap = tauri::async_runtime::spawn_blocking(move || {
         let mut guard = lock_engine(&engine);
@@ -91,7 +118,7 @@ async fn refresh_now(
     .await
     .map_err(|e| e.to_string())?;
     publish_snapshot(&app, &snap);
-    Ok(snap)
+    Ok(WindowSnapshot::for_window(snap, &window))
 }
 
 #[tauri::command]
@@ -155,7 +182,8 @@ async fn save_preferences(
     app: AppHandle,
     state: State<'_, AppState>,
     patch: PreferencesPatch,
-) -> Result<DashboardSnapshot, String> {
+    window: WebviewWindow,
+) -> Result<WindowSnapshot, String> {
     let engine = Arc::clone(&state.engine);
     let snap = tauri::async_runtime::spawn_blocking(move || {
         update_preferences(&engine, |p| p.with_patch(patch), true)?
@@ -165,7 +193,7 @@ async fn save_preferences(
     .await
     .map_err(|e| e.to_string())??;
     publish_snapshot(&app, &snap);
-    Ok(snap)
+    Ok(WindowSnapshot::for_window(snap, &window))
 }
 
 #[tauri::command]
@@ -307,23 +335,43 @@ fn position_tray_popover(win: &WebviewWindow, rect: Rect) {
     let _ = win.set_position(PhysicalPosition::new(x.round() as i32, y.round() as i32));
 }
 
-fn toggle_tray_popover(app: &AppHandle, rect: Rect, last_blur: &Mutex<Option<Instant>>) {
-    let Some(win) = app.get_webview_window(TRAY_WINDOW_LABEL) else {
-        return;
-    };
-    if win.is_visible().unwrap_or(false) {
-        let _ = win.hide();
-        return;
+fn toggle_tray_popover(
+    app: &AppHandle,
+    rect: Rect,
+    last_blur: &Mutex<Option<Instant>>,
+) -> tauri::Result<()> {
+    let win = app.get_webview_window(TRAY_WINDOW_LABEL);
+    if let Some(win) = win.as_ref().filter(|win| win.is_visible().unwrap_or(false)) {
+        return win.hide();
     }
     // 点击托盘图标收起面板时，macOS 会先触发失焦隐藏再回调 Click；短时间窗口内不重新弹出
     if let Ok(guard) = last_blur.lock() {
         if guard.is_some_and(|t| t.elapsed() < TRAY_BLUR_GUARD) {
-            return;
+            return Ok(());
         }
     }
+    let win = match win {
+        Some(win) => win,
+        None => WebviewWindowBuilder::new(
+            app,
+            TRAY_WINDOW_LABEL,
+            WebviewUrl::App("index.html?window=tray".into()),
+        )
+        .title("TokenBar")
+        .inner_size(TRAY_WIDTH, TRAY_DEFAULT_HEIGHT)
+        .resizable(false)
+        .decorations(false)
+        .transparent(true)
+        .shadow(true)
+        .always_on_top(true)
+        .visible_on_all_workspaces(true)
+        .skip_taskbar(true)
+        .visible(false)
+        .build()?,
+    };
     position_tray_popover(&win, rect);
-    let _ = win.show();
-    let _ = win.set_focus();
+    win.show()?;
+    win.set_focus()
 }
 
 /// 已启用平台的今日 `(Token, 费用)` 汇总
@@ -402,24 +450,6 @@ pub fn run() {
             let handle = app.handle().clone();
             let initial_mode = lock_engine(&engine).preferences.tray_mode;
 
-            // 预创建隐藏的菜单栏面板窗口，点击托盘图标时 0ms 瞬开
-            WebviewWindowBuilder::new(
-                app,
-                TRAY_WINDOW_LABEL,
-                WebviewUrl::App("index.html?window=tray".into()),
-            )
-            .title("TokenBar")
-            .inner_size(TRAY_WIDTH, TRAY_DEFAULT_HEIGHT)
-            .resizable(false)
-            .decorations(false)
-            .transparent(true)
-            .shadow(true)
-            .always_on_top(true)
-            .visible_on_all_workspaces(true)
-            .skip_taskbar(true)
-            .visible(false)
-            .build()?;
-
             // 构建 macOS 原生菜单栏常驻图标：左键弹出轻量账本面板，右键弹出精简快捷菜单
             let tray_icon = Image::from_bytes(include_bytes!("../icons/tray-template.png"))?;
             let context_menu = build_tray_context_menu(&handle)?;
@@ -443,7 +473,11 @@ pub fn run() {
                         ..
                     } = event
                     {
-                        toggle_tray_popover(tray.app_handle(), rect, &blur_for_tray);
+                        if let Err(err) =
+                            toggle_tray_popover(tray.app_handle(), rect, &blur_for_tray)
+                        {
+                            eprintln!("无法打开菜单栏面板：{err}");
+                        }
                     }
                 })
                 .on_menu_event(move |app_handle, event| {
@@ -508,7 +542,7 @@ pub fn run() {
                 }
                 _ => {}
             },
-            // 菜单栏面板失焦自动收起，关闭请求转为隐藏保留预热实例
+            // 菜单栏面板首次点击时创建，收起后保留窗口以便再次打开。
             TRAY_WINDOW_LABEL => match event {
                 WindowEvent::Focused(true) => {
                     push_latest_snapshot(window.app_handle(), TRAY_WINDOW_LABEL);

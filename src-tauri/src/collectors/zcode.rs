@@ -9,6 +9,7 @@ use crate::pricing::{CostBreakdown, PricingTable};
 use chrono::{Local, NaiveDate, TimeZone, Timelike};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::Path;
+use std::sync::Arc;
 
 #[derive(Debug, Clone)]
 pub struct RawZcodeSession {
@@ -73,7 +74,7 @@ impl DbReadState for ParsedZcodeDb {
 
 pub struct ZcodeAggregateResult {
     pub events: Vec<UnifiedEvent>,
-    pub detail: ZcodeDetail,
+    pub detail: Arc<ZcodeDetail>,
     pub unpriced: BTreeMap<String, u64>,
 }
 
@@ -734,7 +735,7 @@ pub fn sync_and_aggregate(
 
     Some(ZcodeAggregateResult {
         events: unified_events,
-        detail: ZcodeDetail {
+        detail: Arc::new(ZcodeDetail {
             first_day: first_day.format("%Y-%m-%d").to_string(),
             day_count: (today - first_day).num_days() + 1,
             projects,
@@ -753,7 +754,7 @@ pub fn sync_and_aggregate(
             tool_calls: tool_rows,
             session_days: session_day_rows,
             sessions: session_rows,
-        },
+        }),
         unpriced,
     })
 }
@@ -762,7 +763,7 @@ fn empty_result(today: NaiveDate) -> ZcodeAggregateResult {
     let ts = today.format("%Y-%m-%d").to_string();
     ZcodeAggregateResult {
         events: Vec::new(),
-        detail: ZcodeDetail {
+        detail: Arc::new(ZcodeDetail {
             first_day: ts,
             day_count: 1,
             projects: Vec::new(),
@@ -775,7 +776,7 @@ fn empty_result(today: NaiveDate) -> ZcodeAggregateResult {
             tool_calls: Vec::new(),
             session_days: Vec::new(),
             sessions: Vec::new(),
-        },
+        }),
         unpriced: BTreeMap::new(),
     }
 }

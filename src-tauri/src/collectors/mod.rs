@@ -16,13 +16,14 @@ use crate::models::{
     PlatformMap, RangeCountMap, RollingSlot, SummaryDailyRow, SummaryData, SummaryModelRow,
 };
 use crate::pricing::{AppPreferences, PricingTable};
-use chrono::{Duration, Local, NaiveDate, TimeZone};
+use chrono::{Duration, FixedOffset, Local, NaiveDate, TimeZone};
 use common::{
     calc_live_tps, home_dir, round4, valid_agg_duration_ms, valid_ttft_ms, MAX_DURATION_MS,
     MIN_DURATION_MS,
 };
 use rustc_hash::{FxHashMap, FxHashSet};
-use std::collections::{BTreeMap, HashMap};
+use std::cmp::Reverse;
+use std::collections::{BTreeMap, BinaryHeap, HashMap};
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -68,6 +69,12 @@ pub const PLATFORMS: [PlatformInfo; 8] = [
     },
 ];
 const RANGE_KEYS: [&str; 5] = ["today", "week", "d30", "d90", "all"];
+const ROLLING_SLOT_SECS: i64 = 1800;
+const RECENT_EVENT_LIMIT: usize = 60;
+
+pub(crate) fn rolling_slot_start(timestamp: i64) -> i64 {
+    timestamp - timestamp.rem_euclid(ROLLING_SLOT_SECS)
+}
 
 /// 显式刷新触发范围，替代字符串魔法值
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -126,6 +133,7 @@ pub struct UsageEngine {
     km_agg: Option<thinking_agent::ThinkingAgentAggregate>,
     mm_agg: Option<thinking_agent::ThinkingAgentAggregate>,
     last_day: Option<NaiveDate>,
+    last_live_slot: Option<(i64, FixedOffset)>,
     pub pricing: PricingTable,
     pub preferences: AppPreferences,
     pub last_snapshot: Option<DashboardSnapshot>,
@@ -168,6 +176,7 @@ impl UsageEngine {
             km_agg: None,
             mm_agg: None,
             last_day: None,
+            last_live_slot: None,
             pricing,
             preferences,
             last_snapshot: None,
@@ -209,6 +218,7 @@ impl UsageEngine {
     pub fn refresh(&mut self, scope: RefreshScope) -> DashboardSnapshot {
         let now = Local::now();
         let today = now.date_naive();
+        let live_slot = (rolling_slot_start(now.timestamp()), *now.offset());
 
         let force_all = self.last_day != Some(today)
             || matches!(
@@ -216,6 +226,7 @@ impl UsageEngine {
                 RefreshScope::PricingChanged | RefreshScope::DayRollover
             );
         let check_all = force_all || matches!(scope, RefreshScope::All);
+        let mut aggregate_changed = force_all;
         let targeted = |name: &str| match &scope {
             RefreshScope::Platforms(list) => list.iter().any(|p| p == name),
             _ => false,
@@ -230,6 +241,7 @@ impl UsageEngine {
                 force_all || self.ag_agg.is_none(),
             ) {
                 self.ag_agg = Some(res);
+                aggregate_changed = true;
             }
         }
         if check_all || self.cx_agg.is_none() || targeted("codex") {
@@ -241,6 +253,7 @@ impl UsageEngine {
                 force_all || self.cx_agg.is_none(),
             ) {
                 self.cx_agg = Some(res);
+                aggregate_changed = true;
             }
         }
         if check_all || self.cl_agg.is_none() || targeted("claude") {
@@ -252,6 +265,7 @@ impl UsageEngine {
                 force_all || self.cl_agg.is_none(),
             ) {
                 self.cl_agg = Some(res);
+                aggregate_changed = true;
             }
         }
         if check_all || self.zc_agg.is_none() || targeted("zcode") {
@@ -263,6 +277,7 @@ impl UsageEngine {
                 force_all || self.zc_agg.is_none(),
             ) {
                 self.zc_agg = Some(res);
+                aggregate_changed = true;
             }
         }
         if check_all || self.dsh_agg.is_none() || targeted("dsh") {
@@ -274,6 +289,7 @@ impl UsageEngine {
                 force_all || self.dsh_agg.is_none(),
             ) {
                 self.dsh_agg = Some(res);
+                aggregate_changed = true;
             }
         }
         if check_all || self.gk_agg.is_none() || targeted("grok") {
@@ -285,6 +301,7 @@ impl UsageEngine {
                 force_all || self.gk_agg.is_none(),
             ) {
                 self.gk_agg = Some(res);
+                aggregate_changed = true;
             }
         }
         if check_all || self.km_agg.is_none() || targeted("kimi") {
@@ -296,6 +313,7 @@ impl UsageEngine {
                 force_all || self.km_agg.is_none(),
             ) {
                 self.km_agg = Some(res);
+                aggregate_changed = true;
             }
         }
         if check_all || self.mm_agg.is_none() || targeted("minimax") {
@@ -307,10 +325,20 @@ impl UsageEngine {
                 force_all || self.mm_agg.is_none(),
             ) {
                 self.mm_agg = Some(res);
+                aggregate_changed = true;
             }
         }
         self.last_day = Some(today);
         let revision = self.next_revision();
+        let generated_at = now.format("%Y-%m-%d %H:%M:%S").to_string();
+        if !aggregate_changed && self.last_live_slot == Some(live_slot) {
+            if let Some(snap) = self.last_snapshot.as_mut() {
+                snap.revision = revision;
+                snap.generated_at = generated_at;
+                return snap.clone();
+            }
+        }
+        self.last_live_slot = Some(live_slot);
 
         let ag = self.ag_agg.as_ref().expect("antigravity agg initialized");
         let cx = self.cx_agg.as_ref().expect("codex agg initialized");
@@ -448,11 +476,11 @@ impl UsageEngine {
 
         let snapshot = DashboardSnapshot {
             revision,
-            generated_at: now.format("%Y-%m-%d %H:%M:%S").to_string(),
+            generated_at,
             pricing: self.pricing.clone(),
             preferences: self.preferences.clone(),
-            live,
-            summary,
+            live: Arc::new(live),
+            summary: Arc::new(summary),
             antigravity: ag.detail.clone(),
             claude: cl.detail.clone(),
             codex: cx.detail.clone(),
@@ -579,13 +607,12 @@ fn build_live_telemetry(
     let mut today_tokens_by = PlatformMap::<u64>::default();
     let mut today_reqs_by = PlatformMap::<u64>::default();
 
-    let now_sec = now.timestamp();
-    let cur_slot_sec = now_sec - now_sec.rem_euclid(1800);
-    let start_slot_sec = cur_slot_sec - 47 * 1800;
+    let cur_slot_sec = rolling_slot_start(now.timestamp());
+    let start_slot_sec = cur_slot_sec - 47 * ROLLING_SLOT_SECS;
 
     let mut rolling_24h: Vec<RollingSlot> = (0..48)
         .map(|i| {
-            let s = start_slot_sec + i * 1800;
+            let s = start_slot_sec + i * ROLLING_SLOT_SECS;
             let dt = Local.timestamp_opt(s, 0).single().unwrap_or(*now);
             RollingSlot {
                 label: dt.format("%H:%M").to_string(),
@@ -597,7 +624,7 @@ fn build_live_telemetry(
         })
         .collect();
 
-    let mut dated_indices: Vec<(i64, usize)> = Vec::with_capacity(all_events.len());
+    let mut latest = BinaryHeap::with_capacity(RECENT_EVENT_LIMIT);
     let mut today_sessions: FxHashMap<(&'static str, &str), LiveSessionItem> = FxHashMap::default();
 
     for (idx, &e) in all_events.iter().enumerate() {
@@ -629,10 +656,18 @@ fn build_live_telemetry(
             }
         }
 
-        dated_indices.push((e.ts_ms, idx));
+        // 时间相同时沿用采集顺序，堆顶保留当前第 60 条的排序键。
+        let key = Reverse((e.ts_ms, Reverse(idx)));
+        if latest.len() < RECENT_EVENT_LIMIT {
+            latest.push(key);
+        } else if let Some(mut oldest) = latest.peek_mut() {
+            if key < *oldest {
+                *oldest = key;
+            }
+        }
         let sec = e.ts_ms.div_euclid(1000);
-        if sec >= start_slot_sec && sec < cur_slot_sec + 1800 {
-            let slot_i = ((sec - start_slot_sec) / 1800) as usize;
+        if sec >= start_slot_sec && sec < cur_slot_sec + ROLLING_SLOT_SECS {
+            let slot_i = ((sec - start_slot_sec) / ROLLING_SLOT_SECS) as usize;
             if let Some(slot) = rolling_24h.get_mut(slot_i) {
                 *slot.cost.get_mut(e.platform) += e.cost;
                 *slot.n.get_mut(e.platform) += e.requests;
@@ -645,12 +680,10 @@ fn build_live_telemetry(
         round_platform_costs(&mut slot.cost);
     }
 
-    dated_indices.sort_by(|a, b| b.0.cmp(&a.0));
-
-    let recent_events: Vec<LiveEventItem> = dated_indices
+    let recent_events: Vec<LiveEventItem> = latest
+        .into_sorted_vec()
         .into_iter()
-        .take(60)
-        .map(|(ms, idx)| {
+        .map(|Reverse((ms, Reverse(idx)))| {
             let e = all_events[idx];
             let dt = Local.timestamp_millis_opt(ms).single().unwrap_or(*now);
             let time_label = if dt.date_naive() == today {

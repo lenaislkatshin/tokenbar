@@ -1,5 +1,5 @@
 use crate::collectors::common::home_dir;
-use crate::collectors::RefreshScope;
+use crate::collectors::{rolling_slot_start, RefreshScope};
 use notify::{Config, Event, RecommendedWatcher, RecursiveMode, Watcher};
 use std::collections::{BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
@@ -11,8 +11,6 @@ const DEBOUNCE_DELAY: Duration = Duration::from_millis(450);
 /// 高频流式写入时的最大等待上限，避免防抖被持续推迟
 const MAX_DEBOUNCE_WAIT: Duration = Duration::from_millis(1500);
 const HOUSEKEEPING_INTERVAL: Duration = Duration::from_secs(30);
-/// 与 `LiveTelemetry::rolling_24h` 的槽宽一致，跨槽时重新汇总让 24 小时窗口前移
-const ROLLING_SLOT_SECS: i64 = 1800;
 
 fn watch_targets(home: &Path) -> Vec<(PathBuf, &'static str)> {
     vec![
@@ -56,9 +54,7 @@ fn is_usage_file(path: &Path) -> bool {
 }
 
 fn current_slot() -> i64 {
-    chrono::Local::now()
-        .timestamp()
-        .div_euclid(ROLLING_SLOT_SECS)
+    rolling_slot_start(chrono::Local::now().timestamp())
 }
 
 /// 后台监听本机各 AI 工具的日志目录，合并 450ms 内的密集写入后回调刷新。
