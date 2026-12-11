@@ -14,7 +14,7 @@
 
 ## Rust 后端关键不变量
 
-- **采集器共享逻辑**：文件签名（含 `SqliteFileSig`）、家目录路径、目录列举（`list_files` / `read_dir_entries`）、文本与 zstd 读取（`read_text_if_exists` / `read_maybe_zstd_text`）、SQLite 只读打开、活跃时长（`IDLE_GAP_SECS = 600`）、项目根路径解析、排序索引构建、平票稳定选取（`top_key_stable`）、空标题 12 字符回退、延迟有效性判定与 `round1/2/4` 统一位于 `src-tauri/src/collectors/common.rs`，不要在单个采集器内重新复制。
+- **采集器共享逻辑**：文件签名（含 `SqliteFileSig`）、家目录路径、目录列举（`list_files` / `read_dir_entries`）、文本与 zstd 读取（`read_text_if_exists` / 流式逐行读取 `read_text_lines`）、SQLite 只读打开、活跃时长（`IDLE_GAP_SECS = 600`）、本地时间换算（`LocalClock`）、字符串驻留（`StrPool`）与去重键哈希（`key128`）、项目根路径解析、排序索引构建、平票稳定选取（`top_key_stable`）、空标题 12 字符回退、延迟有效性判定与 `round1/2/4` 统一位于 `src-tauri/src/collectors/common.rs`，不要在单个采集器内重新复制。
 - **家目录注入与测试**：家目录由 `UsageEngine`（`with_config` 的 `home`）经 `sync_and_aggregate` 的 `home` 参数传给采集器，采集器内不得直接调用 `home_dir()`。解析器测试放在各采集器模块内；引擎级测试在 `collectors/engine_tests.rs`，用隔离的夹具家目录校验各平台口径一致（`assert_snapshot_consistent`），新增平台或改动口径时同步补充夹具。
 - **各平台数据口径一致**：
   - 所有采集器直接输出 `collectors::UnifiedEvent`。请求数一律累加 `UnifiedEvent::requests`（`AgentRequest::requests`），不得按事件条数计数：Grok Build 只按轮次记录用量，一个事件可包含多次请求。
@@ -28,7 +28,7 @@
   - 读取数据库、日志文件或列举目录发生瞬态失败时，必须保留原有缓存，不得清空。目录或文件不存在视为没有数据，其他读取错误（含权限错误）视为瞬态失败：解析返回 `None` 并保留上次结果，不得把读取失败当作空数据写入缓存；可能不存在的文件统一用 `read_text_if_exists` 读取。SQLite 走 `immutable` 降级打开时（`ReadonlyDb::degraded`），结果标记为待重读（`stale`），由 `UsageEngine::stale_platforms` 交给下一次巡检重试；已有完整结果时由 `should_replace_db_cache` 保留完整结果，降级结果不得覆盖它。
 - **文件监听与线程安全**：
   - `src-tauri/src/watcher.rs` 中短超时防抖等待（`DEBOUNCE_DELAY` / `MAX_DEBOUNCE_WAIT`）与 30 秒低频巡检（`HOUSEKEEPING_INTERVAL`）保持独立计时，不得在短超时分支直接执行目录巡检。跨日（`DayRollover`）与跨半小时时间槽（`SlotRollover`）刷新由巡检触发，文件监听器创建失败时巡检照常运行并重试创建。
-  - `src-tauri/src/lib.rs` 中菜单栏点击回调不得在主线程同步阻塞持锁或写磁盘；状态加锁统一通过 `lock_engine`，偏好修改统一通过 `update_preferences` 在同一把锁内完成读取、修改与保存，托盘更新与事件广播统一通过 `publish_snapshot`。
+  - `src-tauri/src/lib.rs` 中菜单栏点击回调不得在主线程同步阻塞持锁或写磁盘；状态加锁统一通过 `lock_engine`，偏好修改统一通过 `update_preferences` 在同一把锁内完成读取、修改与保存，托盘更新与事件广播统一通过 `publish_snapshot`：完整快照只推送给可见窗口，窗口获得焦点时由 `push_latest_snapshot` 补发最新快照。
 - **单价与偏好**：
   - 单价和偏好增量存储在 `~/Library/Application Support/com.tokenbar.desktop/`。
   - `TrayMode` 为强枚举（`Today` / `IconOnly`），偏好加载、清洗（含 `enabled_platforms`）与保存方法归属 `AppPreferences`。

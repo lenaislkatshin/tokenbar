@@ -21,8 +21,10 @@ use common::{
     calc_live_tps, home_dir, round4, valid_agg_duration_ms, valid_ttft_ms, MAX_DURATION_MS,
     MIN_DURATION_MS,
 };
-use std::collections::{BTreeMap, HashMap, HashSet};
+use rustc_hash::{FxHashMap, FxHashSet};
+use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
+use std::sync::Arc;
 
 pub struct PlatformInfo {
     pub id: &'static str,
@@ -84,13 +86,14 @@ pub enum RefreshScope {
 pub struct UnifiedEvent {
     pub platform: &'static str,
     pub requests: u64,
-    pub session: String,
-    pub project: String,
-    pub session_title: String,
+    pub session: Arc<str>,
+    pub project: Arc<str>,
+    pub session_title: Arc<str>,
     pub ts_ms: i64,
-    pub date: String,
-    pub model: String,
-    pub effort: String,
+    /// 请求所在的本地自然日
+    pub date: NaiveDate,
+    pub model: Arc<str>,
+    pub effort: Arc<str>,
     pub input: u64,
     pub cache_read: u64,
     pub cache_write: u64,
@@ -330,37 +333,29 @@ impl UsageEngine {
             .chain(zc.events.iter())
             .collect();
 
-        let d90_start_str = (today - Duration::days(89)).format("%Y-%m-%d").to_string();
-        let d30_start_str = (today - Duration::days(29)).format("%Y-%m-%d").to_string();
-        let week_start_str = (today - Duration::days(6)).format("%Y-%m-%d").to_string();
-        let today_str = today.format("%Y-%m-%d").to_string();
+        let d90_start = today - Duration::days(89);
+        let d30_start = today - Duration::days(29);
+        let week_start = today - Duration::days(6);
 
         let start_day = all_events
             .iter()
-            .filter_map(|e| NaiveDate::parse_from_str(&e.date, "%Y-%m-%d").ok())
+            .map(|e| e.date)
             .min()
-            .unwrap_or(today);
+            .unwrap_or(today)
+            .min(today);
+        let span_days = (today - start_day).num_days() as usize + 1;
+        let mut daily: Vec<PlatformMap<PlatformDayBucket>> =
+            std::iter::repeat_with(PlatformMap::default)
+                .take(span_days)
+                .collect();
 
-        let span_days = ((today - start_day).num_days() + 1).max(1) as usize;
-        let dates_all: Vec<String> = (0..span_days)
-            .map(|i| {
-                (start_day + Duration::days(i as i64))
-                    .format("%Y-%m-%d")
-                    .to_string()
-            })
-            .collect();
-
-        let mut daily_map: HashMap<&str, PlatformMap<PlatformDayBucket>> = dates_all
-            .iter()
-            .map(|d| (d.as_str(), PlatformMap::default()))
-            .collect();
-
-        let mut model_buckets: [HashMap<(&'static str, &str), ModelAcc<'_>>; 5] =
-            std::array::from_fn(|_| HashMap::new());
-        let mut sess_sets: PlatformMap<[HashSet<&str>; 5]> = PlatformMap::default();
+        let mut model_buckets: [FxHashMap<(&'static str, &str), ModelAcc<'_>>; 5] =
+            std::array::from_fn(|_| FxHashMap::default());
+        let mut sess_sets: PlatformMap<[FxHashSet<&str>; 5]> = PlatformMap::default();
 
         for &e in &all_events {
-            if let Some(buckets) = daily_map.get_mut(e.date.as_str()) {
+            let day_idx = (e.date - start_day).num_days() as usize;
+            if let Some(buckets) = daily.get_mut(day_idx) {
                 let b = buckets.get_mut(e.platform);
                 b.n += e.requests;
                 b.r#in += e.input;
@@ -375,36 +370,34 @@ impl UsageEngine {
             }
 
             let in_ranges = [
-                e.date == today_str,
-                e.date >= week_start_str,
-                e.date >= d30_start_str,
-                e.date >= d90_start_str,
+                e.date == today,
+                e.date >= week_start,
+                e.date >= d30_start,
+                e.date >= d90_start,
                 true,
             ];
             for (r_idx, &matched) in in_ranges.iter().enumerate() {
                 if !matched {
                     continue;
                 }
-                sess_sets.get_mut(e.platform)[r_idx].insert(e.session.as_str());
+                sess_sets.get_mut(e.platform)[r_idx].insert(&e.session);
                 accumulate_model(&mut model_buckets[r_idx], e);
             }
         }
 
-        let daily_rows: Vec<SummaryDailyRow> = dates_all
-            .iter()
-            .map(|d| {
-                let b = daily_map.remove(d.as_str()).unwrap_or_default();
-                SummaryDailyRow {
-                    d: d.clone(),
-                    antigravity: round_bucket(b.antigravity),
-                    claude: round_bucket(b.claude),
-                    codex: round_bucket(b.codex),
-                    dsh: round_bucket(b.dsh),
-                    grok: round_bucket(b.grok),
-                    kimi: round_bucket(b.kimi),
-                    minimax: round_bucket(b.minimax),
-                    zcode: round_bucket(b.zcode),
-                }
+        let daily_rows: Vec<SummaryDailyRow> = daily
+            .into_iter()
+            .enumerate()
+            .map(|(i, b)| SummaryDailyRow {
+                d: format_day(start_day + Duration::days(i as i64)),
+                antigravity: round_bucket(b.antigravity),
+                claude: round_bucket(b.claude),
+                codex: round_bucket(b.codex),
+                dsh: round_bucket(b.dsh),
+                grok: round_bucket(b.grok),
+                kimi: round_bucket(b.kimi),
+                minimax: round_bucket(b.minimax),
+                zcode: round_bucket(b.zcode),
             })
             .collect();
 
@@ -431,13 +424,13 @@ impl UsageEngine {
             })
             .collect();
 
-        let live = build_live_telemetry(&all_events, &now, &today_str);
+        let live = build_live_telemetry(&all_events, &now, today);
 
         let summary = SummaryData {
-            d90_start: d90_start_str,
-            d30_start: d30_start_str,
-            week_start: week_start_str,
-            today_date: today_str,
+            d90_start: format_day(d90_start),
+            d30_start: format_day(d30_start),
+            week_start: format_day(week_start),
+            today_date: format_day(today),
             unpriced: PlatformMap {
                 antigravity: ag.unpriced.clone(),
                 claude: cl.unpriced.clone(),
@@ -478,7 +471,7 @@ impl UsageEngine {
 struct ModelAcc<'a> {
     platform: &'static str,
     model: &'a str,
-    sessions: HashSet<&'a str>,
+    sessions: FxHashSet<&'a str>,
     n: u64,
     inp: u64,
     cr: u64,
@@ -494,15 +487,15 @@ struct ModelAcc<'a> {
 }
 
 fn accumulate_model<'a>(
-    map: &mut HashMap<(&'static str, &'a str), ModelAcc<'a>>,
+    map: &mut FxHashMap<(&'static str, &'a str), ModelAcc<'a>>,
     e: &'a UnifiedEvent,
 ) {
     let b = map
-        .entry((e.platform, e.model.as_str()))
+        .entry((e.platform, &e.model))
         .or_insert_with(|| ModelAcc {
             platform: e.platform,
-            model: e.model.as_str(),
-            sessions: HashSet::new(),
+            model: &e.model,
+            sessions: FxHashSet::default(),
             n: 0,
             inp: 0,
             cr: 0,
@@ -516,7 +509,7 @@ fn accumulate_model<'a>(
             ttft_ms: 0,
             ttft_n: 0,
         });
-    b.sessions.insert(e.session.as_str());
+    b.sessions.insert(&e.session);
     b.n += e.requests;
     b.inp += e.input;
     b.cr += e.cache_read;
@@ -537,7 +530,7 @@ fn accumulate_model<'a>(
     }
 }
 
-fn finalize_model_rows(map: HashMap<(&'static str, &str), ModelAcc<'_>>) -> Vec<SummaryModelRow> {
+fn finalize_model_rows(map: FxHashMap<(&'static str, &str), ModelAcc<'_>>) -> Vec<SummaryModelRow> {
     let mut rows: Vec<SummaryModelRow> = map
         .into_values()
         .map(|b| SummaryModelRow {
@@ -573,10 +566,14 @@ fn finalize_model_rows(map: HashMap<(&'static str, &str), ModelAcc<'_>>) -> Vec<
     rows
 }
 
+fn format_day(d: NaiveDate) -> String {
+    d.format("%Y-%m-%d").to_string()
+}
+
 fn build_live_telemetry(
     all_events: &[&UnifiedEvent],
     now: &chrono::DateTime<Local>,
-    today_str: &str,
+    today: NaiveDate,
 ) -> LiveTelemetry {
     let mut today_by = PlatformMap::<f64>::default();
     let mut today_tokens_by = PlatformMap::<u64>::default();
@@ -601,23 +598,23 @@ fn build_live_telemetry(
         .collect();
 
     let mut dated_indices: Vec<(i64, usize)> = Vec::with_capacity(all_events.len());
-    let mut today_sessions: HashMap<(&'static str, &str), LiveSessionItem> = HashMap::new();
+    let mut today_sessions: FxHashMap<(&'static str, &str), LiveSessionItem> = FxHashMap::default();
 
     for (idx, &e) in all_events.iter().enumerate() {
         let tok = e.input + e.cache_read + e.cache_write + e.output;
-        if e.date == today_str {
+        if e.date == today {
             *today_by.get_mut(e.platform) += e.cost;
             *today_tokens_by.get_mut(e.platform) += tok;
             *today_reqs_by.get_mut(e.platform) += e.requests;
 
             let entry = today_sessions
-                .entry((e.platform, e.session.as_str()))
+                .entry((e.platform, &e.session))
                 .or_insert_with(|| LiveSessionItem {
                     platform: e.platform.into(),
-                    session_id: e.session.clone(),
-                    project: e.project.clone(),
-                    title: e.session_title.clone(),
-                    model: e.model.clone(),
+                    session_id: e.session.to_string(),
+                    project: e.project.to_string(),
+                    title: e.session_title.to_string(),
+                    model: e.model.to_string(),
                     last_ts_ms: e.ts_ms,
                     calls: 0,
                     cost: 0.0,
@@ -628,7 +625,7 @@ fn build_live_telemetry(
             entry.tokens += tok;
             if e.ts_ms >= entry.last_ts_ms {
                 entry.last_ts_ms = e.ts_ms;
-                entry.model = e.model.clone();
+                entry.model = e.model.to_string();
             }
         }
 
@@ -656,7 +653,7 @@ fn build_live_telemetry(
         .map(|(ms, idx)| {
             let e = all_events[idx];
             let dt = Local.timestamp_millis_opt(ms).single().unwrap_or(*now);
-            let time_label = if dt.format("%Y-%m-%d").to_string() == today_str {
+            let time_label = if dt.date_naive() == today {
                 dt.format("%H:%M:%S").to_string()
             } else {
                 dt.format("%m-%d %H:%M").to_string()
@@ -672,10 +669,10 @@ fn build_live_telemetry(
                 time_label,
                 platform: e.platform.into(),
                 requests: e.requests,
-                model: e.model.clone(),
-                effort: e.effort.clone(),
-                project: e.project.clone(),
-                session_title: e.session_title.clone(),
+                model: e.model.to_string(),
+                effort: e.effort.to_string(),
+                project: e.project.to_string(),
+                session_title: e.session_title.to_string(),
                 input: e.input,
                 cache_read: e.cache_read,
                 cache_write: e.cache_write,
@@ -701,7 +698,7 @@ fn build_live_telemetry(
     round_platform_costs(&mut today_by);
 
     LiveTelemetry {
-        today_date: today_str.to_string(),
+        today_date: format_day(today),
         today_by_platform: today_by,
         today_tokens_by_platform: today_tokens_by,
         today_requests_by_platform: today_reqs_by,

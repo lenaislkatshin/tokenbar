@@ -1,6 +1,6 @@
 use super::common::{
     build_ranked_index, compute_active_minutes, day_offset, fallback_session_title, file_sig,
-    find_first_day, list_files, read_maybe_zstd_text, resolve_project_root, round1, round2, round4,
+    find_first_day, list_files, read_text_lines, resolve_project_root, round1, round2, round4,
     top_key_stable, valid_agg_duration_ms, FileSig,
 };
 use super::UnifiedEvent;
@@ -10,6 +10,7 @@ use chrono::{DateTime, Local, NaiveDate, TimeZone, Timelike};
 use rayon::prelude::*;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
+use std::io;
 use std::path::{Path, PathBuf};
 
 pub const EFFORT_ORDER: [&str; 7] = ["low", "medium", "high", "xhigh", "ultra", "max", "未记录"];
@@ -184,12 +185,13 @@ fn sid_from_path(path: &Path) -> String {
         .unwrap_or_default()
 }
 
-pub(crate) fn parse_codex_text(
-    text: &str,
+/// 解析单个会话日志；读取或解压中途出错时返回 `None`
+fn parse_codex_lines(
+    lines: impl Iterator<Item = io::Result<String>>,
     sid: String,
     sig: FileSig,
     home: &Path,
-) -> ParsedCodexFile {
+) -> Option<ParsedCodexFile> {
     let mut cur_model = "unknown".to_string();
     let mut first_known_model: Option<String> = None;
     let mut cur_effort = "未记录".to_string();
@@ -219,11 +221,12 @@ pub(crate) fn parse_codex_text(
     let mut aborts = Vec::new();
     let mut activities = Vec::new();
 
-    for line in text.lines() {
+    for line in lines {
+        let line = line.ok()?;
         if line.is_empty() {
             continue;
         }
-        let Ok(d) = serde_json::from_str::<serde_json::Value>(line) else {
+        let Ok(d) = serde_json::from_str::<serde_json::Value>(&line) else {
             continue;
         };
         let ts_ms = d
@@ -556,7 +559,7 @@ pub(crate) fn parse_codex_text(
         }
     }
 
-    ParsedCodexFile {
+    Some(ParsedCodexFile {
         sig,
         sid,
         is_auto_review: thread_source == "guardian_review",
@@ -570,12 +573,11 @@ pub(crate) fn parse_codex_text(
         compactions,
         aborts,
         activities,
-    }
+    })
 }
 
 fn parse_single_file(path: &Path, sig: FileSig, home: &Path) -> Option<ParsedCodexFile> {
-    let text = read_maybe_zstd_text(path)?;
-    Some(parse_codex_text(&text, sid_from_path(path), sig, home))
+    parse_codex_lines(read_text_lines(path)?, sid_from_path(path), sig, home)
 }
 
 /// 扫描 sessions 与 archived_sessions 并按会话 ID 去重，防止归档过渡期双份文件重复统计。
@@ -671,13 +673,13 @@ pub fn sync_and_aggregate(
         tps_out: u64,
         tps_ms: u64,
     }
-    let mut usage_map: HashMap<(String, u32, String, String, String), CodexUsageBucket> =
+    let mut usage_map: HashMap<(NaiveDate, u32, String, String, String), CodexUsageBucket> =
         HashMap::new();
-    let mut prompts_map: HashMap<(String, u32, String, String), u64> = HashMap::new();
-    let mut tools_map: HashMap<(String, String, String), u64> = HashMap::new();
+    let mut prompts_map: HashMap<(NaiveDate, u32, String, String), u64> = HashMap::new();
+    let mut tools_map: HashMap<(NaiveDate, String, String), u64> = HashMap::new();
     // 按日运行事件：(自动审查, 上下文压缩, 回合中止, 长上下文)
-    let mut events_map: BTreeMap<String, (u64, u64, u64, u64)> = BTreeMap::new();
-    let mut session_days: HashSet<(String, String)> = HashSet::new();
+    let mut events_map: BTreeMap<NaiveDate, (u64, u64, u64, u64)> = BTreeMap::new();
+    let mut session_days: HashSet<(NaiveDate, String)> = HashSet::new();
     let mut activity: Vec<(i64, String, String)> = Vec::new();
 
     struct SessAcc {
@@ -708,10 +710,7 @@ pub fn sync_and_aggregate(
                     continue;
                 }
                 if let Some(dt) = Local.timestamp_millis_opt(ev.ts_ms).single() {
-                    events_map
-                        .entry(dt.format("%Y-%m-%d").to_string())
-                        .or_insert((0, 0, 0, 0))
-                        .0 += 1;
+                    events_map.entry(dt.date_naive()).or_insert((0, 0, 0, 0)).0 += 1;
                 }
             }
             continue;
@@ -749,37 +748,31 @@ pub fn sync_and_aggregate(
         }
         for &s in &file.compactions {
             if let Some(dt) = Local.timestamp_opt(s, 0).single() {
-                events_map
-                    .entry(dt.format("%Y-%m-%d").to_string())
-                    .or_insert((0, 0, 0, 0))
-                    .1 += 1;
+                events_map.entry(dt.date_naive()).or_insert((0, 0, 0, 0)).1 += 1;
             }
         }
         for &s in &file.aborts {
             if let Some(dt) = Local.timestamp_opt(s, 0).single() {
-                events_map
-                    .entry(dt.format("%Y-%m-%d").to_string())
-                    .or_insert((0, 0, 0, 0))
-                    .2 += 1;
+                events_map.entry(dt.date_naive()).or_insert((0, 0, 0, 0)).2 += 1;
             }
         }
         for t in &file.tools {
             sess.tools += 1;
             if let Some(s) = t.ts_sec {
                 if let Some(dt) = Local.timestamp_opt(s, 0).single() {
-                    let day_str = dt.format("%Y-%m-%d").to_string();
+                    let day = dt.date_naive();
                     *tools_map
-                        .entry((day_str, t.project.clone(), t.name.clone()))
+                        .entry((day, t.project.clone(), t.name.clone()))
                         .or_insert(0) += 1;
                 }
             }
         }
         for pr in &file.prompts {
             if let Some(dt) = Local.timestamp_opt(pr.ts_sec, 0).single() {
-                let day_str = dt.format("%Y-%m-%d").to_string();
-                session_days.insert((day_str.clone(), sid.clone()));
+                let day = dt.date_naive();
+                session_days.insert((day, sid.clone()));
                 *prompts_map
-                    .entry((day_str, dt.hour(), pr.project.clone(), pr.entry.clone()))
+                    .entry((day, dt.hour(), pr.project.clone(), pr.entry.clone()))
                     .or_insert(0) += 1;
                 sess.prompts += 1;
             }
@@ -792,13 +785,13 @@ pub fn sync_and_aggregate(
             let Some(dt) = Local.timestamp_millis_opt(ev.ts_ms).single() else {
                 continue;
             };
-            let day_str = dt.format("%Y-%m-%d").to_string();
+            let day = dt.date_naive();
             if ev.model == "codex-auto-review" {
-                events_map.entry(day_str).or_insert((0, 0, 0, 0)).0 += 1;
+                events_map.entry(day).or_insert((0, 0, 0, 0)).0 += 1;
                 continue;
             }
             activity.push((ev.ts_ms.div_euclid(1000), ev.project.clone(), sid.clone()));
-            session_days.insert((day_str.clone(), sid.clone()));
+            session_days.insert((day, sid.clone()));
 
             // 未定价模型保留 Token 与请求统计，仅将费用计为 $0
             let cb = match pricing.openai_cost(
@@ -821,12 +814,12 @@ pub fn sync_and_aggregate(
             let cost = cb.total();
 
             if cb.long_ctx {
-                events_map.entry(day_str.clone()).or_insert((0, 0, 0, 0)).3 += 1;
+                events_map.entry(day).or_insert((0, 0, 0, 0)).3 += 1;
             }
 
             let b = usage_map
                 .entry((
-                    day_str.clone(),
+                    day,
                     dt.hour(),
                     ev.project.clone(),
                     ev.model.clone(),
@@ -861,13 +854,13 @@ pub fn sync_and_aggregate(
             unified_events.push(UnifiedEvent {
                 platform: "codex",
                 requests: 1,
-                session: sid.clone(),
-                project: ev.project.clone(),
-                session_title: fallback_session_title(&sess.title, &sid),
+                session: sid.as_str().into(),
+                project: ev.project.as_str().into(),
+                session_title: fallback_session_title(&sess.title, &sid).into(),
                 ts_ms: ev.ts_ms,
-                date: day_str,
-                model: ev.model.clone(),
-                effort: ev.effort.clone(),
+                date: day,
+                model: ev.model.as_str().into(),
+                effort: ev.effort.as_str().into(),
                 input: inp,
                 cache_read: ev.cache_read,
                 cache_write: ev.cache_write,
@@ -900,10 +893,10 @@ pub fn sync_and_aggregate(
         today,
         usage_map
             .keys()
-            .map(|k| k.0.as_str())
-            .chain(prompts_map.keys().map(|k| k.0.as_str()))
-            .chain(tools_map.keys().map(|k| k.0.as_str()))
-            .chain(events_map.keys().map(String::as_str)),
+            .map(|k| k.0)
+            .chain(prompts_map.keys().map(|k| k.0))
+            .chain(tools_map.keys().map(|k| k.0))
+            .chain(events_map.keys().copied()),
     );
 
     let mut proj_score: HashMap<String, u64> = HashMap::new();
@@ -962,7 +955,7 @@ pub fn sync_and_aggregate(
         .into_iter()
         .map(|((d, hr, proj, m, eff), b)| {
             CodexUsageRow(
-                day_offset(first_day, &d),
+                day_offset(first_day, d),
                 hr,
                 proj_i[&proj],
                 model_i[&m],
@@ -989,7 +982,7 @@ pub fn sync_and_aggregate(
         .into_iter()
         .filter_map(|((d, hr, proj, ent), cnt)| {
             Some((
-                day_offset(first_day, &d),
+                day_offset(first_day, d),
                 hr,
                 *proj_i.get(&proj)?,
                 *entry_i.get(&ent)?,
@@ -1003,7 +996,7 @@ pub fn sync_and_aggregate(
         .into_iter()
         .filter_map(|((d, hr, proj), mins)| {
             Some((
-                day_offset(first_day, &d),
+                day_offset(first_day, d),
                 hr,
                 *proj_i.get(&proj)?,
                 round2(mins),
@@ -1015,7 +1008,7 @@ pub fn sync_and_aggregate(
         .into_iter()
         .filter_map(|((d, proj, t), cnt)| {
             Some((
-                day_offset(first_day, &d),
+                day_offset(first_day, d),
                 *proj_i.get(&proj)?,
                 *tool_i.get(&t)?,
                 cnt,
@@ -1025,12 +1018,12 @@ pub fn sync_and_aggregate(
 
     let event_rows = events_map
         .into_iter()
-        .map(|(d, (ar, cmp, ab, lc))| (day_offset(first_day, &d), ar, cmp, ab, lc))
+        .map(|(d, (ar, cmp, ab, lc))| (day_offset(first_day, d), ar, cmp, ab, lc))
         .collect();
 
     let session_day_rows = session_days
         .into_iter()
-        .filter_map(|(d, sid)| Some((day_offset(first_day, &d), *sess_i.get(&sid)?)))
+        .filter_map(|(d, sid)| Some((day_offset(first_day, d), *sess_i.get(&sid)?)))
         .collect();
 
     let session_rows = valid_sessions
@@ -1047,7 +1040,7 @@ pub fn sync_and_aggregate(
             let title = fallback_session_title(&s.title, &s.id);
             CodexSessionRow {
                 proj_idx: proj_i[&s.project],
-                day_idx: day_offset(first_day, &dt.format("%Y-%m-%d").to_string()),
+                day_idx: day_offset(first_day, dt.date_naive()),
                 hour: dt.hour(),
                 minute: dt.minute(),
                 entry_idx: entry_i[&s.entry],
@@ -1100,6 +1093,10 @@ pub fn sync_and_aggregate(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn parse_codex_text(text: &str, sid: String, sig: FileSig, home: &Path) -> ParsedCodexFile {
+        parse_codex_lines(text.lines().map(|l| Ok(l.to_string())), sid, sig, home).unwrap()
+    }
 
     #[test]
     fn verify_codex_project_backfill_without_model() {

@@ -411,11 +411,11 @@ pub fn sync_and_aggregate(
         tps_out: u64,
         tps_ms: u64,
     }
-    let mut usage_map: HashMap<(String, u32, String, String, String), ZcodeUsageBucket> =
+    let mut usage_map: HashMap<(NaiveDate, u32, String, String, String), ZcodeUsageBucket> =
         HashMap::new();
-    let mut prompts_map: HashMap<(String, u32, String), u64> = HashMap::new();
-    let mut tools_map: HashMap<(String, String, String), u64> = HashMap::new();
-    let mut session_days: HashSet<(String, String)> = HashSet::new();
+    let mut prompts_map: HashMap<(NaiveDate, u32, String), u64> = HashMap::new();
+    let mut tools_map: HashMap<(NaiveDate, String, String), u64> = HashMap::new();
+    let mut session_days: HashSet<(NaiveDate, String)> = HashSet::new();
 
     struct SessAcc {
         id: String,
@@ -462,11 +462,11 @@ pub fn sync_and_aggregate(
         let Some(dt) = Local.timestamp_millis_opt(p.ts_ms).single() else {
             continue;
         };
-        let day_str = dt.format("%Y-%m-%d").to_string();
+        let day = dt.date_naive();
         *prompts_map
-            .entry((day_str.clone(), dt.hour(), p.project.clone()))
+            .entry((day, dt.hour(), p.project.clone()))
             .or_insert(0) += 1;
-        session_days.insert((day_str, p.session_id.clone()));
+        session_days.insert((day, p.session_id.clone()));
         if let Some(s) = sessions.get_mut(&p.session_id) {
             s.prompts += 1;
         }
@@ -476,14 +476,12 @@ pub fn sync_and_aggregate(
         let Some(dt) = Local.timestamp_millis_opt(t.ts_ms).single() else {
             continue;
         };
-        let day_str = dt.format("%Y-%m-%d").to_string();
+        let day = dt.date_naive();
         let proj = sessions
             .get(&t.session_id)
             .map(|s| s.project.clone())
             .unwrap_or_else(|| "未记录项目".into());
-        *tools_map
-            .entry((day_str, proj, t.name.clone()))
-            .or_insert(0) += 1;
+        *tools_map.entry((day, proj, t.name.clone())).or_insert(0) += 1;
         if let Some(s) = sessions.get_mut(&t.session_id) {
             s.tools += 1;
         }
@@ -493,8 +491,8 @@ pub fn sync_and_aggregate(
         let Some(dt) = Local.timestamp_millis_opt(a.ts_ms).single() else {
             continue;
         };
-        let day_str = dt.format("%Y-%m-%d").to_string();
-        session_days.insert((day_str.clone(), a.session_id.clone()));
+        let day = dt.date_naive();
+        session_days.insert((day, a.session_id.clone()));
 
         // Zcode 的 tokens.input 包含 cache.read 和 cache.write
         let inp = a
@@ -518,7 +516,7 @@ pub fn sync_and_aggregate(
 
         let b = usage_map
             .entry((
-                day_str.clone(),
+                day,
                 dt.hour(),
                 a.project.clone(),
                 a.model.clone(),
@@ -558,13 +556,13 @@ pub fn sync_and_aggregate(
         unified_events.push(UnifiedEvent {
             platform: "zcode",
             requests: 1,
-            session: a.session_id.clone(),
-            project: a.project.clone(),
-            session_title: title,
+            session: a.session_id.as_str().into(),
+            project: a.project.as_str().into(),
+            session_title: title.into(),
             ts_ms: a.ts_ms,
-            date: day_str,
-            model: a.model.clone(),
-            effort: a.mode.clone(),
+            date: day,
+            model: a.model.as_str().into(),
+            effort: a.mode.as_str().into(),
             input: inp,
             cache_read: a.cache_read,
             cache_write: a.cache_write,
@@ -593,9 +591,9 @@ pub fn sync_and_aggregate(
         today,
         usage_map
             .keys()
-            .map(|k| k.0.as_str())
-            .chain(prompts_map.keys().map(|k| k.0.as_str()))
-            .chain(tools_map.keys().map(|k| k.0.as_str())),
+            .map(|k| k.0)
+            .chain(prompts_map.keys().map(|k| k.0))
+            .chain(tools_map.keys().map(|k| k.0)),
     );
 
     let mut proj_score: HashMap<String, u64> = HashMap::new();
@@ -641,7 +639,7 @@ pub fn sync_and_aggregate(
         .into_iter()
         .map(|((d, hr, proj, m, mode), b)| {
             ZcodeUsageRow(
-                day_offset(first_day, &d),
+                day_offset(first_day, d),
                 hr,
                 proj_i[&proj],
                 model_i[&m],
@@ -667,7 +665,7 @@ pub fn sync_and_aggregate(
     let prompt_rows = prompts_map
         .into_iter()
         .filter_map(|((d, hr, proj), cnt)| {
-            Some((day_offset(first_day, &d), hr, *proj_i.get(&proj)?, cnt))
+            Some((day_offset(first_day, d), hr, *proj_i.get(&proj)?, cnt))
         })
         .collect();
 
@@ -676,7 +674,7 @@ pub fn sync_and_aggregate(
         .into_iter()
         .filter_map(|((d, hr, proj), mins)| {
             Some((
-                day_offset(first_day, &d),
+                day_offset(first_day, d),
                 hr,
                 *proj_i.get(&proj)?,
                 round2(mins),
@@ -688,7 +686,7 @@ pub fn sync_and_aggregate(
         .into_iter()
         .filter_map(|((d, proj, t), cnt)| {
             Some((
-                day_offset(first_day, &d),
+                day_offset(first_day, d),
                 *proj_i.get(&proj)?,
                 *tool_i.get(&t)?,
                 cnt,
@@ -698,7 +696,7 @@ pub fn sync_and_aggregate(
 
     let session_day_rows = session_days
         .into_iter()
-        .filter_map(|(d, sid)| Some((day_offset(first_day, &d), *sess_i.get(&sid)?)))
+        .filter_map(|(d, sid)| Some((day_offset(first_day, d), *sess_i.get(&sid)?)))
         .collect();
 
     let session_rows = valid_sessions
@@ -715,7 +713,7 @@ pub fn sync_and_aggregate(
             let title = fallback_session_title(&s.title, &s.id);
             ZcodeSessionRow {
                 proj_idx: proj_i[&s.project],
-                day_idx: day_offset(first_day, &dt.format("%Y-%m-%d").to_string()),
+                day_idx: day_offset(first_day, dt.date_naive()),
                 hour: dt.hour(),
                 minute: dt.minute(),
                 prompts: s.prompts,

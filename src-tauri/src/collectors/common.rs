@@ -1,9 +1,12 @@
-use chrono::{Local, NaiveDate, TimeZone, Timelike};
+use chrono::{DateTime, FixedOffset, Local, NaiveDate, NaiveDateTime, TimeZone, Timelike};
 use rusqlite::{Connection, OpenFlags};
-use std::collections::HashMap;
+use rustc_hash::FxHashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs;
-use std::io::{Cursor, ErrorKind};
+use std::hash::{DefaultHasher, Hash, Hasher};
+use std::io::{self, BufRead, BufReader, ErrorKind};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::{Duration, UNIX_EPOCH};
 use walkdir::WalkDir;
 
@@ -154,15 +157,49 @@ pub fn find_git_root_path(path: &Path, home: &Path) -> PathBuf {
     path.to_path_buf()
 }
 
-/// 读取普通或 zstd 压缩（`.zst` / `.zstd`）文本文件，读取或解压失败时返回 `None`
-pub fn read_maybe_zstd_text(path: &Path) -> Option<String> {
+/// 逐行读取普通或 zstd 压缩（`.zst` / `.zstd`）的文本文件，边读边解压，不把整个文件载入内存。
+/// 非 UTF-8 字节按替换字符解码，行尾的 `\n` 与 `\r\n` 均去除。打开失败返回 `None`；
+/// 读取或解压中途出错时产出 `Err`，调用方据此放弃本次解析并保留旧缓存
+pub fn read_text_lines(path: &Path) -> Option<TextLines> {
+    let file = fs::File::open(path).ok()?;
     let name = path.file_name()?.to_string_lossy();
-    let raw = fs::read(path).ok()?;
-    if name.ends_with(".zstd") || name.ends_with(".zst") {
-        let decoded = zstd::stream::decode_all(Cursor::new(raw)).ok()?;
-        Some(String::from_utf8_lossy(&decoded).into_owned())
+    let reader: Box<dyn BufRead> = if name.ends_with(".zstd") || name.ends_with(".zst") {
+        let decoder = zstd::stream::read::Decoder::new(file).ok()?;
+        Box::new(BufReader::with_capacity(READ_BUF_BYTES, decoder))
     } else {
-        Some(String::from_utf8_lossy(&raw).into_owned())
+        Box::new(BufReader::with_capacity(READ_BUF_BYTES, file))
+    };
+    Some(TextLines {
+        reader,
+        buf: Vec::new(),
+    })
+}
+
+const READ_BUF_BYTES: usize = 64 * 1024;
+
+pub struct TextLines {
+    reader: Box<dyn BufRead>,
+    buf: Vec<u8>,
+}
+
+impl Iterator for TextLines {
+    type Item = io::Result<String>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        self.buf.clear();
+        match self.reader.read_until(b'\n', &mut self.buf) {
+            Ok(0) => None,
+            Ok(_) => {
+                if self.buf.ends_with(b"\n") {
+                    self.buf.pop();
+                    if self.buf.ends_with(b"\r") {
+                        self.buf.pop();
+                    }
+                }
+                Some(Ok(String::from_utf8_lossy(&self.buf).into_owned()))
+            }
+            Err(e) => Some(Err(e)),
+        }
     }
 }
 
@@ -247,39 +284,40 @@ pub fn open_sqlite_readonly(db_path: &Path, probe_sql: &str) -> Option<ReadonlyD
     })
 }
 
-pub struct ActiveStats {
-    pub by_slot: HashMap<(String, u32, String), f64>,
-    pub by_session: HashMap<String, f64>,
+pub struct ActiveStats<P, S> {
+    pub by_slot: FxHashMap<(NaiveDate, u32, P), f64>,
+    pub by_session: FxHashMap<S, f64>,
 }
 
-/// 按全局时间线（并发去重）与单会话维度分别计算活跃分钟数
-pub fn compute_active_minutes(activity: &mut [(i64, String, String)]) -> ActiveStats {
+/// 按全局时间线（并发去重）与单会话维度分别计算活跃分钟数。
+/// `activity` 为（秒级时间戳，项目，会话），同一秒的记录按项目排序，保证归属稳定
+pub fn compute_active_minutes<P, S>(activity: &mut [(i64, P, S)]) -> ActiveStats<P, S>
+where
+    P: Ord + Hash + Clone,
+    S: Eq + Hash + Clone,
+{
     activity.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
-    let mut by_slot: HashMap<(String, u32, String), f64> = HashMap::new();
-    let mut by_session: HashMap<String, f64> = HashMap::new();
-    let mut last_in_sess: HashMap<&str, i64> = HashMap::new();
+    let mut by_slot: FxHashMap<(NaiveDate, u32, P), f64> = FxHashMap::default();
+    let mut by_session: FxHashMap<S, f64> = FxHashMap::default();
+    let mut last_in_sess: FxHashMap<&S, i64> = FxHashMap::default();
+    let mut clock = LocalClock::default();
 
     for w in activity.windows(2) {
         let gap = w[1].0 - w[0].0;
         if (0..=IDLE_GAP_SECS).contains(&gap) {
-            if let Some(dt0) = Local.timestamp_opt(w[0].0, 0).single() {
-                let key = (
-                    dt0.format("%Y-%m-%d").to_string(),
-                    dt0.hour(),
-                    w[1].1.clone(),
-                );
+            if let Some(dt0) = clock.local(w[0].0 * 1000) {
+                let key = (dt0.date(), dt0.hour(), w[1].1.clone());
                 *by_slot.entry(key).or_insert(0.0) += gap as f64 / 60.0;
             }
         }
     }
     for (ts, _, sid) in activity.iter() {
-        if let Some(prev) = last_in_sess.get(sid.as_str()) {
+        if let Some(prev) = last_in_sess.insert(sid, *ts) {
             let gap = ts - prev;
             if (0..=IDLE_GAP_SECS).contains(&gap) {
                 *by_session.entry(sid.clone()).or_insert(0.0) += gap as f64 / 60.0;
             }
         }
-        last_in_sess.insert(sid.as_str(), *ts);
     }
 
     ActiveStats {
@@ -288,35 +326,80 @@ pub fn compute_active_minutes(activity: &mut [(i64, String, String)]) -> ActiveS
     }
 }
 
-pub fn find_first_day<'a>(today: NaiveDate, days: impl Iterator<Item = &'a str>) -> NaiveDate {
-    let mut first = today;
-    for d in days {
-        if let Ok(nd) = NaiveDate::parse_from_str(d, "%Y-%m-%d") {
-            if nd < first {
-                first = nd;
-            }
-        }
-    }
-    first
+pub fn find_first_day(today: NaiveDate, days: impl Iterator<Item = NaiveDate>) -> NaiveDate {
+    days.fold(today, NaiveDate::min)
 }
 
-pub fn day_offset(first_day: NaiveDate, date_str: &str) -> i64 {
-    NaiveDate::parse_from_str(date_str, "%Y-%m-%d")
-        .map(|nd| (nd - first_day).num_days())
-        .unwrap_or(0)
+pub fn day_offset(first_day: NaiveDate, date: NaiveDate) -> i64 {
+    (date - first_day).num_days()
+}
+
+/// 毫秒时间戳转本地时间，按 15 分钟 UTC 区间缓存时区偏移。
+/// 现行时区的偏移量与切换时刻都是 15 分钟的整数倍，同一区间内偏移不变；
+/// 采集器按时间顺序逐条换算，命中缓存时免去时区规则查询
+#[derive(Default)]
+pub struct LocalClock {
+    cached: Option<(i64, FixedOffset)>,
+}
+
+impl LocalClock {
+    const BUCKET_MS: i64 = 15 * 60 * 1000;
+
+    pub fn local(&mut self, ts_ms: i64) -> Option<NaiveDateTime> {
+        let bucket = ts_ms.div_euclid(Self::BUCKET_MS);
+        let offset = match self.cached {
+            Some((b, off)) if b == bucket => off,
+            _ => {
+                let off = *Local.timestamp_millis_opt(ts_ms).single()?.offset();
+                self.cached = Some((bucket, off));
+                off
+            }
+        };
+        DateTime::from_timestamp_millis(ts_ms).map(|utc| utc.naive_utc() + offset)
+    }
 }
 
 /// 按分值降序、名称字典序稳定排序，返回去重列表与索引映射
-pub fn build_ranked_index(scores: HashMap<String, u64>) -> (Vec<String>, HashMap<String, usize>) {
-    let mut items: Vec<(String, u64)> = scores.into_iter().collect();
+pub fn build_ranked_index<K, H>(scores: HashMap<K, u64, H>) -> (Vec<K>, FxHashMap<K, usize>)
+where
+    K: Ord + Hash + Clone,
+{
+    let mut items: Vec<(K, u64)> = scores.into_iter().collect();
     items.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
-    let list: Vec<String> = items.into_iter().map(|(k, _)| k).collect();
+    let list: Vec<K> = items.into_iter().map(|(k, _)| k).collect();
     let idx = list
         .iter()
         .enumerate()
         .map(|(i, k)| (k.clone(), i))
         .collect();
     (list, idx)
+}
+
+/// 字符串驻留池：相同内容共享同一份 `Arc<str>`，缓存中大量重复的会话 ID、目录与模型名只占一份内存
+#[derive(Default)]
+pub struct StrPool(HashSet<Arc<str>>);
+
+impl StrPool {
+    pub fn intern(&mut self, s: &str) -> Arc<str> {
+        if let Some(hit) = self.0.get(s) {
+            return Arc::clone(hit);
+        }
+        let interned: Arc<str> = Arc::from(s);
+        self.0.insert(Arc::clone(&interned));
+        interned
+    }
+}
+
+/// 把 uuid、请求 ID 等去重键压缩为 128 位哈希，缓存中不再逐条保存原文。
+/// 两个 64 位 SipHash 分别加不同前缀拼接，数十万条记录的碰撞概率可以忽略
+pub fn key128(s: &str) -> u128 {
+    let half = |salt: u8| {
+        let mut h = DefaultHasher::new();
+        salt.hash(&mut h);
+        s.hash(&mut h);
+        h.finish()
+    };
+    (u128::from(half(0)) << 64) | u128::from(half(1))
 }
 
 /// 按次数最高、名称字典序最小稳定选取主导项，避免 HashMap 遍历随机性
@@ -464,21 +547,41 @@ mod tests {
         assert_eq!(top_key_stable(&counts), Some("model-a"));
 
         // build_ranked_index 降序 + 字典序稳定
-        let mut scores = HashMap::new();
-        scores.insert("b".into(), 100);
-        scores.insert("a".into(), 100);
-        scores.insert("c".into(), 200);
+        let mut scores: HashMap<&str, u64> = HashMap::new();
+        scores.insert("b", 100);
+        scores.insert("a", 100);
+        scores.insert("c", 200);
         let (list, idx) = build_ranked_index(scores);
         assert_eq!(list, vec!["c", "a", "b"]);
         assert_eq!(idx["a"], 1);
 
         // compute_active_minutes 过滤 >600s 间隔
         let mut activity = vec![
-            (1_700_000_000, "~/p".into(), "s1".into()),
-            (1_700_000_120, "~/p".into(), "s1".into()),
-            (1_700_002_000, "~/p".into(), "s1".into()),
+            (1_700_000_000, "~/p", "s1"),
+            (1_700_000_120, "~/p", "s1"),
+            (1_700_002_000, "~/p", "s1"),
         ];
         let stats = compute_active_minutes(&mut activity);
         assert!((stats.by_session["s1"] - 2.0).abs() < 1e-6);
+
+        // key128 对相同输入稳定，不同输入区分
+        assert_eq!(key128("req1|m1"), key128("req1|m1"));
+        assert_ne!(key128("req1|m1"), key128("req1|m2"));
+    }
+
+    #[test]
+    fn verify_local_clock_matches_timezone_rules() {
+        // 覆盖一整年（含夏令时切换）的逐 7 分钟采样，缓存结果必须与逐条查询时区一致
+        let mut clock = LocalClock::default();
+        let start_ms: i64 = 1_767_225_600_000;
+        for i in 0..(366 * 24 * 60 / 7) {
+            let ts_ms = start_ms + i * 7 * 60 * 1000 + 12_345;
+            let expected = Local
+                .timestamp_millis_opt(ts_ms)
+                .single()
+                .unwrap()
+                .naive_local();
+            assert_eq!(clock.local(ts_ms), Some(expected), "ts_ms={ts_ms}");
+        }
     }
 }

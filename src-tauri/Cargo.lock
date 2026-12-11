@@ -3721,6 +3721,7 @@ dependencies = [
  "notify",
  "rayon",
  "rusqlite",
+ "rustc-hash",
  "serde",
  "serde_json",
  "tauri",

@@ -17,6 +17,7 @@ use tauri::{
 };
 
 const TRAY_ID: &str = "tokenbar-tray";
+const MAIN_WINDOW_LABEL: &str = "main";
 const TRAY_WINDOW_LABEL: &str = "tray";
 const TRAY_WIDTH: f64 = 308.0;
 const TRAY_DEFAULT_HEIGHT: f64 = 320.0;
@@ -32,9 +33,28 @@ fn lock_engine(engine: &Mutex<UsageEngine>) -> MutexGuard<'_, UsageEngine> {
     engine.lock().unwrap_or_else(|e| e.into_inner())
 }
 
+/// 更新托盘，并只向可见窗口推送完整快照。快照约 1MB，隐藏窗口收到后仍会解析并重新渲染；
+/// 隐藏或最小化的窗口改为在重新获得焦点时由 `push_latest_snapshot` 补发
 fn publish_snapshot(app: &AppHandle, snap: &DashboardSnapshot) {
     update_tray(app, snap);
-    let _ = app.emit(EVENT_USAGE_UPDATED, snap);
+    for (label, win) in app.webview_windows() {
+        if win.is_visible().unwrap_or(false) {
+            let _ = app.emit_to(label.as_str(), EVENT_USAGE_UPDATED, snap);
+        }
+    }
+}
+
+/// 窗口获得焦点时补发最新快照，前端按 `revision` 忽略已收到的版本。
+/// 在后台线程取锁，避免巡检刷新持锁期间阻塞主线程
+fn push_latest_snapshot(app: &AppHandle, label: &'static str) {
+    let app = app.clone();
+    std::thread::spawn(move || {
+        let engine = Arc::clone(&app.state::<AppState>().engine);
+        let snap = lock_engine(&engine).last_snapshot.clone();
+        if let Some(snap) = snap {
+            let _ = app.emit_to(label, EVENT_USAGE_UPDATED, &snap);
+        }
+    });
 }
 
 #[tauri::command]
@@ -153,7 +173,7 @@ fn open_main_window(app: AppHandle, view: Option<String>) {
     hide_tray_window(&app);
     show_main_window(&app);
     if let Some(target) = view {
-        let _ = app.emit_to("main", EVENT_NAVIGATE_VIEW, target);
+        let _ = app.emit_to(MAIN_WINDOW_LABEL, EVENT_NAVIGATE_VIEW, target);
     }
 }
 
@@ -212,7 +232,7 @@ fn format_usd(v: f64) -> String {
 }
 
 fn show_main_window(app: &AppHandle) {
-    if let Some(win) = app.get_webview_window("main") {
+    if let Some(win) = app.get_webview_window(MAIN_WINDOW_LABEL) {
         let _ = win.unminimize();
         let _ = win.show();
         let _ = win.set_focus();
@@ -478,14 +498,21 @@ pub fn run() {
         })
         .on_window_event(move |window, event| match window.label() {
             // 关闭主窗口时隐藏到菜单栏常驻，而不是退出进程
-            "main" => {
-                if let WindowEvent::CloseRequested { api, .. } = event {
+            MAIN_WINDOW_LABEL => match event {
+                WindowEvent::CloseRequested { api, .. } => {
                     api.prevent_close();
                     let _ = window.hide();
                 }
-            }
+                WindowEvent::Focused(true) => {
+                    push_latest_snapshot(window.app_handle(), MAIN_WINDOW_LABEL);
+                }
+                _ => {}
+            },
             // 菜单栏面板失焦自动收起，关闭请求转为隐藏保留预热实例
             TRAY_WINDOW_LABEL => match event {
+                WindowEvent::Focused(true) => {
+                    push_latest_snapshot(window.app_handle(), TRAY_WINDOW_LABEL);
+                }
                 WindowEvent::Focused(false) => {
                     if let Ok(mut guard) = blur_for_win.lock() {
                         *guard = Some(Instant::now());

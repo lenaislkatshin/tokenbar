@@ -8,7 +8,7 @@
 - **FSEvents 实时更新**：Rust 原生引擎监听以下目录，文件写入后经 450ms 防抖（持续流式写入时最长 1.5s 强制刷新）完成增量解析并推送至界面和菜单栏。每 30 秒巡检一次新出现的工具目录、自然日切换与半小时时间槽切换：
   - Antigravity：`~/.gemini/antigravity/conversations/*.db`（含 `-wal`）与 `brain` 转录日志
   - Claude Code：`~/.claude/projects/**/*.jsonl`（完整解析多轮 `iterations` 与 5m / 1h 缓存写）
-  - Codex：`~/.codex/sessions` 与 `archived_sessions`（内存直解 `.jsonl.zst`，优先解析 `token_usage_record`；自动安全审查 `codex-auto-review` 不计入用量与费用，仅在 Codex 运行事件中记录次数）
+  - Codex：`~/.codex/sessions` 与 `archived_sessions`（流式解压 `.jsonl.zst`，优先解析 `token_usage_record`；自动安全审查 `codex-auto-review` 不计入用量与费用，仅在 Codex 运行事件中记录次数）
   - DeepSeek Harness：`~/.dsh/sessions/**/session.v4.jsonl.zstd`（按 UTC 自动区分高峰与非高峰半价）
   - Grok Build 终端版：`~/.grok/sessions/<工作目录>/<会话>/`，从 `usage.json` 读取按轮次记录的 Token 与请求数，从 `updates.jsonl` 读取每轮按模型拆分的端到端 API 耗时、上下文压缩与子代理关联，从 `events.jsonl` 读取提问、工具调用与中止/报错；子代理会话（含续跑与分叉）的用量已计入父会话，仅汇总工具调用与事件。一轮包含多次请求时按轮次入账，平均每次请求的提示 Token 达到 200K 时按 xAI 长上下文价计费。桌面版 `Grok Build.app` 本地不记录 Token，不在统计范围内
   - Kimi Code：`~/.kimi-code/sessions/<工作区>/<会话>/agents/*/wire.jsonl`，并与同会话 `logs/kimi-code.log` 配对获取 TTFT 与纯解码耗时

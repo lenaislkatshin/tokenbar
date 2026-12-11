@@ -1,18 +1,20 @@
 use super::common::{
     build_ranked_index, compute_active_minutes, day_offset, fallback_session_title, file_sig,
-    find_first_day, find_git_root_path, list_files, round1, round2, round4, shorten_home,
-    valid_agg_duration_ms, FileSig,
+    find_first_day, find_git_root_path, key128, list_files, read_text_lines, round1, round2,
+    round4, shorten_home, valid_agg_duration_ms, FileSig, LocalClock, StrPool,
 };
 use super::UnifiedEvent;
 use crate::models::{ClaudeDetail, ClaudeSessionRow, ClaudeUsageRow};
 use crate::pricing::{CostBreakdown, PricingTable};
 use chrono::{DateTime, Local, NaiveDate, TimeZone, Timelike};
 use rayon::prelude::*;
+use rustc_hash::{FxHashMap, FxHashSet};
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 pub const CLAUDE_EFFORTS: [&str; 6] = ["low", "medium", "high", "xhigh", "max", "未记录"];
+const EFFORT_UNRECORDED: &str = "未记录";
 
 const SYSTEM_TEXT_PREFIXES: [&str; 6] = [
     "[Request interrupted",
@@ -26,7 +28,7 @@ const INTERRUPT_PREFIX: &str = "[Request interrupted";
 
 #[derive(Debug, Clone)]
 pub struct RawClaudeIter {
-    pub model: String,
+    pub model: Arc<str>,
     pub input: u64,
     pub cache_read: u64,
     pub cw_5m: u64,
@@ -34,47 +36,57 @@ pub struct RawClaudeIter {
     pub output: u64,
 }
 
+/// 计入按日运行事件的 system 记录子类型
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ClaudeSystemEvent {
+    ApiError,
+    CompactBoundary,
+    RefusalFallback,
+}
+
+/// 单条日志解析后的紧凑记录。去重键（uuid、请求 ID）以 `key128` 哈希保存，
+/// 字符串字段在同一文件内驻留共享，降低全量历史常驻缓存的内存占用
 #[derive(Debug, Clone)]
 pub enum RawClaudeRecord {
     AiTitle {
-        uuid: Option<String>,
-        session_id: String,
-        title: String,
+        uuid: Option<u128>,
+        session_id: Arc<str>,
+        title: Box<str>,
     },
     CustomTitle {
-        uuid: Option<String>,
-        session_id: String,
-        title: String,
+        uuid: Option<u128>,
+        session_id: Arc<str>,
+        title: Box<str>,
     },
     User {
-        uuid: Option<String>,
-        session_id: String,
-        cwd: String,
+        uuid: Option<u128>,
+        session_id: Arc<str>,
+        cwd: Arc<str>,
         ts_ms: i64,
         is_prompt: bool,
-        entrypoint: String,
+        entrypoint: &'static str,
         has_image: bool,
         is_interrupt: bool,
         lines_added: u64,
         lines_removed: u64,
     },
     Assistant {
-        uuid: Option<String>,
-        session_id: String,
-        cwd: Option<String>,
+        uuid: Option<u128>,
+        session_id: Arc<str>,
+        cwd: Option<Arc<str>>,
         ts_ms: i64,
         /// 请求发起时刻（优先匹配 api-request.id，旧日志回退到紧邻前序 user 时间戳）
         req_start_ts_ms: Option<i64>,
-        dedup_key: String,
-        effort: String,
+        dedup_key: u128,
+        effort: &'static str,
         /// 经过解析的迭代用量列表（常规为 1 项；发生拒绝回退等多轮服务端迭代时为多项）
-        iterations: Vec<RawClaudeIter>,
-        tool_names: Vec<String>,
+        iterations: Box<[RawClaudeIter]>,
+        tool_names: Box<[Arc<str>]>,
     },
     System {
-        uuid: Option<String>,
+        uuid: Option<u128>,
         ts_ms: i64,
-        subtype: String,
+        event: ClaudeSystemEvent,
     },
 }
 
@@ -90,13 +102,13 @@ pub struct ClaudeAggregateResult {
     pub unpriced: BTreeMap<String, u64>,
 }
 
-fn entrypoint_label(ep: Option<&str>) -> String {
+fn entrypoint_label(ep: Option<&str>) -> &'static str {
     match ep.unwrap_or("") {
-        "claude-desktop" => "桌面版".into(),
-        "cli" => "终端版".into(),
-        "claude-vscode" => "VS Code".into(),
-        "sdk-cli" => "SDK".into(),
-        _ => "其他".into(),
+        "claude-desktop" => "桌面版",
+        "cli" => "终端版",
+        "claude-vscode" => "VS Code",
+        "sdk-cli" => "SDK",
+        _ => "其他",
     }
 }
 
@@ -138,18 +150,6 @@ fn tool_display(name: &str) -> (String, String) {
         _ => "其他",
     };
     (name.to_string(), cat.into())
-}
-
-fn project_of(cwd: &str, home: &Path, cache: &mut HashMap<String, String>) -> String {
-    if let Some(hit) = cache.get(cwd) {
-        return hit.clone();
-    }
-    let base_cwd = cwd.split("/.claude/worktrees/").next().unwrap_or(cwd);
-    let resolved = find_git_root_path(Path::new(base_cwd), home)
-        .to_string_lossy()
-        .into_owned();
-    cache.insert(cwd.to_string(), resolved.clone());
-    resolved
 }
 
 fn changed_lines(result: &serde_json::Map<String, serde_json::Value>) -> (u64, u64) {
@@ -209,6 +209,7 @@ fn first_text_and_flags(content: Option<&serde_json::Value>) -> (String, bool, b
 fn parse_usage_iter(
     obj: &serde_json::Map<String, serde_json::Value>,
     fallback_model: &str,
+    pool: &mut StrPool,
 ) -> Option<RawClaudeIter> {
     let model = obj
         .get("model")
@@ -247,7 +248,7 @@ fn parse_usage_iter(
         .and_then(|v| v.as_u64())
         .unwrap_or(0);
     Some(RawClaudeIter {
-        model: model.to_string(),
+        model: pool.intern(model),
         input,
         cache_read,
         cw_5m,
@@ -257,8 +258,7 @@ fn parse_usage_iter(
 }
 
 fn parse_single_file(path: &Path, sig: FileSig) -> Option<ParsedClaudeFile> {
-    let raw = fs::read(path).ok()?;
-    let text = String::from_utf8_lossy(&raw);
+    let lines = read_text_lines(path)?;
     let fname = path
         .file_name()
         .map(|s| s.to_string_lossy().into_owned())
@@ -269,21 +269,23 @@ fn parse_single_file(path: &Path, sig: FileSig) -> Option<ParsedClaudeFile> {
         .unwrap_or_default();
 
     let mut records = Vec::new();
+    let mut pool = StrPool::default();
     let mut api_req_ts: HashMap<String, i64> = HashMap::new();
     let mut last_input_ts: Option<i64> = None;
 
-    for line in text.lines() {
+    for line in lines {
+        let line = line.ok()?;
         if line.is_empty() {
             continue;
         }
-        let Ok(d) = serde_json::from_str::<serde_json::Value>(line) else {
+        let Ok(d) = serde_json::from_str::<serde_json::Value>(&line) else {
             continue;
         };
         let uuid = d
             .get("uuid")
             .and_then(|v| v.as_str())
             .filter(|s| !s.is_empty())
-            .map(|s| s.to_string());
+            .map(key128);
         let kind = d.get("type").and_then(|v| v.as_str()).unwrap_or("");
 
         if kind == "ai-title" {
@@ -293,8 +295,8 @@ fn parse_single_file(path: &Path, sig: FileSig) -> Option<ParsedClaudeFile> {
             ) {
                 records.push(RawClaudeRecord::AiTitle {
                     uuid,
-                    session_id: sid.to_string(),
-                    title: title.to_string(),
+                    session_id: pool.intern(sid),
+                    title: title.into(),
                 });
             }
             continue;
@@ -306,8 +308,8 @@ fn parse_single_file(path: &Path, sig: FileSig) -> Option<ParsedClaudeFile> {
             ) {
                 records.push(RawClaudeRecord::CustomTitle {
                     uuid,
-                    session_id: sid.to_string(),
-                    title: title.to_string(),
+                    session_id: pool.intern(sid),
+                    title: title.into(),
                 });
             }
             continue;
@@ -338,17 +340,14 @@ fn parse_single_file(path: &Path, sig: FileSig) -> Option<ParsedClaudeFile> {
                     // API 报错重试后，下一轮请求起点从报错时刻之后起算，避免混入前次失败耗时
                     last_input_ts = Some(ts_ms);
                 }
-                if d.get("cwd").is_some()
-                    && matches!(
-                        sub,
-                        "api_error" | "compact_boundary" | "model_refusal_fallback"
-                    )
-                {
-                    records.push(RawClaudeRecord::System {
-                        uuid,
-                        ts_ms,
-                        subtype: sub.to_string(),
-                    });
+                let event = match sub {
+                    "api_error" => Some(ClaudeSystemEvent::ApiError),
+                    "compact_boundary" => Some(ClaudeSystemEvent::CompactBoundary),
+                    "model_refusal_fallback" => Some(ClaudeSystemEvent::RefusalFallback),
+                    _ => None,
+                };
+                if let Some(event) = event.filter(|_| d.get("cwd").is_some()) {
+                    records.push(RawClaudeRecord::System { uuid, ts_ms, event });
                 }
             }
             continue;
@@ -404,8 +403,8 @@ fn parse_single_file(path: &Path, sig: FileSig) -> Option<ParsedClaudeFile> {
 
             records.push(RawClaudeRecord::User {
                 uuid,
-                session_id: sid.to_string(),
-                cwd: cwd.to_string(),
+                session_id: pool.intern(sid),
+                cwd: pool.intern(cwd),
                 ts_ms,
                 is_prompt,
                 entrypoint: entrypoint_label(d.get("entrypoint").and_then(|v| v.as_str())),
@@ -427,7 +426,7 @@ fn parse_single_file(path: &Path, sig: FileSig) -> Option<ParsedClaudeFile> {
                 for block in arr {
                     if block.get("type").and_then(|v| v.as_str()) == Some("tool_use") {
                         if let Some(name) = block.get("name").and_then(|v| v.as_str()) {
-                            tool_names.push(name.to_string());
+                            tool_names.push(pool.intern(name));
                         }
                     }
                 }
@@ -448,14 +447,14 @@ fn parse_single_file(path: &Path, sig: FileSig) -> Option<ParsedClaudeFile> {
             if let Some(arr) = multi_iters {
                 for item in arr {
                     if let Some(obj) = item.as_object() {
-                        if let Some(parsed) = parse_usage_iter(obj, model_raw) {
+                        if let Some(parsed) = parse_usage_iter(obj, model_raw, &mut pool) {
                             iterations.push(parsed);
                         }
                     }
                 }
             }
             if iterations.is_empty() {
-                if let Some(parsed) = parse_usage_iter(u, model_raw) {
+                if let Some(parsed) = parse_usage_iter(u, model_raw, &mut pool) {
                     iterations.push(parsed);
                 }
             }
@@ -465,23 +464,23 @@ fn parse_single_file(path: &Path, sig: FileSig) -> Option<ParsedClaudeFile> {
         let req_id = d.get("requestId").and_then(|v| v.as_str()).unwrap_or("");
         let msg_id = msg.get("id").and_then(|v| v.as_str()).unwrap_or("");
         let dedup_key = if !req_id.is_empty() || !msg_id.is_empty() {
-            format!("{}|{}", req_id, msg_id)
+            key128(&format!("{}|{}", req_id, msg_id))
         } else {
-            format!("{}:{}:{}", fname, ts_str, tot_out)
+            key128(&format!("{}:{}:{}", fname, ts_str, tot_out))
         };
 
-        let effort_raw = d.get("effort").and_then(|v| v.as_str()).unwrap_or("未记录");
-        let effort = if CLAUDE_EFFORTS.contains(&effort_raw) {
-            effort_raw.to_string()
-        } else {
-            "未记录".to_string()
-        };
-
-        let session_id = d
-            .get("sessionId")
+        let effort = d
+            .get("effort")
             .and_then(|v| v.as_str())
-            .unwrap_or(&file_stem)
-            .to_string();
+            .and_then(|e| CLAUDE_EFFORTS.iter().find(|&&x| x == e))
+            .copied()
+            .unwrap_or(EFFORT_UNRECORDED);
+
+        let session_id = pool.intern(
+            d.get("sessionId")
+                .and_then(|v| v.as_str())
+                .unwrap_or(&file_stem),
+        );
 
         let req_start_ts_ms = d
             .get("requestRef")
@@ -492,13 +491,16 @@ fn parse_single_file(path: &Path, sig: FileSig) -> Option<ParsedClaudeFile> {
         records.push(RawClaudeRecord::Assistant {
             uuid,
             session_id,
-            cwd: d.get("cwd").and_then(|v| v.as_str()).map(|s| s.to_string()),
+            cwd: d
+                .get("cwd")
+                .and_then(|v| v.as_str())
+                .map(|s| pool.intern(s)),
             ts_ms,
             req_start_ts_ms,
             dedup_key,
             effort,
-            iterations,
-            tool_names,
+            iterations: iterations.into_boxed_slice(),
+            tool_names: tool_names.into_boxed_slice(),
         });
     }
 
@@ -557,58 +559,110 @@ pub fn sync_and_aggregate(
         }
     }
 
-    let mut seen_uuids: HashSet<String> = HashSet::new();
-    let mut proj_cache: HashMap<String, String> = HashMap::new();
-    let mut session_roots: HashMap<String, String> = HashMap::new();
+    // 跨文件去重（uuid、请求 ID）以文件路径顺序为准，先出现者生效
+    let ordered: Vec<&ParsedClaudeFile> = files.iter().filter_map(|p| cache.get(p)).collect();
+    Some(aggregate(&ordered, home, pricing, today))
+}
 
-    let project_for = |cwd: &str,
-                       session: &str,
-                       session_roots: &mut HashMap<String, String>,
-                       proj_cache: &mut HashMap<String, String>|
-     -> String {
-        let root = session_roots
-            .entry(session.to_string())
-            .or_insert_with(|| project_of(cwd, home, proj_cache))
-            .clone();
+/// 会话的项目归属：会话首个工作目录所在的 Git 根为该会话的项目根；
+/// 之后出现在项目根之外、又位于家目录下的工作目录按其自身 Git 根另行归属
+struct ProjectResolver<'a> {
+    home: &'a Path,
+    pool: StrPool,
+    git_roots: FxHashMap<&'a str, Arc<str>>,
+    session_roots: FxHashMap<&'a str, Arc<str>>,
+    resolved: FxHashMap<(&'a str, &'a str), Arc<str>>,
+}
+
+impl<'a> ProjectResolver<'a> {
+    fn new(home: &'a Path) -> Self {
+        Self {
+            home,
+            pool: StrPool::default(),
+            git_roots: FxHashMap::default(),
+            session_roots: FxHashMap::default(),
+            resolved: FxHashMap::default(),
+        }
+    }
+
+    fn git_root(&mut self, cwd: &'a str) -> Arc<str> {
+        if let Some(hit) = self.git_roots.get(cwd) {
+            return Arc::clone(hit);
+        }
+        let base_cwd = cwd.split("/.claude/worktrees/").next().unwrap_or(cwd);
+        let root = find_git_root_path(Path::new(base_cwd), self.home);
+        let root = self.pool.intern(&root.to_string_lossy());
+        self.git_roots.insert(cwd, Arc::clone(&root));
+        root
+    }
+
+    fn project(&mut self, cwd: &'a str, session: &'a str) -> Arc<str> {
+        if let Some(hit) = self.resolved.get(&(session, cwd)) {
+            return Arc::clone(hit);
+        }
+        let root = match self.session_roots.get(session) {
+            Some(root) => Arc::clone(root),
+            None => {
+                let root = self.git_root(cwd);
+                self.session_roots.insert(session, Arc::clone(&root));
+                root
+            }
+        };
         let cwd_path = Path::new(cwd);
-        let root_path = Path::new(&root);
-        if cwd_path == root_path
-            || cwd_path.starts_with(root_path)
-            || (!home.as_os_str().is_empty() && !cwd_path.starts_with(home))
+        let root_path = Path::new(&*root);
+        let project = if cwd_path.starts_with(root_path)
+            || (!self.home.as_os_str().is_empty() && !cwd_path.starts_with(self.home))
         {
             root
         } else {
-            project_of(cwd, home, proj_cache)
-        }
-    };
+            self.git_root(cwd)
+        };
+        self.resolved.insert((session, cwd), Arc::clone(&project));
+        project
+    }
+}
 
-    let mut titles: HashMap<String, String> = HashMap::new();
-    let mut custom_titles: HashMap<String, String> = HashMap::new();
-    let mut prompts_map: HashMap<(String, u32, String, String), u64> = HashMap::new();
-    let mut lines_map: HashMap<(String, u32, String), (u64, u64)> = HashMap::new();
-    let mut tools_map: HashMap<(String, String, String), u64> = HashMap::new();
+fn aggregate<'a>(
+    files: &[&'a ParsedClaudeFile],
+    home: &'a Path,
+    pricing: &PricingTable,
+    today: NaiveDate,
+) -> ClaudeAggregateResult {
+    let mut clock = LocalClock::default();
+    let mut projects = ProjectResolver::new(home);
+    let record_count: usize = files.iter().map(|f| f.records.len()).sum();
+    let mut seen_uuids: FxHashSet<u128> =
+        FxHashSet::with_capacity_and_hasher(record_count, Default::default());
+    let mut first_seen = |uuid: &Option<u128>| uuid.is_none_or(|u| seen_uuids.insert(u));
+
+    let mut titles: FxHashMap<&'a str, &'a str> = FxHashMap::default();
+    let mut custom_titles: FxHashMap<&'a str, &'a str> = FxHashMap::default();
+    let mut prompts_map: FxHashMap<(NaiveDate, u32, Arc<str>, &'static str), u64> =
+        FxHashMap::default();
+    let mut lines_map: FxHashMap<(NaiveDate, u32, Arc<str>), (u64, u64)> = FxHashMap::default();
+    let mut tools_map: FxHashMap<(NaiveDate, Arc<str>, &'a str), u64> = FxHashMap::default();
     // 按日运行事件：[中断, API 错误, 上下文压缩, 拒绝回退, 含截图提问]
-    let mut events_map: BTreeMap<String, [u64; 5]> = BTreeMap::new();
-    let mut session_days: HashSet<(String, String)> = HashSet::new();
-    let mut activity: Vec<(i64, String, String)> = Vec::new();
+    let mut events_map: BTreeMap<NaiveDate, [u64; 5]> = BTreeMap::new();
+    let mut session_days: FxHashSet<(NaiveDate, &'a str)> = FxHashSet::default();
+    let mut activity: Vec<(i64, Arc<str>, &'a str)> = Vec::with_capacity(record_count);
 
     struct SessMeta {
-        project: String,
+        project: Arc<str>,
         start_ts: i64,
         prompts: u64,
     }
-    let mut sessions: HashMap<String, SessMeta> = HashMap::new();
+    let mut sessions: FxHashMap<&'a str, SessMeta> = FxHashMap::default();
 
-    struct DedupUsage {
-        session_id: String,
-        project: Option<String>,
+    struct DedupUsage<'r> {
+        session_id: &'r Arc<str>,
+        project: Option<Arc<str>>,
         ts_ms: i64,
         end_ts_ms: i64,
         req_start_ts_ms: Option<i64>,
-        effort: String,
-        iterations: Vec<RawClaudeIter>,
+        effort: &'static str,
+        iterations: &'r [RawClaudeIter],
     }
-    impl DedupUsage {
+    impl DedupUsage<'_> {
         fn rank(&self) -> (u64, u64, usize) {
             let out: u64 = self.iterations.iter().map(|i| i.output).sum();
             let inp: u64 = self
@@ -619,194 +673,155 @@ pub fn sync_and_aggregate(
             (out, inp, self.iterations.len())
         }
     }
-    let mut usage_dedup: HashMap<String, DedupUsage> = HashMap::new();
+    let mut usage_dedup: FxHashMap<u128, DedupUsage<'a>> = FxHashMap::default();
 
-    for p in &files {
-        let Some(file) = cache.get(p) else { continue };
-        for rec in &file.records {
-            match rec {
-                RawClaudeRecord::AiTitle {
-                    uuid,
-                    session_id,
-                    title,
-                } => {
-                    if let Some(u) = uuid {
-                        if !seen_uuids.insert(u.clone()) {
-                            continue;
-                        }
-                    }
-                    titles.insert(session_id.clone(), title.clone());
+    for rec in files.iter().flat_map(|f| f.records.iter()) {
+        match rec {
+            RawClaudeRecord::AiTitle {
+                uuid,
+                session_id,
+                title,
+            } => {
+                if first_seen(uuid) {
+                    titles.insert(session_id, title);
                 }
-                RawClaudeRecord::CustomTitle {
-                    uuid,
-                    session_id,
-                    title,
-                } => {
-                    if let Some(u) = uuid {
-                        if !seen_uuids.insert(u.clone()) {
-                            continue;
-                        }
-                    }
-                    custom_titles.insert(session_id.clone(), title.clone());
+            }
+            RawClaudeRecord::CustomTitle {
+                uuid,
+                session_id,
+                title,
+            } => {
+                if first_seen(uuid) {
+                    custom_titles.insert(session_id, title);
                 }
-                RawClaudeRecord::System {
-                    uuid,
-                    ts_ms,
-                    subtype,
-                } => {
-                    if let Some(u) = uuid {
-                        if !seen_uuids.insert(u.clone()) {
-                            continue;
-                        }
-                    }
-                    if let Some(dt) = Local.timestamp_millis_opt(*ts_ms).single() {
-                        let day_str = dt.format("%Y-%m-%d").to_string();
-                        let e = events_map.entry(day_str).or_insert([0; 5]);
-                        match subtype.as_str() {
-                            "api_error" => e[1] += 1,
-                            "compact_boundary" => e[2] += 1,
-                            "model_refusal_fallback" => e[3] += 1,
-                            _ => {}
-                        }
+            }
+            RawClaudeRecord::System { uuid, ts_ms, event } => {
+                if !first_seen(uuid) {
+                    continue;
+                }
+                if let Some(dt) = clock.local(*ts_ms) {
+                    let e = events_map.entry(dt.date()).or_insert([0; 5]);
+                    match event {
+                        ClaudeSystemEvent::ApiError => e[1] += 1,
+                        ClaudeSystemEvent::CompactBoundary => e[2] += 1,
+                        ClaudeSystemEvent::RefusalFallback => e[3] += 1,
                     }
                 }
-                RawClaudeRecord::User {
-                    uuid,
-                    session_id,
-                    cwd,
-                    ts_ms,
-                    is_prompt,
-                    entrypoint,
-                    has_image,
-                    is_interrupt,
-                    lines_added,
-                    lines_removed,
-                } => {
-                    if let Some(u) = uuid {
-                        if !seen_uuids.insert(u.clone()) {
-                            continue;
-                        }
+            }
+            RawClaudeRecord::User {
+                uuid,
+                session_id,
+                cwd,
+                ts_ms,
+                is_prompt,
+                entrypoint,
+                has_image,
+                is_interrupt,
+                lines_added,
+                lines_removed,
+            } => {
+                if !first_seen(uuid) {
+                    continue;
+                }
+                let Some(dt) = clock.local(*ts_ms) else {
+                    continue;
+                };
+                let day = dt.date();
+                let ts_sec = ts_ms.div_euclid(1000);
+                let project = projects.project(cwd, session_id);
+                activity.push((ts_sec, Arc::clone(&project), session_id));
+
+                if *is_prompt {
+                    *prompts_map
+                        .entry((day, dt.hour(), Arc::clone(&project), *entrypoint))
+                        .or_insert(0) += 1;
+                    session_days.insert((day, session_id));
+                    let info = sessions.entry(session_id).or_insert_with(|| SessMeta {
+                        project: Arc::clone(&project),
+                        start_ts: ts_sec,
+                        prompts: 0,
+                    });
+                    info.prompts += 1;
+                    info.start_ts = info.start_ts.min(ts_sec);
+                    if *has_image {
+                        events_map.entry(day).or_insert([0; 5])[4] += 1;
                     }
-                    let Some(dt) = Local.timestamp_millis_opt(*ts_ms).single() else {
-                        continue;
+                } else if *is_interrupt {
+                    events_map.entry(day).or_insert([0; 5])[0] += 1;
+                }
+
+                if *lines_added > 0 || *lines_removed > 0 {
+                    let b = lines_map.entry((day, dt.hour(), project)).or_insert((0, 0));
+                    b.0 += *lines_added;
+                    b.1 += *lines_removed;
+                }
+            }
+            RawClaudeRecord::Assistant {
+                uuid,
+                session_id,
+                cwd,
+                ts_ms,
+                req_start_ts_ms,
+                dedup_key,
+                effort,
+                iterations,
+                tool_names,
+            } => {
+                let Some(dt) = clock.local(*ts_ms) else {
+                    continue;
+                };
+                let proj_opt = cwd.as_deref().map(|c| projects.project(c, session_id));
+
+                // 流式写入同一 requestId|msg_id 时按 (output, total_in, iter_count) 取最完整终帧，
+                // 先于 uuid 去重执行，避免不同 chunk 的 uuid 影响终帧合并；工具与活跃度仍在下方按 uuid 去重。
+                if !iterations.is_empty() {
+                    let cand = DedupUsage {
+                        session_id,
+                        project: proj_opt.clone(),
+                        ts_ms: *ts_ms,
+                        end_ts_ms: *ts_ms,
+                        req_start_ts_ms: *req_start_ts_ms,
+                        effort,
+                        iterations,
                     };
-                    let day_str = dt.format("%Y-%m-%d").to_string();
-                    let project = project_for(cwd, session_id, &mut session_roots, &mut proj_cache);
-                    activity.push((ts_ms.div_euclid(1000), project.clone(), session_id.clone()));
+                    match usage_dedup.get_mut(dedup_key) {
+                        None => {
+                            usage_dedup.insert(*dedup_key, cand);
+                        }
+                        Some(prev) => {
+                            let merged_end = prev.end_ts_ms.max(*ts_ms);
+                            let merged_start = prev.req_start_ts_ms.or(*req_start_ts_ms);
+                            let cr = cand.rank();
+                            let pr = prev.rank();
+                            let replace = cr > pr
+                                || (cr == pr && prev.project.is_none() && cand.project.is_some());
+                            if replace {
+                                *prev = cand;
+                            }
+                            prev.end_ts_ms = merged_end;
+                            prev.req_start_ts_ms = merged_start;
+                        }
+                    }
+                }
 
-                    if *is_prompt {
-                        *prompts_map
-                            .entry((
-                                day_str.clone(),
-                                dt.hour(),
-                                project.clone(),
-                                entrypoint.clone(),
-                            ))
+                if !first_seen(uuid) {
+                    continue;
+                }
+                if let Some(project) = proj_opt {
+                    let day = dt.date();
+                    for tname in tool_names.iter() {
+                        *tools_map
+                            .entry((day, Arc::clone(&project), tname))
                             .or_insert(0) += 1;
-                        session_days.insert((day_str.clone(), session_id.clone()));
-                        let info = sessions
-                            .entry(session_id.clone())
-                            .or_insert_with(|| SessMeta {
-                                project: project.clone(),
-                                start_ts: ts_ms.div_euclid(1000),
-                                prompts: 0,
-                            });
-                        info.prompts += 1;
-                        if ts_ms.div_euclid(1000) < info.start_ts {
-                            info.start_ts = ts_ms.div_euclid(1000);
-                        }
-                        if *has_image {
-                            events_map.entry(day_str.clone()).or_insert([0; 5])[4] += 1;
-                        }
-                    } else if *is_interrupt {
-                        events_map.entry(day_str.clone()).or_insert([0; 5])[0] += 1;
                     }
-
-                    if *lines_added > 0 || *lines_removed > 0 {
-                        let b = lines_map
-                            .entry((day_str, dt.hour(), project))
-                            .or_insert((0, 0));
-                        b.0 += *lines_added;
-                        b.1 += *lines_removed;
-                    }
-                }
-                RawClaudeRecord::Assistant {
-                    uuid,
-                    session_id,
-                    cwd,
-                    ts_ms,
-                    req_start_ts_ms,
-                    dedup_key,
-                    effort,
-                    iterations,
-                    tool_names,
-                } => {
-                    let Some(dt) = Local.timestamp_millis_opt(*ts_ms).single() else {
-                        continue;
-                    };
-                    let day_str = dt.format("%Y-%m-%d").to_string();
-                    let proj_opt = cwd
-                        .as_deref()
-                        .map(|c| project_for(c, session_id, &mut session_roots, &mut proj_cache));
-
-                    // 流式写入同一 requestId|msg_id 时按 (output, total_in, iter_count) 取最完整终帧，
-                    // 先于 uuid 去重执行，避免不同 chunk 的 uuid 影响终帧合并；工具与活跃度仍在下方按 uuid 去重。
-                    if !iterations.is_empty() {
-                        let cand = DedupUsage {
-                            session_id: session_id.clone(),
-                            project: proj_opt.clone(),
-                            ts_ms: *ts_ms,
-                            end_ts_ms: *ts_ms,
-                            req_start_ts_ms: *req_start_ts_ms,
-                            effort: effort.clone(),
-                            iterations: iterations.clone(),
-                        };
-                        match usage_dedup.get_mut(dedup_key) {
-                            None => {
-                                usage_dedup.insert(dedup_key.clone(), cand);
-                            }
-                            Some(prev) => {
-                                let merged_end = prev.end_ts_ms.max(*ts_ms);
-                                let merged_start = prev.req_start_ts_ms.or(*req_start_ts_ms);
-                                let cr = cand.rank();
-                                let pr = prev.rank();
-                                let replace = cr > pr
-                                    || (cr == pr
-                                        && prev.project.is_none()
-                                        && cand.project.is_some());
-                                if replace {
-                                    *prev = cand;
-                                }
-                                prev.end_ts_ms = merged_end;
-                                prev.req_start_ts_ms = merged_start;
-                            }
-                        }
-                    }
-
-                    if let Some(u) = uuid {
-                        if !seen_uuids.insert(u.clone()) {
-                            continue;
-                        }
-                    }
-                    if let Some(project) = proj_opt {
-                        activity.push((
-                            ts_ms.div_euclid(1000),
-                            project.clone(),
-                            session_id.clone(),
-                        ));
-                        for tname in tool_names {
-                            *tools_map
-                                .entry((day_str.clone(), project.clone(), tname.clone()))
-                                .or_insert(0) += 1;
-                        }
-                    }
+                    activity.push((ts_ms.div_euclid(1000), project, session_id));
                 }
             }
         }
     }
 
     let mut unpriced: BTreeMap<String, u64> = BTreeMap::new();
-    let mut unified_events: Vec<UnifiedEvent> = Vec::new();
+    let mut unified_events: Vec<UnifiedEvent> = Vec::with_capacity(usage_dedup.len());
     #[derive(Default)]
     struct ClaudeUsageBucket {
         n: u64,
@@ -824,8 +839,9 @@ pub fn sync_and_aggregate(
         tps_out: u64,
         tps_ms: u64,
     }
-    let mut usage_map: HashMap<(String, u32, String, String), ClaudeUsageBucket> = HashMap::new();
-    let mut effort_map: HashMap<(String, String, String), u64> = HashMap::new();
+    let mut usage_map: FxHashMap<(NaiveDate, u32, Arc<str>, Arc<str>), ClaudeUsageBucket> =
+        FxHashMap::default();
+    let mut effort_map: FxHashMap<(NaiveDate, Arc<str>, &'static str), u64> = FxHashMap::default();
 
     #[derive(Default)]
     struct SessUsageAcc {
@@ -837,40 +853,49 @@ pub fn sync_and_aggregate(
         out: u64,
         cost: f64,
     }
-    let mut session_usage: HashMap<String, SessUsageAcc> = HashMap::new();
+    let mut session_usage: FxHashMap<&'a str, SessUsageAcc> = FxHashMap::default();
+
+    let session_title = |sid: &str| -> String {
+        let raw = custom_titles
+            .get(sid)
+            .or_else(|| titles.get(sid))
+            .copied()
+            .unwrap_or("");
+        fallback_session_title(raw, sid)
+    };
+    let unrecorded_project: Arc<str> = Arc::from("未记录项目");
+    let mut event_titles: FxHashMap<&'a str, Arc<str>> = FxHashMap::default();
+    let mut short_projects: FxHashMap<Arc<str>, Arc<str>> = FxHashMap::default();
+    let mut effort_labels = StrPool::default();
 
     for rec in usage_dedup.into_values() {
-        let Some(end_dt) = Local.timestamp_millis_opt(rec.end_ts_ms).single() else {
+        let Some(end_dt) = clock.local(rec.end_ts_ms) else {
             continue;
         };
-        let end_date = end_dt.format("%Y-%m-%d").to_string();
+        let end_date = end_dt.date();
         let end_hour = end_dt.hour();
+        let sid: &'a str = rec.session_id;
 
-        let raw_title = custom_titles
-            .get(&rec.session_id)
-            .or_else(|| titles.get(&rec.session_id))
-            .map(String::as_str)
-            .unwrap_or("");
-        let title = fallback_session_title(raw_title, &rec.session_id);
+        let title = Arc::clone(
+            event_titles
+                .entry(sid)
+                .or_insert_with(|| session_title(sid).into()),
+        );
         let proj_raw = rec
             .project
             .clone()
-            .or_else(|| session_roots.get(&rec.session_id).cloned())
-            .unwrap_or_else(|| "未记录项目".into());
+            .or_else(|| projects.session_roots.get(sid).cloned())
+            .unwrap_or_else(|| Arc::clone(&unrecorded_project));
 
         // 确保纯自动/无显式提问会话也纳入 sessions 列表与 session_days
         let ts_sec = rec.ts_ms.div_euclid(1000);
-        session_days.insert((end_date.clone(), rec.session_id.clone()));
-        let info = sessions
-            .entry(rec.session_id.clone())
-            .or_insert_with(|| SessMeta {
-                project: proj_raw.clone(),
-                start_ts: ts_sec,
-                prompts: 0,
-            });
-        if ts_sec < info.start_ts {
-            info.start_ts = ts_sec;
-        }
+        session_days.insert((end_date, sid));
+        let info = sessions.entry(sid).or_insert_with(|| SessMeta {
+            project: Arc::clone(&proj_raw),
+            start_ts: ts_sec,
+            prompts: 0,
+        });
+        info.start_ts = info.start_ts.min(ts_sec);
 
         // 多轮服务端内部迭代（拒绝回退）无法按单次耗时拆分到各子迭代，仅对常规单迭代记录耗时
         let single_iter_e2e = if rec.iterations.len() == 1 {
@@ -881,7 +906,12 @@ pub fn sync_and_aggregate(
             None
         };
 
-        let proj_short = shorten_home(Path::new(&proj_raw), home);
+        let proj_short = Arc::clone(
+            short_projects
+                .entry(Arc::clone(&proj_raw))
+                .or_insert_with(|| shorten_home(Path::new(&*proj_raw), home).into()),
+        );
+        let effort = effort_labels.intern(rec.effort);
 
         for iter in rec.iterations {
             let cb = match pricing.claude_cost(
@@ -894,26 +924,25 @@ pub fn sync_and_aggregate(
             ) {
                 Some(b) => b,
                 None => {
-                    *unpriced.entry(iter.model.clone()).or_insert(0) += 1;
+                    *unpriced.entry(iter.model.to_string()).or_insert(0) += 1;
                     CostBreakdown::default()
                 }
             };
             let cost = cb.total();
-            let cache_write = iter.cw_5m + iter.cw_1h;
 
             unified_events.push(UnifiedEvent {
                 platform: "claude",
                 requests: 1,
-                session: rec.session_id.clone(),
-                project: proj_short.clone(),
-                session_title: title.clone(),
+                session: Arc::clone(rec.session_id),
+                project: Arc::clone(&proj_short),
+                session_title: Arc::clone(&title),
                 ts_ms: rec.end_ts_ms,
-                date: end_date.clone(),
-                model: iter.model.clone(),
-                effort: rec.effort.clone(),
+                date: end_date,
+                model: Arc::clone(&iter.model),
+                effort: Arc::clone(&effort),
                 input: iter.input,
                 cache_read: iter.cache_read,
-                cache_write,
+                cache_write: iter.cw_5m + iter.cw_1h,
                 output: iter.output,
                 cost,
                 ci: cb.c_in,
@@ -927,10 +956,10 @@ pub fn sync_and_aggregate(
 
             let row = usage_map
                 .entry((
-                    end_date.clone(),
+                    end_date,
                     end_hour,
-                    proj_raw.clone(),
-                    iter.model.clone(),
+                    Arc::clone(&proj_raw),
+                    Arc::clone(&iter.model),
                 ))
                 .or_default();
             row.n += 1;
@@ -951,10 +980,10 @@ pub fn sync_and_aggregate(
             }
 
             *effort_map
-                .entry((end_date.clone(), iter.model, rec.effort.clone()))
+                .entry((end_date, Arc::clone(&iter.model), rec.effort))
                 .or_insert(0) += 1;
 
-            let su = session_usage.entry(rec.session_id.clone()).or_default();
+            let su = session_usage.entry(sid).or_default();
             su.reqs += 1;
             su.inp += iter.input;
             su.cw5 += iter.cw_5m;
@@ -970,37 +999,35 @@ pub fn sync_and_aggregate(
         today,
         prompts_map
             .keys()
-            .map(|k| k.0.as_str())
-            .chain(usage_map.keys().map(|k| k.0.as_str()))
-            .chain(tools_map.keys().map(|k| k.0.as_str()))
-            .chain(events_map.keys().map(String::as_str)),
+            .map(|k| k.0)
+            .chain(usage_map.keys().map(|k| k.0))
+            .chain(tools_map.keys().map(|k| k.0))
+            .chain(events_map.keys().copied()),
     );
 
-    let mut proj_score: HashMap<String, u64> = HashMap::new();
+    let mut proj_score: FxHashMap<Arc<str>, u64> = FxHashMap::default();
     for ((_, _, proj, _), r) in &usage_map {
-        *proj_score.entry(proj.clone()).or_insert(0) += r.inp + r.cw5 + r.cw1 + r.cr + r.out;
+        *proj_score.entry(Arc::clone(proj)).or_insert(0) += r.inp + r.cw5 + r.cw1 + r.cr + r.out;
     }
-    for s in sessions.values() {
-        proj_score.entry(s.project.clone()).or_insert(0);
-    }
-    for (_, _, proj, _) in prompts_map.keys() {
-        proj_score.entry(proj.clone()).or_insert(0);
-    }
-    for (_, _, proj) in active_stats.by_slot.keys().chain(lines_map.keys()) {
-        proj_score.entry(proj.clone()).or_insert(0);
-    }
-    for (_, proj, _) in tools_map.keys() {
-        proj_score.entry(proj.clone()).or_insert(0);
+    let mentioned = sessions
+        .values()
+        .map(|s| &s.project)
+        .chain(prompts_map.keys().map(|k| &k.2))
+        .chain(active_stats.by_slot.keys().map(|k| &k.2))
+        .chain(lines_map.keys().map(|k| &k.2))
+        .chain(tools_map.keys().map(|k| &k.1));
+    for proj in mentioned {
+        proj_score.entry(Arc::clone(proj)).or_insert(0);
     }
     let (projects_raw, proj_i) = build_ranked_index(proj_score);
     let projects_disp: Vec<String> = projects_raw
         .iter()
-        .map(|p| shorten_home(Path::new(p), home))
+        .map(|p| shorten_home(Path::new(&**p), home))
         .collect();
 
-    let mut model_tokens: HashMap<String, u64> = HashMap::new();
+    let mut model_tokens: FxHashMap<Arc<str>, u64> = FxHashMap::default();
     for ((_, _, _, m), row) in &usage_map {
-        *model_tokens.entry(m.clone()).or_insert(0) +=
+        *model_tokens.entry(Arc::clone(m)).or_insert(0) +=
             row.inp + row.cw5 + row.cw1 + row.cr + row.out;
     }
     let (model_ids, model_i) = build_ranked_index(model_tokens);
@@ -1009,42 +1036,39 @@ pub fn sync_and_aggregate(
         .map(|m| pricing.claude_display(m))
         .collect();
 
-    let mut tool_counts: HashMap<String, u64> = HashMap::new();
+    let mut tool_counts: FxHashMap<&'a str, u64> = FxHashMap::default();
     for ((_, _, t), cnt) in &tools_map {
-        *tool_counts.entry(t.clone()).or_insert(0) += *cnt;
+        *tool_counts.entry(t).or_insert(0) += *cnt;
     }
     let (tools, tool_i) = build_ranked_index(tool_counts);
 
     let entry_order = ["桌面版", "终端版", "VS Code", "SDK", "其他"];
-    let mut entries: Vec<String> = prompts_map
+    let mut entries: Vec<&'static str> = prompts_map
         .keys()
-        .map(|k| k.3.clone())
-        .collect::<HashSet<_>>()
+        .map(|k| k.3)
+        .collect::<FxHashSet<_>>()
         .into_iter()
         .collect();
     entries.sort_by_key(|e| {
         entry_order
             .iter()
-            .position(|&x| x == e)
+            .position(|x| x == e)
             .unwrap_or(entry_order.len())
     });
-    let entry_i: HashMap<String, usize> = entries
-        .iter()
-        .enumerate()
-        .map(|(i, e)| (e.clone(), i))
-        .collect();
+    let entry_i: FxHashMap<&'static str, usize> =
+        entries.iter().enumerate().map(|(i, e)| (*e, i)).collect();
 
-    let mut session_ids: Vec<String> = sessions.keys().cloned().collect();
+    let mut session_ids: Vec<&'a str> = sessions.keys().copied().collect();
     session_ids.sort_by(|a, b| {
         sessions[a]
             .start_ts
             .cmp(&sessions[b].start_ts)
             .then_with(|| a.cmp(b))
     });
-    let sess_i: HashMap<String, usize> = session_ids
+    let sess_i: FxHashMap<&'a str, usize> = session_ids
         .iter()
         .enumerate()
-        .map(|(i, sid)| (sid.clone(), i))
+        .map(|(i, sid)| (*sid, i))
         .collect();
 
     let eff_idx = |e: &str| -> usize {
@@ -1058,10 +1082,10 @@ pub fn sync_and_aggregate(
         .into_iter()
         .filter_map(|((d, hr, proj, ent), cnt)| {
             Some((
-                day_offset(first_day, &d),
+                day_offset(first_day, d),
                 hr,
                 *proj_i.get(&proj)?,
-                *entry_i.get(&ent)?,
+                *entry_i.get(ent)?,
                 cnt,
             ))
         })
@@ -1072,7 +1096,7 @@ pub fn sync_and_aggregate(
         .into_iter()
         .filter_map(|((d, hr, proj), mins)| {
             Some((
-                day_offset(first_day, &d),
+                day_offset(first_day, d),
                 hr,
                 *proj_i.get(&proj)?,
                 round2(mins),
@@ -1084,7 +1108,7 @@ pub fn sync_and_aggregate(
         .into_iter()
         .filter_map(|((d, hr, proj, m), r)| {
             Some(ClaudeUsageRow(
-                day_offset(first_day, &d),
+                day_offset(first_day, d),
                 hr,
                 *proj_i.get(&proj)?,
                 *model_i.get(&m)?,
@@ -1109,7 +1133,7 @@ pub fn sync_and_aggregate(
     let line_rows = lines_map
         .into_iter()
         .filter_map(|((d, hr, proj), (a, r))| {
-            Some((day_offset(first_day, &d), hr, *proj_i.get(&proj)?, a, r))
+            Some((day_offset(first_day, d), hr, *proj_i.get(&proj)?, a, r))
         })
         .collect();
 
@@ -1117,9 +1141,9 @@ pub fn sync_and_aggregate(
         .into_iter()
         .filter_map(|((d, proj, t), cnt)| {
             Some((
-                day_offset(first_day, &d),
+                day_offset(first_day, d),
                 *proj_i.get(&proj)?,
-                *tool_i.get(&t)?,
+                *tool_i.get(t)?,
                 cnt,
             ))
         })
@@ -1129,9 +1153,9 @@ pub fn sync_and_aggregate(
         .into_iter()
         .filter_map(|((d, m, eff), cnt)| {
             Some((
-                day_offset(first_day, &d),
+                day_offset(first_day, d),
                 *model_i.get(&m)?,
-                eff_idx(&eff),
+                eff_idx(eff),
                 cnt,
             ))
         })
@@ -1139,14 +1163,14 @@ pub fn sync_and_aggregate(
 
     let session_day_rows = session_days
         .into_iter()
-        .filter_map(|(d, sid)| Some((day_offset(first_day, &d), *sess_i.get(&sid)?)))
+        .filter_map(|(d, sid)| Some((day_offset(first_day, d), *sess_i.get(sid)?)))
         .collect();
 
     let event_rows = events_map
         .into_iter()
         .map(|(d, arr)| {
             (
-                day_offset(first_day, &d),
+                day_offset(first_day, d),
                 arr[0],
                 arr[1],
                 arr[2],
@@ -1159,25 +1183,19 @@ pub fn sync_and_aggregate(
     let session_rows = session_ids
         .into_iter()
         .map(|sid| {
-            let info = &sessions[&sid];
+            let info = &sessions[sid];
             let dt = Local
                 .timestamp_opt(info.start_ts, 0)
                 .single()
                 .unwrap_or_else(Local::now);
-            let su = session_usage.get(&sid);
-            let raw_title = custom_titles
-                .get(&sid)
-                .or_else(|| titles.get(&sid))
-                .map(String::as_str)
-                .unwrap_or("");
-            let title = fallback_session_title(raw_title, &sid);
+            let su = session_usage.get(sid);
             ClaudeSessionRow {
                 proj_idx: proj_i[&info.project],
-                day_idx: day_offset(first_day, &dt.format("%Y-%m-%d").to_string()),
+                day_idx: day_offset(first_day, dt.date_naive()),
                 hour: dt.hour(),
                 minute: dt.minute(),
                 prompts: info.prompts,
-                active_min: round1(*active_stats.by_session.get(&sid).unwrap_or(&0.0)),
+                active_min: round1(*active_stats.by_session.get(sid).unwrap_or(&0.0)),
                 reqs: su.map_or(0, |u| u.reqs),
                 r#in: su.map_or(0, |u| u.inp),
                 cw_5m: su.map_or(0, |u| u.cw5),
@@ -1185,8 +1203,8 @@ pub fn sync_and_aggregate(
                 cr: su.map_or(0, |u| u.cr),
                 out: su.map_or(0, |u| u.out),
                 cost: round4(su.map_or(0.0, |u| u.cost)),
-                id: sid,
-                title,
+                id: sid.to_string(),
+                title: session_title(sid),
             }
         })
         .collect();
@@ -1196,8 +1214,8 @@ pub fn sync_and_aggregate(
         day_count: (today - first_day).num_days() + 1,
         projects: projects_disp,
         models: models_disp,
-        tools: tools.into_iter().map(|t| tool_display(&t)).collect(),
-        entries,
+        tools: tools.into_iter().map(tool_display).collect(),
+        entries: entries.into_iter().map(String::from).collect(),
         efforts: CLAUDE_EFFORTS.iter().map(|s| s.to_string()).collect(),
         prompts: prompt_rows,
         active: active_rows,
@@ -1210,16 +1228,17 @@ pub fn sync_and_aggregate(
         sessions: session_rows,
     };
 
-    Some(ClaudeAggregateResult {
+    ClaudeAggregateResult {
         events: unified_events,
         detail,
         unpriced,
-    })
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
 
     fn sig() -> FileSig {
         FileSig {
@@ -1252,7 +1271,7 @@ mod tests {
         assert_eq!(parsed.records.len(), 8);
         assert!(matches!(
             &parsed.records[0],
-            RawClaudeRecord::AiTitle { title, .. } if title == "修复登录"
+            RawClaudeRecord::AiTitle { title, .. } if &**title == "修复登录"
         ));
 
         let users: Vec<(bool, bool, bool, u64, u64)> = parsed
@@ -1308,17 +1327,17 @@ mod tests {
         // 优先匹配 api-request 的发起时刻；仅有 cache_creation 总量时计入 5 分钟缓存写
         let (start, key, effort, iters, tools) = &assistants[0];
         assert_eq!(**start, Some(t0 + 500));
-        assert_eq!(key.as_str(), "req1|m1");
-        assert_eq!(effort.as_str(), "high");
+        assert_eq!(**key, key128("req1|m1"));
+        assert_eq!(**effort, "high");
         assert_eq!(iters.len(), 1);
         assert_eq!((iters[0].cw_5m, iters[0].cw_1h), (40, 0));
-        assert_eq!(tools.as_slice(), ["Edit"]);
+        assert_eq!(tools.iter().map(|t| &**t).collect::<Vec<_>>(), ["Edit"]);
 
         // 无 requestRef 时回退到最近一次用户输入；多轮迭代逐项记录，缺省模型沿用消息模型
         let (start, _, effort, iters, _) = &assistants[1];
         assert_eq!(**start, Some(t0 + 30_000));
-        assert_eq!(effort.as_str(), "未记录");
-        let models: Vec<&str> = iters.iter().map(|it| it.model.as_str()).collect();
+        assert_eq!(**effort, "未记录");
+        let models: Vec<&str> = iters.iter().map(|it| &*it.model).collect();
         assert_eq!(models, ["claude-opus-5-5", "claude-sonnet-5-5"]);
 
         // <synthetic> 占位回复不产生用量

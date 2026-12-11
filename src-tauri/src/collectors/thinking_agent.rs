@@ -164,11 +164,12 @@ pub fn aggregate<'a>(
 
     let mut unpriced: BTreeMap<String, u64> = BTreeMap::new();
     let mut unified_events: Vec<UnifiedEvent> = Vec::new();
-    let mut usage_map: HashMap<(String, u32, String, String, String), UsageBucket> = HashMap::new();
-    let mut prompts_map: HashMap<(String, u32, String), u64> = HashMap::new();
-    let mut tools_map: HashMap<(String, String, String), u64> = HashMap::new();
-    let mut events_map: HashMap<String, (u64, u64, u64)> = HashMap::new();
-    let mut session_days: HashSet<(String, String)> = HashSet::new();
+    let mut usage_map: HashMap<(NaiveDate, u32, String, String, String), UsageBucket> =
+        HashMap::new();
+    let mut prompts_map: HashMap<(NaiveDate, u32, String), u64> = HashMap::new();
+    let mut tools_map: HashMap<(NaiveDate, String, String), u64> = HashMap::new();
+    let mut events_map: HashMap<NaiveDate, (u64, u64, u64)> = HashMap::new();
+    let mut session_days: HashSet<(NaiveDate, String)> = HashSet::new();
     let mut activities: Vec<(i64, String, String)> = Vec::new();
 
     // 先登记所有已知会话，工具调用据此归属项目
@@ -186,11 +187,11 @@ pub fn aggregate<'a>(
         let Some(dt) = Local.timestamp_millis_opt(p.ts_ms).single() else {
             continue;
         };
-        let day_str = dt.format("%Y-%m-%d").to_string();
+        let day = dt.date_naive();
         *prompts_map
-            .entry((day_str.clone(), dt.hour(), p.project.clone()))
+            .entry((day, dt.hour(), p.project.clone()))
             .or_insert(0) += 1;
-        session_days.insert((day_str, p.session_id.clone()));
+        session_days.insert((day, p.session_id.clone()));
         sessions
             .entry(p.session_id.clone())
             .or_insert_with(|| SessAcc::new(&p.session_id, &p.project, "", p.ts_ms))
@@ -201,14 +202,12 @@ pub fn aggregate<'a>(
         let Some(dt) = Local.timestamp_millis_opt(t.ts_ms).single() else {
             continue;
         };
-        let day_str = dt.format("%Y-%m-%d").to_string();
+        let day = dt.date_naive();
         let proj = sessions
             .get(&t.session_id)
             .map(|s| s.project.clone())
             .unwrap_or_else(|| spec.orphan_project.to_string());
-        *tools_map
-            .entry((day_str, proj, t.name.clone()))
-            .or_insert(0) += 1;
+        *tools_map.entry((day, proj, t.name.clone())).or_insert(0) += 1;
         if let Some(s) = sessions.get_mut(&t.session_id) {
             s.tools += 1;
         }
@@ -218,9 +217,7 @@ pub fn aggregate<'a>(
         let Some(dt) = Local.timestamp_millis_opt(ev.ts_ms).single() else {
             continue;
         };
-        let entry = events_map
-            .entry(dt.format("%Y-%m-%d").to_string())
-            .or_insert((0, 0, 0));
+        let entry = events_map.entry(dt.date_naive()).or_insert((0, 0, 0));
         match ev.kind {
             AgentEventKind::Compaction => entry.0 += 1,
             AgentEventKind::Abort => entry.1 += 1,
@@ -232,8 +229,8 @@ pub fn aggregate<'a>(
         let Some(dt) = Local.timestamp_millis_opt(a.ts_ms).single() else {
             continue;
         };
-        let day_str = dt.format("%Y-%m-%d").to_string();
-        session_days.insert((day_str.clone(), a.session_id.clone()));
+        let day = dt.date_naive();
+        session_days.insert((day, a.session_id.clone()));
 
         let cb = match (spec.cost)(pricing, a) {
             Some(b) => b,
@@ -246,7 +243,7 @@ pub fn aggregate<'a>(
 
         let b = usage_map
             .entry((
-                day_str.clone(),
+                day,
                 dt.hour(),
                 a.project.clone(),
                 a.model.clone(),
@@ -292,13 +289,13 @@ pub fn aggregate<'a>(
         unified_events.push(UnifiedEvent {
             platform: spec.platform,
             requests: a.requests,
-            session: a.session_id.clone(),
-            project: a.project.clone(),
-            session_title: fallback_session_title(&s.title, &s.id),
+            session: a.session_id.as_str().into(),
+            project: a.project.as_str().into(),
+            session_title: fallback_session_title(&s.title, &s.id).into(),
             ts_ms: a.ts_ms,
-            date: day_str,
-            model: a.model.clone(),
-            effort: a.thinking.clone(),
+            date: day,
+            model: a.model.as_str().into(),
+            effort: a.thinking.as_str().into(),
             input: a.inp,
             cache_read: a.cache_read,
             cache_write: a.cache_write,
@@ -326,10 +323,10 @@ pub fn aggregate<'a>(
         today,
         usage_map
             .keys()
-            .map(|k| k.0.as_str())
-            .chain(prompts_map.keys().map(|k| k.0.as_str()))
-            .chain(tools_map.keys().map(|k| k.0.as_str()))
-            .chain(events_map.keys().map(String::as_str)),
+            .map(|k| k.0)
+            .chain(prompts_map.keys().map(|k| k.0))
+            .chain(tools_map.keys().map(|k| k.0))
+            .chain(events_map.keys().copied()),
     );
 
     let mut proj_score: HashMap<String, u64> = HashMap::new();
@@ -383,7 +380,7 @@ pub fn aggregate<'a>(
         .into_iter()
         .map(|((d, hr, proj, m, th), b)| {
             ThinkingUsageRow(
-                day_offset(first_day, &d),
+                day_offset(first_day, d),
                 hr,
                 proj_i[&proj],
                 model_i[&m],
@@ -412,7 +409,7 @@ pub fn aggregate<'a>(
     let prompt_rows = prompts_map
         .into_iter()
         .filter_map(|((d, hr, proj), cnt)| {
-            Some((day_offset(first_day, &d), hr, *proj_i.get(&proj)?, cnt))
+            Some((day_offset(first_day, d), hr, *proj_i.get(&proj)?, cnt))
         })
         .collect();
 
@@ -421,7 +418,7 @@ pub fn aggregate<'a>(
         .into_iter()
         .filter_map(|((d, hr, proj), mins)| {
             Some((
-                day_offset(first_day, &d),
+                day_offset(first_day, d),
                 hr,
                 *proj_i.get(&proj)?,
                 round2(mins),
@@ -433,7 +430,7 @@ pub fn aggregate<'a>(
         .into_iter()
         .filter_map(|((d, proj, t), cnt)| {
             Some((
-                day_offset(first_day, &d),
+                day_offset(first_day, d),
                 *proj_i.get(&proj)?,
                 *tool_i.get(&t)?,
                 cnt,
@@ -444,13 +441,13 @@ pub fn aggregate<'a>(
     let event_rows = events_map
         .into_iter()
         .map(|(d, (compactions, aborts, errors))| {
-            (day_offset(first_day, &d), compactions, aborts, errors)
+            (day_offset(first_day, d), compactions, aborts, errors)
         })
         .collect();
 
     let session_day_rows = session_days
         .into_iter()
-        .filter_map(|(d, sid)| Some((day_offset(first_day, &d), *sess_i.get(&sid)?)))
+        .filter_map(|(d, sid)| Some((day_offset(first_day, d), *sess_i.get(&sid)?)))
         .collect();
 
     let session_rows = valid_sessions
@@ -470,7 +467,7 @@ pub fn aggregate<'a>(
             let title = fallback_session_title(&s.title, &s.id);
             ThinkingSessionRow {
                 proj_idx: proj_i[&s.project],
-                day_idx: day_offset(first_day, &dt.format("%Y-%m-%d").to_string()),
+                day_idx: day_offset(first_day, dt.date_naive()),
                 hour: dt.hour(),
                 minute: dt.minute(),
                 prompts: s.prompts,

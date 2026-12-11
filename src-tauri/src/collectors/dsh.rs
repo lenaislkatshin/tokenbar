@@ -1,6 +1,6 @@
 use super::common::{
     build_ranked_index, compute_active_minutes, day_offset, fallback_session_title, file_sig,
-    find_first_day, list_files, read_maybe_zstd_text, resolve_project_root, round1, round2, round4,
+    find_first_day, list_files, read_text_lines, resolve_project_root, round1, round2, round4,
     top_key_stable, valid_agg_duration_ms, valid_ttft_ms, FileSig,
 };
 use super::UnifiedEvent;
@@ -94,7 +94,7 @@ fn extract_user_text(data: &serde_json::Map<String, serde_json::Value>) -> Strin
 }
 
 fn parse_single_file(path: &Path, sig: FileSig, home: &Path) -> Option<ParsedDshFile> {
-    let text = read_maybe_zstd_text(path)?;
+    let lines = read_text_lines(path)?;
     let fallback_sid = path
         .parent()
         .and_then(|p| p.file_name())
@@ -118,11 +118,12 @@ fn parse_single_file(path: &Path, sig: FileSig, home: &Path) -> Option<ParsedDsh
     let mut activities = Vec::new();
     let mut step_starts: HashMap<(u64, u64), i64> = HashMap::new();
 
-    for line in text.lines() {
+    for line in lines {
+        let line = line.ok()?;
         if line.is_empty() {
             continue;
         }
-        let Ok(d) = serde_json::from_str::<serde_json::Value>(line) else {
+        let Ok(d) = serde_json::from_str::<serde_json::Value>(&line) else {
             continue;
         };
         let typ = d.get("type").and_then(|v| v.as_str()).unwrap_or("");
@@ -455,13 +456,13 @@ pub fn sync_and_aggregate(
         ttft_ms: u64,
         ttft_n: u64,
     }
-    let mut usage_map: HashMap<(String, u32, String, String, String), DshUsageBucket> =
+    let mut usage_map: HashMap<(NaiveDate, u32, String, String, String), DshUsageBucket> =
         HashMap::new();
-    let mut prompts_map: HashMap<(String, u32, String), u64> = HashMap::new();
-    let mut tools_map: HashMap<(String, String, String), u64> = HashMap::new();
+    let mut prompts_map: HashMap<(NaiveDate, u32, String), u64> = HashMap::new();
+    let mut tools_map: HashMap<(NaiveDate, String, String), u64> = HashMap::new();
     // 按日运行事件：(重试, 上下文压缩, 回合中止, 报错)
-    let mut events_map: BTreeMap<String, (u64, u64, u64, u64)> = BTreeMap::new();
-    let mut session_days: HashSet<(String, String)> = HashSet::new();
+    let mut events_map: BTreeMap<NaiveDate, (u64, u64, u64, u64)> = BTreeMap::new();
+    let mut session_days: HashSet<(NaiveDate, String)> = HashSet::new();
     let mut activity: Vec<(i64, String, String)> = Vec::new();
 
     struct SessAcc {
@@ -518,51 +519,39 @@ pub fn sync_and_aggregate(
         }
         for &ms in &f.retries {
             if let Some(dt) = Local.timestamp_millis_opt(ms).single() {
-                events_map
-                    .entry(dt.format("%Y-%m-%d").to_string())
-                    .or_insert((0, 0, 0, 0))
-                    .0 += 1;
+                events_map.entry(dt.date_naive()).or_insert((0, 0, 0, 0)).0 += 1;
             }
         }
         for &ms in &f.compactions {
             if let Some(dt) = Local.timestamp_millis_opt(ms).single() {
-                events_map
-                    .entry(dt.format("%Y-%m-%d").to_string())
-                    .or_insert((0, 0, 0, 0))
-                    .1 += 1;
+                events_map.entry(dt.date_naive()).or_insert((0, 0, 0, 0)).1 += 1;
             }
         }
         for &ms in &f.aborts {
             if let Some(dt) = Local.timestamp_millis_opt(ms).single() {
-                events_map
-                    .entry(dt.format("%Y-%m-%d").to_string())
-                    .or_insert((0, 0, 0, 0))
-                    .2 += 1;
+                events_map.entry(dt.date_naive()).or_insert((0, 0, 0, 0)).2 += 1;
             }
         }
         for &ms in &f.errors {
             if let Some(dt) = Local.timestamp_millis_opt(ms).single() {
-                events_map
-                    .entry(dt.format("%Y-%m-%d").to_string())
-                    .or_insert((0, 0, 0, 0))
-                    .3 += 1;
+                events_map.entry(dt.date_naive()).or_insert((0, 0, 0, 0)).3 += 1;
             }
         }
         for &ms in &f.prompt_ts {
             if let Some(dt) = Local.timestamp_millis_opt(ms).single() {
-                let day_str = dt.format("%Y-%m-%d").to_string();
+                let day = dt.date_naive();
                 *prompts_map
-                    .entry((day_str.clone(), dt.hour(), f.project.clone()))
+                    .entry((day, dt.hour(), f.project.clone()))
                     .or_insert(0) += 1;
-                session_days.insert((day_str, f.sid.clone()));
+                session_days.insert((day, f.sid.clone()));
                 sess.prompts += 1;
             }
         }
         for t in &f.tools {
             if let Some(dt) = Local.timestamp_millis_opt(t.ts_ms).single() {
-                let day_str = dt.format("%Y-%m-%d").to_string();
+                let day = dt.date_naive();
                 *tools_map
-                    .entry((day_str, f.project.clone(), t.name.clone()))
+                    .entry((day, f.project.clone(), t.name.clone()))
                     .or_insert(0) += 1;
                 sess.tools += 1;
             }
@@ -572,8 +561,8 @@ pub fn sync_and_aggregate(
             let Some(dt) = Local.timestamp_millis_opt(u.ts_ms).single() else {
                 continue;
             };
-            let day_str = dt.format("%Y-%m-%d").to_string();
-            session_days.insert((day_str.clone(), f.sid.clone()));
+            let day = dt.date_naive();
+            session_days.insert((day, f.sid.clone()));
 
             let cb = match pricing.deepseek_cost(
                 &u.model,
@@ -594,7 +583,7 @@ pub fn sync_and_aggregate(
 
             let b = usage_map
                 .entry((
-                    day_str.clone(),
+                    day,
                     dt.hour(),
                     f.project.clone(),
                     u.model.clone(),
@@ -637,13 +626,13 @@ pub fn sync_and_aggregate(
             unified_events.push(UnifiedEvent {
                 platform: "dsh",
                 requests: 1,
-                session: f.sid.clone(),
-                project: f.project.clone(),
-                session_title: fallback_session_title(&sess.title, &f.sid),
+                session: f.sid.as_str().into(),
+                project: f.project.as_str().into(),
+                session_title: fallback_session_title(&sess.title, &f.sid).into(),
                 ts_ms: u.ts_ms,
-                date: day_str,
-                model: u.model.clone(),
-                effort: prov_lbl,
+                date: day,
+                model: u.model.as_str().into(),
+                effort: prov_lbl.into(),
                 input: u.input,
                 cache_read: u.cache_read,
                 cache_write: u.cache_write,
@@ -671,10 +660,10 @@ pub fn sync_and_aggregate(
         today,
         usage_map
             .keys()
-            .map(|k| k.0.as_str())
-            .chain(prompts_map.keys().map(|k| k.0.as_str()))
-            .chain(tools_map.keys().map(|k| k.0.as_str()))
-            .chain(events_map.keys().map(String::as_str)),
+            .map(|k| k.0)
+            .chain(prompts_map.keys().map(|k| k.0))
+            .chain(tools_map.keys().map(|k| k.0))
+            .chain(events_map.keys().copied()),
     );
 
     let mut proj_score: HashMap<String, u64> = HashMap::new();
@@ -720,7 +709,7 @@ pub fn sync_and_aggregate(
         .into_iter()
         .map(|((d, hr, proj, m, pv), b)| {
             DshUsageRow(
-                day_offset(first_day, &d),
+                day_offset(first_day, d),
                 hr,
                 proj_i[&proj],
                 model_i[&m],
@@ -749,7 +738,7 @@ pub fn sync_and_aggregate(
     let prompt_rows = prompts_map
         .into_iter()
         .filter_map(|((d, hr, proj), cnt)| {
-            Some((day_offset(first_day, &d), hr, *proj_i.get(&proj)?, cnt))
+            Some((day_offset(first_day, d), hr, *proj_i.get(&proj)?, cnt))
         })
         .collect();
 
@@ -758,7 +747,7 @@ pub fn sync_and_aggregate(
         .into_iter()
         .filter_map(|((d, hr, proj), mins)| {
             Some((
-                day_offset(first_day, &d),
+                day_offset(first_day, d),
                 hr,
                 *proj_i.get(&proj)?,
                 round2(mins),
@@ -770,7 +759,7 @@ pub fn sync_and_aggregate(
         .into_iter()
         .filter_map(|((d, proj, t), cnt)| {
             Some((
-                day_offset(first_day, &d),
+                day_offset(first_day, d),
                 *proj_i.get(&proj)?,
                 *tool_i.get(&t)?,
                 cnt,
@@ -780,12 +769,12 @@ pub fn sync_and_aggregate(
 
     let event_rows = events_map
         .into_iter()
-        .map(|(d, (r, c, a, e))| (day_offset(first_day, &d), r, c, a, e))
+        .map(|(d, (r, c, a, e))| (day_offset(first_day, d), r, c, a, e))
         .collect();
 
     let session_day_rows = session_days
         .into_iter()
-        .filter_map(|(d, sid)| Some((day_offset(first_day, &d), *sess_i.get(&sid)?)))
+        .filter_map(|(d, sid)| Some((day_offset(first_day, d), *sess_i.get(&sid)?)))
         .collect();
 
     let session_rows = sessions
@@ -806,7 +795,7 @@ pub fn sync_and_aggregate(
             let title = fallback_session_title(&s.title, &s.id);
             DshSessionRow {
                 proj_idx: proj_i[&s.project],
-                day_idx: day_offset(first_day, &dt.format("%Y-%m-%d").to_string()),
+                day_idx: day_offset(first_day, dt.date_naive()),
                 hour: dt.hour(),
                 minute: dt.minute(),
                 prompts: s.prompts,
