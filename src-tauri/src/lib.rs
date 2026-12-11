@@ -513,6 +513,7 @@ fn update_tray(app: &AppHandle, snap: &DashboardSnapshot) {
 }
 
 pub fn run() {
+    collectors::common::init_sqlite_allocator();
     let engine = Arc::new(Mutex::new(UsageEngine::new()));
     let last_tray_blur = Arc::new(Mutex::new(None::<Instant>));
     let suppress_exit_until = Arc::new(Mutex::new(None::<Instant>));

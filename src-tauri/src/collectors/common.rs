@@ -3,11 +3,13 @@ use rusqlite::{Connection, OpenFlags};
 use rustc_hash::FxHashMap;
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
+use std::ffi::c_void;
 use std::fs;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io::{self, BufRead, BufReader, ErrorKind};
+use std::os::raw::c_int;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Once};
 use std::time::{Duration, UNIX_EPOCH};
 use walkdir::WalkDir;
 
@@ -252,10 +254,78 @@ fn sqlite_uri(db_path: &Path) -> String {
     format!("file:{escaped}?mode=ro&immutable=1")
 }
 
+static SQLITE_ALLOC_INIT: Once = Once::new();
+
+unsafe extern "C" fn mi_sqlite_malloc(size: c_int) -> *mut c_void {
+    if size <= 0 {
+        return std::ptr::null_mut();
+    }
+    libmimalloc_sys::mi_malloc_aligned(size as usize, 8)
+}
+
+unsafe extern "C" fn mi_sqlite_free(ptr: *mut c_void) {
+    libmimalloc_sys::mi_free(ptr);
+}
+
+unsafe extern "C" fn mi_sqlite_realloc(ptr: *mut c_void, size: c_int) -> *mut c_void {
+    if size <= 0 {
+        libmimalloc_sys::mi_free(ptr);
+        return std::ptr::null_mut();
+    }
+    libmimalloc_sys::mi_realloc_aligned(ptr, size as usize, 8)
+}
+
+unsafe extern "C" fn mi_sqlite_size(ptr: *mut c_void) -> c_int {
+    if ptr.is_null() {
+        return 0;
+    }
+    libmimalloc_sys::mi_usable_size(ptr).min(c_int::MAX as usize) as c_int
+}
+
+unsafe extern "C" fn mi_sqlite_roundup(size: c_int) -> c_int {
+    if size <= 0 {
+        0
+    } else {
+        (size + 7) & !7
+    }
+}
+
+unsafe extern "C" fn mi_sqlite_init(_: *mut c_void) -> c_int {
+    0
+}
+
+unsafe extern "C" fn mi_sqlite_shutdown(_: *mut c_void) {}
+
+/// 在首次打开任何 SQLite 连接前，将 SQLite 内部分配器切换到 mimalloc，
+/// 避免读取大型 BLOB 与页缓存后在 macOS 系统分配区留下无法回收的 `Malloc Large (empty)`
+pub fn init_sqlite_allocator() {
+    SQLITE_ALLOC_INIT.call_once(|| {
+        let methods = rusqlite::ffi::sqlite3_mem_methods {
+            xMalloc: Some(mi_sqlite_malloc),
+            xFree: Some(mi_sqlite_free),
+            xRealloc: Some(mi_sqlite_realloc),
+            xSize: Some(mi_sqlite_size),
+            xRoundup: Some(mi_sqlite_roundup),
+            xInit: Some(mi_sqlite_init),
+            xShutdown: Some(mi_sqlite_shutdown),
+            pAppData: std::ptr::null_mut(),
+        };
+        // SAFETY: 按 SQLite 文档要求在初始化前注册自定义内存方法；若测试中已初始化则安全忽略返回码
+        unsafe {
+            let _ = rusqlite::ffi::sqlite3_config(
+                rusqlite::ffi::SQLITE_CONFIG_MALLOC,
+                &methods as *const rusqlite::ffi::sqlite3_mem_methods,
+            );
+        }
+    });
+}
+
 /// 优先标准只读打开并等待 500ms 写锁，避免过早降级 immutable 漏读 WAL 最新数据；两条路径均需通过探针查询
 pub fn open_sqlite_readonly(db_path: &Path, probe_sql: &str) -> Option<ReadonlyDb> {
+    init_sqlite_allocator();
     let probe = |c: Connection| -> Option<Connection> {
         let _ = c.busy_timeout(Duration::from_millis(500));
+        let _ = c.execute_batch("PRAGMA cache_size = -512;");
         if c.query_row(probe_sql, [], |r| r.get::<_, i64>(0)).is_ok() {
             Some(c)
         } else {

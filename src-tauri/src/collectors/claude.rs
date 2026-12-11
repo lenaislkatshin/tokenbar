@@ -171,11 +171,12 @@ struct ClaudeUsageRec {
     effort_idx: u8,
 }
 
-/// 单文件解析后的紧凑列式缓存：文件内字符串表按 `u32` 索引共享，
+/// 单文件解析后的紧凑列式缓存：文件内字符串表扁平存放在连续 `str_buf` 中并按 `u32` 索引共享，
 /// 流式分片在解析阶段即按 `dedup_key` 合并，大幅降低常驻内存与堆分配次数
 #[derive(Debug, Clone, Default)]
 struct ClaudeFileData {
-    strings: Vec<Box<str>>,
+    str_buf: String,
+    str_ends: Vec<u32>,
     titles: Vec<ClaudeTitleRec>,
     systems: Vec<ClaudeSystemRec>,
     session_first_cwds: Vec<SessionFirstCwd>,
@@ -189,11 +190,26 @@ struct ClaudeFileData {
 
 impl ClaudeFileData {
     fn str_at(&self, idx: u32) -> &str {
-        &self.strings[idx as usize]
+        let i = idx as usize;
+        let start = if i == 0 {
+            0
+        } else {
+            self.str_ends[i - 1] as usize
+        };
+        let end = self.str_ends[i] as usize;
+        &self.str_buf[start..end]
+    }
+
+    fn push_str(&mut self, s: &str) -> u32 {
+        let id = self.str_ends.len() as u32;
+        self.str_buf.push_str(s);
+        self.str_ends.push(self.str_buf.len() as u32);
+        id
     }
 
     fn shrink_to_fit(&mut self) {
-        self.strings.shrink_to_fit();
+        self.str_buf.shrink_to_fit();
+        self.str_ends.shrink_to_fit();
         self.titles.shrink_to_fit();
         self.systems.shrink_to_fit();
         self.session_first_cwds.shrink_to_fit();
@@ -206,20 +222,17 @@ impl ClaudeFileData {
     }
 
     fn append(&mut self, other: ClaudeFileData) {
-        let mut index: FxHashMap<Box<str>, u32> = self
-            .strings
-            .iter()
-            .enumerate()
-            .map(|(i, s)| (s.clone(), i as u32))
+        let mut index: FxHashMap<String, u32> = (0..self.str_ends.len() as u32)
+            .map(|i| (self.str_at(i).to_string(), i))
             .collect();
-        let mut remap = Vec::with_capacity(other.strings.len());
-        for s in other.strings {
-            let id = if let Some(&existing) = index.get(&s) {
+        let mut remap = Vec::with_capacity(other.str_ends.len());
+        for i in 0..other.str_ends.len() as u32 {
+            let s = other.str_at(i);
+            let id = if let Some(&existing) = index.get(s) {
                 existing
             } else {
-                let next = self.strings.len() as u32;
-                self.strings.push(s.clone());
-                index.insert(s, next);
+                let next = self.push_str(s);
+                index.insert(s.to_string(), next);
                 next
             };
             remap.push(id);
@@ -285,7 +298,8 @@ impl ClaudeFileData {
 #[derive(Default)]
 struct FileStrings {
     index: FxHashMap<Box<str>, u32>,
-    list: Vec<Box<str>>,
+    buf: String,
+    ends: Vec<u32>,
 }
 
 impl FileStrings {
@@ -293,16 +307,17 @@ impl FileStrings {
         if let Some(&id) = self.index.get(s) {
             return id;
         }
-        let id = self.list.len() as u32;
-        let boxed: Box<str> = s.into();
-        self.list.push(boxed.clone());
-        self.index.insert(boxed, id);
+        let id = self.ends.len() as u32;
+        self.buf.push_str(s);
+        self.ends.push(self.buf.len() as u32);
+        self.index.insert(s.into(), id);
         id
     }
 
-    fn into_vec(mut self) -> Vec<Box<str>> {
-        self.list.shrink_to_fit();
-        self.list
+    fn into_flat(mut self) -> (String, Vec<u32>) {
+        self.buf.shrink_to_fit();
+        self.ends.shrink_to_fit();
+        (self.buf, self.ends)
     }
 }
 
@@ -1003,8 +1018,10 @@ fn parse_claude_lines(
         iters = compacted;
     }
 
+    let (str_buf, str_ends) = strings.into_flat();
     let mut data = ClaudeFileData {
-        strings: strings.into_vec(),
+        str_buf,
+        str_ends,
         titles,
         systems,
         session_first_cwds,
