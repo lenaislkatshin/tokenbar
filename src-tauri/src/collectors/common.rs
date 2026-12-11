@@ -174,6 +174,8 @@ pub fn read_text_lines(path: &Path) -> Option<TextLines<impl BufRead>> {
 }
 
 pub(super) const READ_BUF_BYTES: usize = 64 * 1024;
+/// 单行超过该上限（如含内嵌截图的 JSONL 行）后，下一行不再复用超大缓冲，避免多线程并发拉高峰值内存
+const LINE_BUF_MAX_RETAIN: usize = 256 * 1024;
 
 pub struct TextLines<R> {
     reader: R,
@@ -189,7 +191,11 @@ impl<R: BufRead> TextLines<R> {
     }
 
     pub fn next_line(&mut self) -> io::Result<Option<Cow<'_, str>>> {
-        self.buf.clear();
+        if self.buf.capacity() > LINE_BUF_MAX_RETAIN {
+            self.buf = Vec::new();
+        } else {
+            self.buf.clear();
+        }
         if self.reader.read_until(b'\n', &mut self.buf)? == 0 {
             return Ok(None);
         }
@@ -440,20 +446,30 @@ impl OptKey128 {
     }
 }
 
-/// 通知操作系统回收分配器保留的空闲大块内存页，避免冷扫或聚合峰值后的空页长期计入常驻内存
-#[cfg(target_os = "macos")]
+/// 主动将分配器持有的空闲页归还操作系统，避免冷扫或聚合峰值后的空页长期计入常驻内存。
+/// 同时在 rayon 线程池各工作线程触发 `mi_collect(true)`，释放并行解析留下的线程本地空闲段
 pub fn release_unused_memory() {
-    extern "C" {
-        fn malloc_zone_pressure_relief(zone: *mut std::ffi::c_void, goal: usize) -> usize;
-    }
-    // SAFETY: 传入 NULL 与 goal=0 是 macOS libmalloc 文档规定的全区空闲页回收调用
+    rayon::broadcast(|_| {
+        // SAFETY: `mi_collect(true)` 线程安全且允许在任意线程调用
+        unsafe {
+            libmimalloc_sys::mi_collect(true);
+        }
+    });
+    // SAFETY: 同步回收当前线程的空闲段与 OS 页
     unsafe {
-        malloc_zone_pressure_relief(std::ptr::null_mut(), 0);
+        libmimalloc_sys::mi_collect(true);
+    }
+    #[cfg(target_os = "macos")]
+    {
+        extern "C" {
+            fn malloc_zone_pressure_relief(zone: *mut std::ffi::c_void, goal: usize) -> usize;
+        }
+        // SAFETY: 传入 NULL 与 goal=0 是 macOS libmalloc 文档规定的系统分配区空闲页回收调用
+        unsafe {
+            malloc_zone_pressure_relief(std::ptr::null_mut(), 0);
+        }
     }
 }
-
-#[cfg(not(target_os = "macos"))]
-pub fn release_unused_memory() {}
 
 /// 按次数最高、名称字典序最小稳定选取主导项，避免 HashMap 遍历随机性
 pub fn top_key_stable(counts: &HashMap<String, u64>) -> Option<&str> {
