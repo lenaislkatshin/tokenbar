@@ -1,6 +1,7 @@
 use chrono::{DateTime, FixedOffset, Local, NaiveDate, NaiveDateTime, TimeZone, Timelike};
 use rusqlite::{Connection, OpenFlags};
 use rustc_hash::FxHashMap;
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::hash::{DefaultHasher, Hash, Hasher};
@@ -160,7 +161,7 @@ pub fn find_git_root_path(path: &Path, home: &Path) -> PathBuf {
 /// 逐行读取普通或 zstd 压缩（`.zst` / `.zstd`）的文本文件，边读边解压，不把整个文件载入内存。
 /// 非 UTF-8 字节按替换字符解码，行尾的 `\n` 与 `\r\n` 均去除。打开失败返回 `None`；
 /// 读取或解压中途出错时产出 `Err`，调用方据此放弃本次解析并保留旧缓存
-pub fn read_text_lines(path: &Path) -> Option<TextLines> {
+pub fn read_text_lines(path: &Path) -> Option<TextLines<impl BufRead>> {
     let file = fs::File::open(path).ok()?;
     let name = path.file_name()?.to_string_lossy();
     let reader: Box<dyn BufRead> = if name.ends_with(".zstd") || name.ends_with(".zst") {
@@ -169,37 +170,34 @@ pub fn read_text_lines(path: &Path) -> Option<TextLines> {
     } else {
         Box::new(BufReader::with_capacity(READ_BUF_BYTES, file))
     };
-    Some(TextLines {
-        reader,
-        buf: Vec::new(),
-    })
+    Some(TextLines::new(reader))
 }
 
-const READ_BUF_BYTES: usize = 64 * 1024;
+pub(super) const READ_BUF_BYTES: usize = 64 * 1024;
 
-pub struct TextLines {
-    reader: Box<dyn BufRead>,
+pub struct TextLines<R> {
+    reader: R,
     buf: Vec<u8>,
 }
 
-impl Iterator for TextLines {
-    type Item = io::Result<String>;
-
-    fn next(&mut self) -> Option<Self::Item> {
-        self.buf.clear();
-        match self.reader.read_until(b'\n', &mut self.buf) {
-            Ok(0) => None,
-            Ok(_) => {
-                if self.buf.ends_with(b"\n") {
-                    self.buf.pop();
-                    if self.buf.ends_with(b"\r") {
-                        self.buf.pop();
-                    }
-                }
-                Some(Ok(String::from_utf8_lossy(&self.buf).into_owned()))
-            }
-            Err(e) => Some(Err(e)),
+impl<R: BufRead> TextLines<R> {
+    pub fn new(reader: R) -> Self {
+        Self {
+            reader,
+            buf: Vec::new(),
         }
+    }
+
+    pub fn next_line(&mut self) -> io::Result<Option<Cow<'_, str>>> {
+        self.buf.clear();
+        if self.reader.read_until(b'\n', &mut self.buf)? == 0 {
+            return Ok(None);
+        }
+        let line = self.buf.as_slice();
+        let line = line
+            .strip_suffix(b"\n")
+            .map_or(line, |line| line.strip_suffix(b"\r").unwrap_or(line));
+        Ok(Some(String::from_utf8_lossy(line)))
     }
 }
 

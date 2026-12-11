@@ -7,6 +7,7 @@ pub mod dsh;
 mod engine_tests;
 pub mod grok;
 pub mod kimi;
+mod log_json;
 pub mod minimax;
 pub mod thinking_agent;
 pub mod zcode;

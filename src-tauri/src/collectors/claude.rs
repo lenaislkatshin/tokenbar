@@ -1,8 +1,9 @@
 use super::common::{
     build_ranked_index, compute_active_minutes, day_offset, fallback_session_title, file_sig,
-    find_first_day, find_git_root_path, key128, list_files, read_text_lines, round1, round2,
-    round4, shorten_home, valid_agg_duration_ms, FileSig, LocalClock, StrPool,
+    find_first_day, find_git_root_path, key128, list_files, round1, round2, round4, shorten_home,
+    valid_agg_duration_ms, FileSig, LocalClock, StrPool, TextLines, READ_BUF_BYTES,
 };
+use super::log_json::LogJson::{self, Array, Object, Value};
 use super::UnifiedEvent;
 use crate::models::{ClaudeDetail, ClaudeSessionRow, ClaudeUsageRow};
 use crate::pricing::{CostBreakdown, PricingTable};
@@ -10,8 +11,11 @@ use chrono::{DateTime, Local, NaiveDate, TimeZone, Timelike};
 use rayon::prelude::*;
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::fs::File;
+use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom, Take};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use xxhash_rust::xxh3::Xxh3Default;
 
 pub const CLAUDE_EFFORTS: [&str; 6] = ["low", "medium", "high", "xhigh", "max", "未记录"];
 const EFFORT_UNRECORDED: &str = "未记录";
@@ -25,6 +29,51 @@ const SYSTEM_TEXT_PREFIXES: [&str; 6] = [
     "<bash-stderr>",
 ];
 const INTERRUPT_PREFIX: &str = "[Request interrupted";
+const CHECKPOINT_MIN_BYTES: u64 = 4 * 1024 * 1024;
+
+const LOG_RECORD: LogJson = Object(&[
+    ("type", Value),
+    ("uuid", Value),
+    ("sessionId", Value),
+    ("aiTitle", Value),
+    ("customTitle", Value),
+    ("timestamp", Value),
+    ("id", Value),
+    ("subtype", Value),
+    ("cwd", Value),
+    ("isMeta", Value),
+    ("isSidechain", Value),
+    ("isCompactSummary", Value),
+    ("origin", Object(&[("kind", Value)])),
+    ("entrypoint", Value),
+    ("requestId", Value),
+    ("requestRef", Value),
+    ("effort", Value),
+    (
+        "message",
+        Object(&[
+            (
+                "content",
+                Array(&Object(&[
+                    ("type", Value),
+                    ("text", Value),
+                    ("name", Value),
+                ])),
+            ),
+            ("usage", Value),
+            ("model", Value),
+            ("id", Value),
+        ]),
+    ),
+    (
+        "toolUseResult",
+        Object(&[
+            ("type", Value),
+            ("structuredPatch", Array(&Object(&[("lines", Value)]))),
+            ("content", Value),
+        ]),
+    ),
+]);
 
 #[derive(Debug, Clone)]
 pub struct RawClaudeIter {
@@ -94,6 +143,44 @@ pub enum RawClaudeRecord {
 pub struct ParsedClaudeFile {
     pub sig: FileSig,
     pub records: Vec<RawClaudeRecord>,
+    checkpoint: Option<ClaudeCheckpoint>,
+}
+
+#[derive(Debug, Clone)]
+struct ClaudeCheckpoint {
+    digest: u128,
+    state: ClaudeParseState,
+}
+
+#[derive(Debug, Clone, Default)]
+struct ClaudeParseState {
+    requests: FxHashMap<u128, i64>,
+    last_input_ts: Option<i64>,
+}
+
+struct ClaudeFileUpdate {
+    records: Vec<RawClaudeRecord>,
+    checkpoint: Option<ClaudeCheckpoint>,
+    resumed: bool,
+}
+
+struct ClaudeLogReader {
+    file: Take<File>,
+    digest: Option<Xxh3Default>,
+    ends_at_line: bool,
+}
+
+impl Read for ClaudeLogReader {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let len = self.file.read(buf)?;
+        if len != 0 {
+            if let Some(digest) = self.digest.as_mut() {
+                digest.update(&buf[..len]);
+            }
+            self.ends_at_line = buf[len - 1] == b'\n';
+        }
+        Ok(len)
+    }
 }
 
 pub struct ClaudeAggregateResult {
@@ -257,8 +344,97 @@ fn parse_usage_iter(
     })
 }
 
-fn parse_single_file(path: &Path, sig: FileSig) -> Option<ParsedClaudeFile> {
-    let lines = read_text_lines(path)?;
+fn parse_single_file(
+    path: &Path,
+    sig: FileSig,
+    previous: Option<ParsedClaudeFile>,
+) -> Option<ParsedClaudeFile> {
+    let Ok(mut update) = parse_file_update(path, &sig, previous.as_ref()) else {
+        return previous;
+    };
+    if update.resumed {
+        let mut cached = previous.expect("追加解析需要旧缓存");
+        cached.records.append(&mut update.records);
+        cached.sig = sig;
+        if let (Some(old), Some(next)) = (cached.checkpoint.take(), update.checkpoint.as_mut()) {
+            let mut requests = old.state.requests;
+            requests.extend(std::mem::take(&mut next.state.requests));
+            next.state.requests = requests;
+        }
+        cached.checkpoint = update.checkpoint;
+        return Some(cached);
+    }
+    Some(ParsedClaudeFile {
+        sig,
+        records: update.records,
+        checkpoint: update.checkpoint,
+    })
+}
+
+fn parse_file_update(
+    path: &Path,
+    sig: &FileSig,
+    previous: Option<&ParsedClaudeFile>,
+) -> io::Result<ClaudeFileUpdate> {
+    let file = File::open(path)?.take(sig.size);
+    // 只为改动过的大文件计算摘要，冷扫历史会话时只解析一次。
+    let mut reader = ClaudeLogReader {
+        file,
+        digest: (previous.is_some() && sig.size >= CHECKPOINT_MIN_BYTES).then(Xxh3Default::new),
+        ends_at_line: false,
+    };
+    let mut base = None;
+    if let Some((old, checkpoint)) = previous
+        .filter(|old| old.sig.size <= sig.size)
+        .and_then(|old| old.checkpoint.as_ref().map(|checkpoint| (old, checkpoint)))
+    {
+        let read = io::copy(&mut (&mut reader).take(old.sig.size), &mut io::sink())?;
+        if read != old.sig.size {
+            return Err(io::ErrorKind::UnexpectedEof.into());
+        }
+        let digest = reader
+            .digest
+            .as_ref()
+            .expect("已有检查点需要校验摘要")
+            .digest128();
+        if digest == checkpoint.digest {
+            base = Some(&checkpoint.state);
+        } else {
+            reader.file.get_mut().seek(SeekFrom::Start(0))?;
+            reader.file.set_limit(sig.size);
+            reader.digest = Some(Xxh3Default::new());
+            reader.ends_at_line = false;
+        }
+    }
+    let lines = TextLines::new(BufReader::with_capacity(READ_BUF_BYTES, &mut reader));
+    let mut state = ClaudeParseState {
+        last_input_ts: base.and_then(|prior| prior.last_input_ts),
+        ..ClaudeParseState::default()
+    };
+    let records = parse_claude_lines(lines, path, base, &mut state)?;
+    if reader.file.limit() != 0 {
+        return Err(io::ErrorKind::UnexpectedEof.into());
+    }
+    let checkpoint = reader
+        .digest
+        .filter(|_| reader.ends_at_line)
+        .map(|digest| ClaudeCheckpoint {
+            digest: digest.digest128(),
+            state,
+        });
+    Ok(ClaudeFileUpdate {
+        records,
+        checkpoint,
+        resumed: base.is_some(),
+    })
+}
+
+fn parse_claude_lines(
+    mut lines: TextLines<impl BufRead>,
+    path: &Path,
+    base: Option<&ClaudeParseState>,
+    state: &mut ClaudeParseState,
+) -> io::Result<Vec<RawClaudeRecord>> {
     let fname = path
         .file_name()
         .map(|s| s.to_string_lossy().into_owned())
@@ -270,15 +446,12 @@ fn parse_single_file(path: &Path, sig: FileSig) -> Option<ParsedClaudeFile> {
 
     let mut records = Vec::new();
     let mut pool = StrPool::default();
-    let mut api_req_ts: HashMap<String, i64> = HashMap::new();
-    let mut last_input_ts: Option<i64> = None;
 
-    for line in lines {
-        let line = line.ok()?;
+    while let Some(line) = lines.next_line()? {
         if line.is_empty() {
             continue;
         }
-        let Ok(d) = serde_json::from_str::<serde_json::Value>(&line) else {
+        let Ok(d) = LOG_RECORD.parse(&line) else {
             continue;
         };
         let uuid = d
@@ -329,7 +502,7 @@ fn parse_single_file(path: &Path, sig: FileSig) -> Option<ParsedClaudeFile> {
                 .and_then(|v| v.as_str())
                 .filter(|s| !s.is_empty())
             {
-                api_req_ts.insert(id.to_string(), ts_ms);
+                state.requests.insert(key128(id), ts_ms);
             }
             continue;
         }
@@ -338,7 +511,7 @@ fn parse_single_file(path: &Path, sig: FileSig) -> Option<ParsedClaudeFile> {
             if let Some(sub) = d.get("subtype").and_then(|v| v.as_str()) {
                 if sub == "api_error" {
                     // API 报错重试后，下一轮请求起点从报错时刻之后起算，避免混入前次失败耗时
-                    last_input_ts = Some(ts_ms);
+                    state.last_input_ts = Some(ts_ms);
                 }
                 let event = match sub {
                     "api_error" => Some(ClaudeSystemEvent::ApiError),
@@ -354,7 +527,7 @@ fn parse_single_file(path: &Path, sig: FileSig) -> Option<ParsedClaudeFile> {
         }
 
         if kind == "user" {
-            last_input_ts = Some(ts_ms);
+            state.last_input_ts = Some(ts_ms);
             let Some(cwd) = d.get("cwd").and_then(|v| v.as_str()) else {
                 continue;
             };
@@ -485,8 +658,15 @@ fn parse_single_file(path: &Path, sig: FileSig) -> Option<ParsedClaudeFile> {
         let req_start_ts_ms = d
             .get("requestRef")
             .and_then(|v| v.as_str())
-            .and_then(|rref| api_req_ts.get(rref).copied())
-            .or(last_input_ts);
+            .and_then(|rref| {
+                let key = key128(rref);
+                state
+                    .requests
+                    .get(&key)
+                    .or_else(|| base.and_then(|checkpoint| checkpoint.requests.get(&key)))
+                    .copied()
+            })
+            .or(state.last_input_ts);
 
         records.push(RawClaudeRecord::Assistant {
             uuid,
@@ -504,7 +684,7 @@ fn parse_single_file(path: &Path, sig: FileSig) -> Option<ParsedClaudeFile> {
         });
     }
 
-    Some(ParsedClaudeFile { sig, records })
+    Ok(records)
 }
 
 pub fn sync_and_aggregate(
@@ -532,11 +712,11 @@ pub fn sync_and_aggregate(
     cache.retain(|k, _| live_set.contains(k));
     let removed_any = cache.len() != prev_len;
 
-    let mut to_parse: Vec<(PathBuf, FileSig)> = Vec::new();
+    let mut to_parse = Vec::new();
     for p in &files {
         let Some(sig) = file_sig(p) else { continue };
         if cache.get(p).is_none_or(|e| e.sig != sig) {
-            to_parse.push((p.clone(), sig));
+            to_parse.push((p.clone(), sig, cache.remove(p)));
         }
     }
 
@@ -547,8 +727,8 @@ pub fn sync_and_aggregate(
     if !to_parse.is_empty() {
         let parsed: Vec<(PathBuf, Option<ParsedClaudeFile>)> = to_parse
             .into_par_iter()
-            .map(|(p, sig)| {
-                let res = parse_single_file(&p, sig);
+            .map(|(p, sig, previous)| {
+                let res = parse_single_file(&p, sig, previous);
                 (p, res)
             })
             .collect();
@@ -1239,12 +1419,70 @@ fn aggregate<'a>(
 mod tests {
     use super::*;
     use std::fs;
+    use std::io::Write;
 
-    fn sig() -> FileSig {
-        FileSig {
-            mtime_ms: 1,
-            size: 1,
-        }
+    #[test]
+    fn verify_claude_resume_only_after_an_unchanged_complete_prefix() {
+        let dir =
+            std::env::temp_dir().join(format!("tokenbar_claude_append_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("sess-append.jsonl");
+        let mut prefix = String::from(
+            r#"{"type":"api-request","id":"r1","timestamp":"2026-12-05T04:00:00.500Z"}"#,
+        );
+        prefix.push('\n');
+        prefix.push_str(&" ".repeat(CHECKPOINT_MIN_BYTES as usize));
+        prefix.push('\n');
+        fs::write(&path, &prefix).unwrap();
+        let sig = file_sig(&path).unwrap();
+        let cold = parse_single_file(&path, sig.clone(), None).unwrap();
+        let checkpointed = parse_single_file(&path, sig, Some(cold)).unwrap();
+        let assistant = r#"{"type":"assistant","requestRef":"r1","timestamp":"2026-12-05T04:00:05.000Z","message":{"model":"claude-opus-5-5","usage":{"input_tokens":10,"output_tokens":20}}}"#;
+        let mut file = fs::OpenOptions::new().append(true).open(&path).unwrap();
+        writeln!(file, "{assistant}").unwrap();
+        drop(file);
+        let sig = file_sig(&path).unwrap();
+        let tail = parse_file_update(&path, &sig, Some(&checkpointed)).unwrap();
+        assert!(tail.resumed);
+        let resumed = parse_single_file(&path, sig, Some(checkpointed)).unwrap();
+        let start = |records: &[RawClaudeRecord]| match &records[0] {
+            RawClaudeRecord::Assistant {
+                req_start_ts_ms, ..
+            } => req_start_ts_ms.unwrap(),
+            _ => panic!("预期助手记录"),
+        };
+        assert_eq!(start(&resumed.records), 1_796_443_200_500);
+
+        let rewritten = prefix.replace("00.500Z", "00.600Z");
+        fs::write(&path, format!("{rewritten}{assistant}\n\n")).unwrap();
+        let sig = file_sig(&path).unwrap();
+        let rebuilt = parse_file_update(&path, &sig, Some(&resumed)).unwrap();
+        assert!(!rebuilt.resumed);
+        assert_eq!(start(&rebuilt.records), 1_796_443_200_600);
+
+        fs::write(
+            &path,
+            format!("{prefix}{}", &assistant[..assistant.len() - 2]),
+        )
+        .unwrap();
+        let sig = file_sig(&path).unwrap();
+        let incomplete = parse_single_file(&path, sig, Some(resumed)).unwrap();
+        assert!(incomplete.records.is_empty());
+        assert!(incomplete.checkpoint.is_none());
+        let mut file = fs::OpenOptions::new().append(true).open(&path).unwrap();
+        writeln!(file, "}}}}").unwrap();
+        drop(file);
+        let sig = file_sig(&path).unwrap();
+        let complete = parse_single_file(&path, sig, Some(incomplete)).unwrap();
+        assert_eq!(start(&complete.records), 1_796_443_200_500);
+        let cached_sig = complete.sig.clone();
+        let mut short_read = cached_sig.clone();
+        short_read.size += 8;
+        let retained = parse_single_file(&path, short_read, Some(complete)).unwrap();
+        assert_eq!(retained.sig, cached_sig);
+        assert_eq!(start(&retained.records), 1_796_443_200_500);
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -1266,7 +1504,7 @@ mod tests {
         ];
         fs::write(&path, lines.join("\n")).unwrap();
 
-        let parsed = parse_single_file(&path, sig()).unwrap();
+        let parsed = parse_single_file(&path, file_sig(&path).unwrap(), None).unwrap();
         let _ = fs::remove_dir_all(&dir);
         assert_eq!(parsed.records.len(), 8);
         assert!(matches!(

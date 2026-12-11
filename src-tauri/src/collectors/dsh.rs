@@ -95,7 +95,7 @@ fn extract_user_text(data: &serde_json::Map<String, serde_json::Value>) -> Strin
 }
 
 fn parse_single_file(path: &Path, sig: FileSig, home: &Path) -> Option<ParsedDshFile> {
-    let lines = read_text_lines(path)?;
+    let mut lines = read_text_lines(path)?;
     let fallback_sid = path
         .parent()
         .and_then(|p| p.file_name())
@@ -119,8 +119,7 @@ fn parse_single_file(path: &Path, sig: FileSig, home: &Path) -> Option<ParsedDsh
     let mut activities = Vec::new();
     let mut step_starts: HashMap<(u64, u64), i64> = HashMap::new();
 
-    for line in lines {
-        let line = line.ok()?;
+    while let Some(line) = lines.next_line().ok()? {
         if line.is_empty() {
             continue;
         }

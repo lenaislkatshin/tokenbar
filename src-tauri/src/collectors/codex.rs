@@ -1,8 +1,9 @@
 use super::common::{
     build_ranked_index, compute_active_minutes, day_offset, fallback_session_title, file_sig,
     find_first_day, list_files, read_text_lines, resolve_project_root, round1, round2, round4,
-    top_key_stable, valid_agg_duration_ms, FileSig,
+    top_key_stable, valid_agg_duration_ms, FileSig, TextLines,
 };
+use super::log_json::LogJson::{self, Array, Object, Value};
 use super::UnifiedEvent;
 use crate::models::{CodexDetail, CodexSessionRow, CodexUsageRow};
 use crate::pricing::{CostBreakdown, PricingTable};
@@ -10,7 +11,7 @@ use chrono::{DateTime, Local, NaiveDate, TimeZone, Timelike};
 use rayon::prelude::*;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
-use std::io;
+use std::io::BufRead;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -29,6 +30,47 @@ const SYSTEM_PROMPT_PREFIXES: [&str; 11] = [
     "<external_codex_apps_",
     "# Files mentioned by the user:",
 ];
+
+const LOG_RECORD: LogJson = Object(&[
+    ("timestamp", Value),
+    ("type", Value),
+    (
+        "payload",
+        Object(&[
+            ("type", Value),
+            ("role", Value),
+            ("name", Value),
+            ("originator", Value),
+            ("thread_source", Value),
+            (
+                "source",
+                Object(&[("subagent", Object(&[("other", Value)]))]),
+            ),
+            ("cwd", Value),
+            ("model", Value),
+            ("effort", Value),
+            (
+                "collaboration_mode",
+                Object(&[("settings", Object(&[("reasoning_effort", Value)]))]),
+            ),
+            ("usage", Value),
+            ("thread_token_usage", Object(&[("total_tokens", Value)])),
+            ("response_id", Value),
+            (
+                "content",
+                Array(&Object(&[("type", Value), ("text", Value)])),
+            ),
+            ("item", Object(&[("type", Value)])),
+            (
+                "info",
+                Object(&[
+                    ("last_token_usage", Value),
+                    ("total_token_usage", Object(&[("total_tokens", Value)])),
+                ]),
+            ),
+        ]),
+    ),
+]);
 
 #[derive(Debug, Clone)]
 pub struct RawCodexTokenEvent {
@@ -188,7 +230,7 @@ fn sid_from_path(path: &Path) -> String {
 
 /// 解析单个会话日志；读取或解压中途出错时返回 `None`
 fn parse_codex_lines(
-    lines: impl Iterator<Item = io::Result<String>>,
+    mut lines: TextLines<impl BufRead>,
     sid: String,
     sig: FileSig,
     home: &Path,
@@ -222,12 +264,11 @@ fn parse_codex_lines(
     let mut aborts = Vec::new();
     let mut activities = Vec::new();
 
-    for line in lines {
-        let line = line.ok()?;
+    while let Some(line) = lines.next_line().ok()? {
         if line.is_empty() {
             continue;
         }
-        let Ok(d) = serde_json::from_str::<serde_json::Value>(&line) else {
+        let Ok(d) = LOG_RECORD.parse(&line) else {
             continue;
         };
         let ts_ms = d
@@ -1096,7 +1137,7 @@ mod tests {
     use super::*;
 
     fn parse_codex_text(text: &str, sid: String, sig: FileSig, home: &Path) -> ParsedCodexFile {
-        parse_codex_lines(text.lines().map(|l| Ok(l.to_string())), sid, sig, home).unwrap()
+        parse_codex_lines(TextLines::new(text.as_bytes()), sid, sig, home).unwrap()
     }
 
     #[test]

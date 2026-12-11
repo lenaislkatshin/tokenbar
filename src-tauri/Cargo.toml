@@ -25,6 +25,7 @@ rustc-hash = "2"
 chrono = "0.4"
 notify = "7"
 walkdir = "2"
+xxhash-rust = { version = "0.8", features = ["xxh3"] }
 
 # Rust 1.77+ release 默认启用 strip = "debuginfo"，在 macOS 上会破坏 proc-macro 动态库元数据（如 phf_macros）
 [profile.release]
