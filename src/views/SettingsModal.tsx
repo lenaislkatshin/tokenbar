@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { Plus, RotateCcw, Save, Trash2, X } from "lucide-react";
 import {
   ClaudeRate,
-  DashboardSnapshot,
+  DashboardOverview,
   OpenAiRate,
   PlatformId,
   PreferencesPatch,
@@ -19,7 +19,7 @@ import { useTip } from "../components/Tooltip";
 interface SettingsModalProps {
   open: boolean;
   onClose: () => void;
-  data: DashboardSnapshot;
+  data: DashboardOverview;
   theme: ThemeChoice;
   onThemeChange: (t: ThemeChoice) => void;
   autostartEnabled: boolean;

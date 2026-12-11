@@ -7,7 +7,7 @@ pub mod pricing;
 pub mod watcher;
 
 use collectors::{RefreshScope, UsageEngine, PLATFORMS};
-use models::{DashboardSnapshot, TraySnapshot};
+use models::{DashboardSnapshot, DashboardViewSnapshot, DetailPlatform, TraySnapshot};
 use pricing::{AppPreferences, PreferencesPatch, PricingTable, TrayMode};
 use serde::Serialize;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -56,16 +56,20 @@ fn consume_suppress_exit(slot: &Mutex<Option<Instant>>) -> bool {
 #[derive(Serialize)]
 #[serde(untagged)]
 enum WindowSnapshot {
-    Dashboard(DashboardSnapshot),
+    Dashboard(DashboardViewSnapshot),
     Tray(TraySnapshot),
 }
 
 impl WindowSnapshot {
-    fn for_window(snap: DashboardSnapshot, window: &WebviewWindow) -> Self {
+    fn for_window(
+        snap: DashboardSnapshot,
+        window: &WebviewWindow,
+        platform: Option<DetailPlatform>,
+    ) -> Self {
         if window.label() == TRAY_WINDOW_LABEL {
             Self::Tray(TraySnapshot::from(&snap))
         } else {
-            Self::Dashboard(snap)
+            Self::Dashboard(DashboardViewSnapshot::new(snap, platform))
         }
     }
 }
@@ -75,7 +79,7 @@ fn lock_engine(engine: &Mutex<UsageEngine>) -> MutexGuard<'_, UsageEngine> {
 }
 
 /// 向目标窗口推送更新：菜单栏面板直接接收轻量 `TraySnapshot`，
-/// 主窗口仅接收 `revision` 版本号并自行通过 `ipc://` 拉取，避免 `evaluateJavaScript` 反复注入兆字节 JSON
+/// 主窗口收到版本号后，通过 `ipc://` 拉取汇总和当前平台明细
 fn emit_snapshot(app: &AppHandle, label: &str, snap: &DashboardSnapshot) {
     if label == TRAY_WINDOW_LABEL {
         let _ = app.emit_to(label, EVENT_USAGE_UPDATED, TraySnapshot::from(snap));
@@ -121,6 +125,7 @@ async fn get_snapshot(
     app: AppHandle,
     state: State<'_, AppState>,
     window: WebviewWindow,
+    platform: Option<DetailPlatform>,
 ) -> Result<WindowSnapshot, String> {
     let engine = Arc::clone(&state.engine);
     let (snap, initialized_now) = tauri::async_runtime::spawn_blocking(move || {
@@ -135,7 +140,7 @@ async fn get_snapshot(
     if initialized_now {
         update_tray(&app, &snap);
     }
-    Ok(WindowSnapshot::for_window(snap, &window))
+    Ok(WindowSnapshot::for_window(snap, &window, platform))
 }
 
 #[tauri::command]
@@ -143,6 +148,7 @@ async fn refresh_now(
     app: AppHandle,
     state: State<'_, AppState>,
     window: WebviewWindow,
+    platform: Option<DetailPlatform>,
 ) -> Result<WindowSnapshot, String> {
     let engine = Arc::clone(&state.engine);
     let snap = tauri::async_runtime::spawn_blocking(move || {
@@ -152,7 +158,7 @@ async fn refresh_now(
     .await
     .map_err(|e| e.to_string())?;
     publish_snapshot(&app, &snap);
-    Ok(WindowSnapshot::for_window(snap, &window))
+    Ok(WindowSnapshot::for_window(snap, &window, platform))
 }
 
 #[tauri::command]
@@ -160,7 +166,8 @@ async fn save_pricing(
     app: AppHandle,
     state: State<'_, AppState>,
     pricing: PricingTable,
-) -> Result<DashboardSnapshot, String> {
+    platform: Option<DetailPlatform>,
+) -> Result<DashboardViewSnapshot, String> {
     let engine = Arc::clone(&state.engine);
     let snap = tauri::async_runtime::spawn_blocking(move || {
         let clean = pricing.sanitized();
@@ -172,14 +179,15 @@ async fn save_pricing(
     .await
     .map_err(|e| e.to_string())??;
     publish_snapshot(&app, &snap);
-    Ok(snap)
+    Ok(DashboardViewSnapshot::new(snap, platform))
 }
 
 #[tauri::command]
 async fn reset_pricing(
     app: AppHandle,
     state: State<'_, AppState>,
-) -> Result<DashboardSnapshot, String> {
+    platform: Option<DetailPlatform>,
+) -> Result<DashboardViewSnapshot, String> {
     let engine = Arc::clone(&state.engine);
     let snap = tauri::async_runtime::spawn_blocking(move || {
         let default_table = PricingTable::default_table();
@@ -191,7 +199,7 @@ async fn reset_pricing(
     .await
     .map_err(|e| e.to_string())??;
     publish_snapshot(&app, &snap);
-    Ok(snap)
+    Ok(DashboardViewSnapshot::new(snap, platform))
 }
 
 /// 在同一把锁内完成偏好的读取、修改、落盘与内存更新，避免托盘菜单与设置抽屉并发保存时互相覆盖
@@ -217,6 +225,7 @@ async fn save_preferences(
     state: State<'_, AppState>,
     patch: PreferencesPatch,
     window: WebviewWindow,
+    platform: Option<DetailPlatform>,
 ) -> Result<WindowSnapshot, String> {
     let engine = Arc::clone(&state.engine);
     let snap = tauri::async_runtime::spawn_blocking(move || {
@@ -227,7 +236,7 @@ async fn save_preferences(
     .await
     .map_err(|e| e.to_string())??;
     publish_snapshot(&app, &snap);
-    Ok(WindowSnapshot::for_window(snap, &window))
+    Ok(WindowSnapshot::for_window(snap, &window, platform))
 }
 
 #[tauri::command]
@@ -513,6 +522,10 @@ fn update_tray(app: &AppHandle, snap: &DashboardSnapshot) {
 }
 
 pub fn run() {
+    // mimalloc v2 的绑定未导出 mi_option_purge_delay，编号来自 mimalloc.h。
+    const PURGE_DELAY: libmimalloc_sys::mi_option_t = 15;
+    // 在启动采集线程前将空闲页回收延迟设为 3 毫秒，降低并行冷扫描峰值。
+    unsafe { libmimalloc_sys::mi_option_set(PURGE_DELAY, 3) };
     collectors::common::init_sqlite_allocator();
     let engine = Arc::new(Mutex::new(UsageEngine::new()));
     let last_tray_blur = Arc::new(Mutex::new(None::<Instant>));

@@ -1,5 +1,5 @@
 import { useMemo } from "react";
-import { DashboardSnapshot, RangeKey } from "../types";
+import { CodexDetail, RangeKey } from "../types";
 import {
   addDaysIso,
   fmtDurationShort,
@@ -33,13 +33,12 @@ import { TipCard, useTip } from "../components/Tooltip";
 type TokMode = "all" | "in" | "cr" | "out" | "reason";
 
 export function CodexView({
-  data,
+  detail: D,
   onOpenModels,
 }: {
-  data: DashboardSnapshot;
+  detail: CodexDetail;
   onOpenModels: (range: RangeKey) => void;
 }) {
-  const D = data.codex;
   const st = useAgentDetailState<TokMode>(D.day_count, "all");
   const tip = useTip();
 

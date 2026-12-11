@@ -1,5 +1,5 @@
 use crate::pricing::{AppPreferences, PricingTable};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
@@ -59,7 +59,7 @@ impl<T> PlatformMap<T> {
     }
 }
 
-/// 应用全量快照：各平台统一通信载体
+/// 采集引擎的完整快照
 #[derive(Debug, Clone, Serialize)]
 pub struct DashboardSnapshot {
     /// 快照版本号，每次重新汇总或修改偏好时递增；前端据此丢弃晚到的旧快照
@@ -77,6 +77,76 @@ pub struct DashboardSnapshot {
     pub kimi: Arc<ThinkingAgentDetail>,
     pub minimax: Arc<ThinkingAgentDetail>,
     pub zcode: Arc<ZcodeDetail>,
+}
+
+#[derive(Clone, Copy, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum DetailPlatform {
+    Antigravity,
+    Claude,
+    Codex,
+    Dsh,
+    Grok,
+    Kimi,
+    Minimax,
+    Zcode,
+}
+
+#[derive(Serialize)]
+#[serde(tag = "platform", content = "data", rename_all = "lowercase")]
+enum DashboardDetail {
+    Antigravity(Arc<AntigravityDetail>),
+    Claude(Arc<ClaudeDetail>),
+    Codex(Arc<CodexDetail>),
+    Dsh(Arc<DshDetail>),
+    Grok(Arc<ThinkingAgentDetail>),
+    Kimi(Arc<ThinkingAgentDetail>),
+    Minimax(Arc<ThinkingAgentDetail>),
+    Zcode(Arc<ZcodeDetail>),
+}
+
+#[derive(Serialize)]
+pub struct DashboardOverview {
+    revision: u64,
+    generated_at: String,
+    pricing: PricingTable,
+    preferences: AppPreferences,
+    live: Arc<LiveTelemetry>,
+    summary: Arc<SummaryData>,
+}
+
+#[derive(Serialize)]
+pub struct DashboardViewSnapshot {
+    overview: DashboardOverview,
+    detail: Option<DashboardDetail>,
+}
+
+impl DashboardViewSnapshot {
+    pub fn new(snap: DashboardSnapshot, platform: Option<DetailPlatform>) -> Self {
+        let detail = platform.map(|platform| match platform {
+            DetailPlatform::Antigravity => {
+                DashboardDetail::Antigravity(Arc::clone(&snap.antigravity))
+            }
+            DetailPlatform::Claude => DashboardDetail::Claude(Arc::clone(&snap.claude)),
+            DetailPlatform::Codex => DashboardDetail::Codex(Arc::clone(&snap.codex)),
+            DetailPlatform::Dsh => DashboardDetail::Dsh(Arc::clone(&snap.dsh)),
+            DetailPlatform::Grok => DashboardDetail::Grok(Arc::clone(&snap.grok)),
+            DetailPlatform::Kimi => DashboardDetail::Kimi(Arc::clone(&snap.kimi)),
+            DetailPlatform::Minimax => DashboardDetail::Minimax(Arc::clone(&snap.minimax)),
+            DetailPlatform::Zcode => DashboardDetail::Zcode(Arc::clone(&snap.zcode)),
+        });
+        Self {
+            overview: DashboardOverview {
+                revision: snap.revision,
+                generated_at: snap.generated_at,
+                pricing: snap.pricing,
+                preferences: snap.preferences,
+                live: snap.live,
+                summary: snap.summary,
+            },
+            detail,
+        }
+    }
 }
 
 /// 菜单栏面板仅展示已汇总的今日用量与偏好。

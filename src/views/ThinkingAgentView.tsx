@@ -1,5 +1,5 @@
 import { useMemo } from "react";
-import { DashboardSnapshot, RangeKey } from "../types";
+import { ThinkingAgentDetail, RangeKey } from "../types";
 import {
   addDaysIso,
   fmtDurationShort,
@@ -44,14 +44,13 @@ const ORPHAN_PROJECT: Record<ThinkingPlatform, string> = {
 /** Grok Build、Kimi Code 与 MiniMax Code 共用的专项页：三家明细结构一致，按模型与思考强度分析 */
 export function ThinkingAgentView({
   platform,
-  data,
+  detail: D,
   onOpenModels,
 }: {
   platform: ThinkingPlatform;
-  data: DashboardSnapshot;
+  detail: ThinkingAgentDetail;
   onOpenModels: (range: RangeKey) => void;
 }) {
-  const D = data[platform];
   const meta = PLATFORM_META[platform];
   const orphanProject = ORPHAN_PROJECT[platform];
   const st = useAgentDetailState<TokMode>(D.day_count, "all");

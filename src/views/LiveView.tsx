@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { ArrowRight } from "lucide-react";
-import { DashboardSnapshot, PlatformFilter, PlatformId } from "../types";
+import { DashboardOverview, PlatformFilter, PlatformId } from "../types";
 import {
   fmtInt,
   fmtLatency,
@@ -25,7 +25,7 @@ import { ChartBin, StackedBarChart } from "../components/StackedBarChart";
 type Metric = "tok" | "cost" | "n";
 
 interface LiveViewProps {
-  data: DashboardSnapshot;
+  data: DashboardOverview;
   onNavigate: (view: string) => void;
 }
 

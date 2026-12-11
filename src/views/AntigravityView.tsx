@@ -1,5 +1,5 @@
 import { useMemo } from "react";
-import { DashboardSnapshot, RangeKey } from "../types";
+import { AntigravityDetail, RangeKey } from "../types";
 import {
   addDaysIso,
   fmtDurationShort,
@@ -33,13 +33,12 @@ import { TipCard, useTip } from "../components/Tooltip";
 type TokMode = "all" | "in" | "cr" | "out";
 
 export function AntigravityView({
-  data,
+  detail: D,
   onOpenModels,
 }: {
-  data: DashboardSnapshot;
+  detail: AntigravityDetail;
   onOpenModels: (range: RangeKey) => void;
 }) {
-  const D = data.antigravity;
   const st = useAgentDetailState<TokMode>(D.day_count, "all");
   const tip = useTip();
 

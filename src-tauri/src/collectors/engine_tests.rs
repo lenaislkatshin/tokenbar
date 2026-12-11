@@ -2,7 +2,9 @@
 
 use super::antigravity::fixture::{write_conv, Gen};
 use super::{grok, minimax, zcode, RefreshScope, UsageEngine, PLATFORMS};
-use crate::models::{DashboardSnapshot, PlatformDayBucket, SummaryDailyRow};
+use crate::models::{
+    DashboardSnapshot, DashboardViewSnapshot, DetailPlatform, PlatformDayBucket, SummaryDailyRow,
+};
 use crate::pricing::{AppPreferences, PricingTable};
 use chrono::{Local, TimeZone};
 use rusqlite::{params, Connection};
@@ -403,6 +405,23 @@ fn verify_fixture_home_consistency_and_cache_retention() {
     );
     let snap = engine.refresh(RefreshScope::All);
     assert_snapshot_consistent(&snap);
+
+    let overview = serde_json::to_value(DashboardViewSnapshot::new(snap.clone(), None)).unwrap();
+    let full = serde_json::to_value(&snap).unwrap();
+    assert!(overview["detail"].is_null());
+    let shared = &overview["overview"];
+    for (field, value) in shared.as_object().unwrap() {
+        assert_eq!(value, &full[field], "共用汇总字段 {field}");
+    }
+    for platform in PLATFORMS {
+        let request: DetailPlatform = serde_json::from_value(json!(platform.id)).unwrap();
+        let projected =
+            serde_json::to_value(DashboardViewSnapshot::new(snap.clone(), Some(request))).unwrap();
+        assert_eq!(projected["overview"], *shared);
+        assert_eq!(projected["detail"]["platform"], platform.id);
+        assert_eq!(projected["detail"]["data"], full[platform.id]);
+        assert!(projected["overview"].get(platform.id).is_none());
+    }
 
     let expected_tokens = [
         ("antigravity", 1000 + 4000 + 300 + 100 + 50),

@@ -1,6 +1,6 @@
 import { useMemo, useState } from "react";
 import { ArrowRight } from "lucide-react";
-import { DashboardSnapshot, PlatformFilter, PlatformId, RangeKey } from "../types";
+import { DashboardOverview, PlatformFilter, PlatformId, RangeKey } from "../types";
 import {
   aggregateDailyToMonthly,
   aggregateDailyToWeekly,
@@ -34,7 +34,7 @@ type TrendMetric = "tok" | "cost" | "n";
 type TopModelMetric = "tok" | "cost";
 
 interface OverviewViewProps {
-  data: DashboardSnapshot;
+  data: DashboardOverview;
   range: RangeKey;
   onRangeChange: (r: RangeKey) => void;
   platform: PlatformFilter;

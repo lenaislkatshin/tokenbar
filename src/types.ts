@@ -489,13 +489,16 @@ export interface ThinkingAgentDetail {
   sessions: ThinkingSessionRow[];
 }
 
-export interface DashboardSnapshot {
+export interface DashboardOverview {
   revision: number;
   generated_at: string;
   pricing: PricingTable;
   preferences: AppPreferences;
   live: LiveTelemetry;
   summary: SummaryData;
+}
+
+interface PlatformDetails {
   antigravity: AntigravityDetail;
   claude: ClaudeDetail;
   codex: CodexDetail;
@@ -504,6 +507,11 @@ export interface DashboardSnapshot {
   kimi: ThinkingAgentDetail;
   minimax: ThinkingAgentDetail;
   zcode: ZcodeDetail;
+}
+
+export interface DashboardViewSnapshot {
+  overview: DashboardOverview;
+  detail: { [P in PlatformId]: { platform: P; data: PlatformDetails[P] } }[PlatformId] | null;
 }
 
 export interface TraySnapshot {

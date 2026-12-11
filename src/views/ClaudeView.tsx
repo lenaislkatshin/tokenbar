@@ -1,5 +1,5 @@
 import { useMemo } from "react";
-import { DashboardSnapshot, RangeKey } from "../types";
+import { ClaudeDetail, RangeKey } from "../types";
 import {
   addDaysIso,
   fmtDurationShort,
@@ -33,13 +33,12 @@ import { TipCard, useTip } from "../components/Tooltip";
 type TokMode = "all" | "in" | "cr" | "cw" | "out";
 
 export function ClaudeView({
-  data,
+  detail: D,
   onOpenModels,
 }: {
-  data: DashboardSnapshot;
+  detail: ClaudeDetail;
   onOpenModels: (range: RangeKey) => void;
 }) {
-  const D = data.claude;
   const st = useAgentDetailState<TokMode>(D.day_count, "all");
   const tip = useTip();
 

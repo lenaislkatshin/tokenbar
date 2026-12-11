@@ -1,5 +1,5 @@
 import { useMemo } from "react";
-import { DashboardSnapshot, RangeKey } from "../types";
+import { DshDetail, RangeKey } from "../types";
 import {
   addDaysIso,
   calcTps,
@@ -36,13 +36,12 @@ import { TipCard, TipRowItem, useTip } from "../components/Tooltip";
 type TokMode = "all" | "in" | "cr" | "out";
 
 export function DshView({
-  data,
+  detail: D,
   onOpenModels,
 }: {
-  data: DashboardSnapshot;
+  detail: DshDetail;
   onOpenModels: (range: RangeKey) => void;
 }) {
-  const D = data.dsh;
   const st = useAgentDetailState<TokMode>(D.day_count, "all");
   const tip = useTip();
 

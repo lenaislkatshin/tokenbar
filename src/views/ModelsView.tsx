@@ -1,6 +1,6 @@
 import { useCallback, useMemo, useState } from "react";
 import { ArrowDown, ArrowUp } from "lucide-react";
-import { DashboardSnapshot, PlatformFilter, RangeKey, SummaryModelRow } from "../types";
+import { DashboardOverview, PlatformFilter, RangeKey, SummaryModelRow } from "../types";
 import {
   calcTps,
   compareNullableNum,
@@ -39,7 +39,7 @@ type RankMetric = "tokens" | "cost" | "n" | "tps";
 export type ModelsViewMode = "rank" | "table";
 
 interface ModelsViewProps {
-  data: DashboardSnapshot;
+  data: DashboardOverview;
   range: RangeKey;
   onRangeChange: (r: RangeKey) => void;
   platform: PlatformFilter;

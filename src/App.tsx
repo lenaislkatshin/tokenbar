@@ -8,7 +8,7 @@ import {
 } from "@tauri-apps/plugin-autostart";
 import { Moon, RefreshCw, Settings, Sun } from "lucide-react";
 import {
-  DashboardSnapshot,
+  DashboardViewSnapshot,
   PlatformFilter,
   PlatformId,
   PreferencesPatch,
@@ -39,18 +39,7 @@ import { DshView } from "./views/DshView";
 import { ThinkingAgentView } from "./views/ThinkingAgentView";
 import { SettingsModal } from "./views/SettingsModal";
 
-type NavView =
-  | "overview"
-  | "live"
-  | "models"
-  | "antigravity"
-  | "claude"
-  | "codex"
-  | "dsh"
-  | "grok"
-  | "kimi"
-  | "minimax"
-  | "zcode";
+type NavView = "overview" | "live" | "models" | PlatformId;
 
 const BASE_SHORTCUTS: Record<string, NavView> = {
   "1": "overview",
@@ -81,7 +70,9 @@ function readInitialView(): NavView {
 }
 
 export function App() {
-  const [data, setData] = useState<DashboardSnapshot | null>(null);
+  const [snapshot, setSnapshot] = useState<DashboardViewSnapshot | null>(null);
+  const data = snapshot?.overview;
+  const detail = snapshot?.detail;
   const [error, setError] = useState<string>("");
   const [view, setView] = useState<NavView>(readInitialView);
   const [range, setRange] = useState<RangeKey>("all");
@@ -100,9 +91,15 @@ export function App() {
   const mainCanvasRef = useRef<HTMLElement | null>(null);
   const navBtnRefs = useRef<Record<string, HTMLButtonElement | null>>({});
   const navMeasuredRef = useRef(false);
-  const revisionRef = useRef(-1);
-  const notifiedRevisionRef = useRef(-1);
-  const pullInFlightRef = useRef(false);
+  const dashboard = useRef({
+    platform: null as PlatformId | null,
+    loadedPlatform: null as PlatformId | null,
+    revision: -1,
+    notifiedRevision: -1,
+    listening: false,
+    pulling: false,
+    commandsInFlight: 0,
+  });
   const [navPill, setNavPill] = useState<{
     top: number;
     height: number;
@@ -118,22 +115,90 @@ export function App() {
   const isDark = theme === "dark" || (theme === "system" && systemDark);
   const tip = useTip();
 
-  // 命令返回与实时推送可能乱序到达，只接受版本号严格递增的快照；仅接受新快照时清除刷新报错
-  const acceptSnapshot = useCallback((snap: DashboardSnapshot) => {
-    if (snap.revision <= revisionRef.current) return;
-    revisionRef.current = snap.revision;
-    setData(snap);
+  const acceptSnapshot = useCallback((snap: DashboardViewSnapshot) => {
+    const state = dashboard.current;
+    const { revision } = snap.overview;
+    const detail = snap.detail?.platform === state.platform ? snap.detail : null;
+    // 切页会在同一版本请求另一份明细，迟到响应只能补充当前页的数据。
+    if (revision < state.revision) return;
+    if (revision === state.revision && (!detail || detail.platform === state.loadedPlatform))
+      return;
+    state.revision = revision;
+    state.loadedPlatform = detail?.platform ?? null;
+    setSnapshot({ overview: snap.overview, detail });
     setError("");
   }, []);
+
+  const pullLatest = useCallback(async () => {
+    const state = dashboard.current;
+    if (state.pulling) return;
+    state.pulling = true;
+    try {
+      while (
+        state.listening &&
+        !document.hidden &&
+        !state.commandsInFlight &&
+        (state.revision < 0 ||
+          state.revision < state.notifiedRevision ||
+          state.platform !== state.loadedPlatform)
+      ) {
+        const platform = state.platform;
+        try {
+          acceptSnapshot(await invoke<DashboardViewSnapshot>("get_snapshot", { platform }));
+        } catch (err) {
+          if (state.platform === platform) {
+            setError(String(err));
+            break;
+          }
+        }
+      }
+    } finally {
+      state.pulling = false;
+    }
+  }, [acceptSnapshot]);
+
+  const runDashboardCommand = useCallback(
+    async (
+      command: "refresh_now" | "save_preferences" | "save_pricing" | "reset_pricing",
+      args?: Record<string, unknown>
+    ) => {
+      const state = dashboard.current;
+      state.commandsInFlight++;
+      try {
+        const snap = await invoke<DashboardViewSnapshot>(command, {
+          ...args,
+          platform: state.platform,
+        });
+        acceptSnapshot(snap);
+        return snap.overview;
+      } finally {
+        state.commandsInFlight--;
+        pullLatest();
+      }
+    },
+    [acceptSnapshot, pullLatest]
+  );
+
   const enabledPlatforms = useMemo(
     () => resolveEnabledPlatforms(data?.preferences.enabled_platforms),
     [data?.preferences.enabled_platforms]
   );
   const isPlatformView = view !== "overview" && view !== "live" && view !== "models";
-  const effectiveView: NavView =
-    isPlatformView && !enabledPlatforms.includes(view) ? "overview" : view;
+  const requestedPlatform = isPlatformView && enabledPlatforms.includes(view) ? view : null;
+  const effectiveView: NavView = isPlatformView ? (requestedPlatform ?? "overview") : view;
+  const loadingDetail = requestedPlatform !== null && detail?.platform !== requestedPlatform;
   const effectivePlatform: PlatformFilter =
     platform !== "all" && !enabledPlatforms.includes(platform) ? "all" : platform;
+
+  useLayoutEffect(() => {
+    const state = dashboard.current;
+    state.platform = requestedPlatform;
+    if (state.loadedPlatform && state.loadedPlatform !== requestedPlatform) {
+      state.loadedPlatform = null;
+      setSnapshot((prev) => prev && { overview: prev.overview, detail: null });
+    }
+    pullLatest();
+  }, [pullLatest, requestedPlatform]);
 
   useEffect(() => {
     mainCanvasRef.current?.scrollTo({ top: 0 });
@@ -177,36 +242,7 @@ export function App() {
 
   useEffect(() => {
     let active = true;
-
-    const pullLatest = () => {
-      if (!active || document.hidden || pullInFlightRef.current) return;
-      if (revisionRef.current >= 0 && notifiedRevisionRef.current <= revisionRef.current) {
-        return;
-      }
-      pullInFlightRef.current = true;
-      let succeeded = false;
-      invoke<DashboardSnapshot>("get_snapshot")
-        .then((snap) => {
-          succeeded = true;
-          if (active) acceptSnapshot(snap);
-        })
-        .catch((err) => {
-          if (active) setError(String(err));
-        })
-        .finally(() => {
-          pullInFlightRef.current = false;
-          if (
-            succeeded &&
-            active &&
-            !document.hidden &&
-            notifiedRevisionRef.current > revisionRef.current
-          ) {
-            pullLatest();
-          }
-        });
-    };
-
-    pullLatest();
+    const state = dashboard.current;
 
     isAutostartEnabled()
       .then((v) => {
@@ -214,14 +250,17 @@ export function App() {
       })
       .catch(() => {});
 
-    // 后端对主窗口仅推送轻量版本号，前端按需通过 ipc:// 拉取完整快照
     const unlistenPromise = listen<number>("usage-updated", (event) => {
       if (!active) return;
-      if (typeof event.payload === "number" && event.payload > notifiedRevisionRef.current) {
-        notifiedRevisionRef.current = event.payload;
-      }
+      state.notifiedRevision = Math.max(state.notifiedRevision, event.payload);
       pullLatest();
     });
+    const startPulling = () => {
+      if (!active) return;
+      state.listening = true;
+      pullLatest();
+    };
+    void unlistenPromise.then(startPulling, startPulling);
 
     const onVisible = () => {
       if (!document.hidden) pullLatest();
@@ -238,24 +277,27 @@ export function App() {
 
     return () => {
       active = false;
+      state.listening = false;
       document.removeEventListener("visibilitychange", onVisible);
-      unlistenPromise.then((fn) => fn());
+      void unlistenPromise.then(
+        (fn) => fn(),
+        () => {}
+      );
       unlistenNavPromise.then((fn) => fn());
     };
-  }, [acceptSnapshot]);
+  }, [pullLatest]);
 
   const handleManualRefresh = useCallback(async () => {
     if (refreshing) return;
     setRefreshing(true);
     try {
-      const snap = await invoke<DashboardSnapshot>("refresh_now");
-      acceptSnapshot(snap);
+      await runDashboardCommand("refresh_now");
     } catch (e) {
       setError(String(e));
     } finally {
       setRefreshing(false);
     }
-  }, [refreshing, acceptSnapshot]);
+  }, [refreshing, runDashboardCommand]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -303,19 +345,16 @@ export function App() {
   };
 
   const handleSavePreferences = async (patch: PreferencesPatch) => {
-    const snap = await invoke<DashboardSnapshot>("save_preferences", { patch });
-    acceptSnapshot(snap);
+    await runDashboardCommand("save_preferences", { patch });
   };
 
   const handleSavePricing = async (pricing: PricingTable) => {
-    const snap = await invoke<DashboardSnapshot>("save_pricing", { pricing });
-    acceptSnapshot(snap);
+    const snap = await runDashboardCommand("save_pricing", { pricing });
     return snap.pricing;
   };
 
   const handleResetPricing = async () => {
-    const snap = await invoke<DashboardSnapshot>("reset_pricing");
-    acceptSnapshot(snap);
+    const snap = await runDashboardCommand("reset_pricing");
     return snap.pricing;
   };
 
@@ -522,7 +561,7 @@ export function App() {
         </header>
 
         <main className="main-canvas" ref={mainCanvasRef}>
-          {error && !data ? (
+          {error && (!data || loadingDetail) ? (
             <div style={{ maxWidth: 420, margin: "120px auto", textAlign: "center" }}>
               <div style={{ fontWeight: 600, marginBottom: 8 }}>无法读取本地会话记录</div>
               <div className="text-muted" style={{ fontSize: 13, marginBottom: 16 }}>
@@ -532,7 +571,7 @@ export function App() {
                 重新扫描
               </button>
             </div>
-          ) : !data ? (
+          ) : !data || loadingDetail ? (
             <div
               className="text-muted"
               style={{
@@ -546,7 +585,7 @@ export function App() {
             >
               <RefreshCw size={18} className="spin" />
               <div className="text-ink2" style={{ fontSize: 13 }}>
-                正在读取本地记录…
+                {data ? "正在读取平台明细…" : "正在读取本地记录…"}
               </div>
             </div>
           ) : (
@@ -575,44 +614,33 @@ export function App() {
                   onViewModeChange={setModelsViewMode}
                 />
               )}
-              {effectiveView === "antigravity" && (
+              {effectiveView === "antigravity" && detail?.platform === "antigravity" && (
                 <AntigravityView
-                  data={data}
+                  detail={detail.data}
                   onOpenModels={(r) => openModelsFor("antigravity", r)}
                 />
               )}
-              {effectiveView === "claude" && (
-                <ClaudeView data={data} onOpenModels={(r) => openModelsFor("claude", r)} />
+              {effectiveView === "claude" && detail?.platform === "claude" && (
+                <ClaudeView detail={detail.data} onOpenModels={(r) => openModelsFor("claude", r)} />
               )}
-              {effectiveView === "codex" && (
-                <CodexView data={data} onOpenModels={(r) => openModelsFor("codex", r)} />
+              {effectiveView === "codex" && detail?.platform === "codex" && (
+                <CodexView detail={detail.data} onOpenModels={(r) => openModelsFor("codex", r)} />
               )}
-              {effectiveView === "dsh" && (
-                <DshView data={data} onOpenModels={(r) => openModelsFor("dsh", r)} />
+              {effectiveView === "dsh" && detail?.platform === "dsh" && (
+                <DshView detail={detail.data} onOpenModels={(r) => openModelsFor("dsh", r)} />
               )}
-              {effectiveView === "grok" && (
-                <ThinkingAgentView
-                  platform="grok"
-                  data={data}
-                  onOpenModels={(r) => openModelsFor("grok", r)}
-                />
-              )}
-              {effectiveView === "kimi" && (
-                <ThinkingAgentView
-                  platform="kimi"
-                  data={data}
-                  onOpenModels={(r) => openModelsFor("kimi", r)}
-                />
-              )}
-              {effectiveView === "minimax" && (
-                <ThinkingAgentView
-                  platform="minimax"
-                  data={data}
-                  onOpenModels={(r) => openModelsFor("minimax", r)}
-                />
-              )}
-              {effectiveView === "zcode" && (
-                <ZcodeView data={data} onOpenModels={(r) => openModelsFor("zcode", r)} />
+              {(detail?.platform === "grok" ||
+                detail?.platform === "kimi" ||
+                detail?.platform === "minimax") &&
+                effectiveView === detail.platform && (
+                  <ThinkingAgentView
+                    platform={detail.platform}
+                    detail={detail.data}
+                    onOpenModels={(r) => openModelsFor(detail.platform, r)}
+                  />
+                )}
+              {effectiveView === "zcode" && detail?.platform === "zcode" && (
+                <ZcodeView detail={detail.data} onOpenModels={(r) => openModelsFor("zcode", r)} />
               )}
             </div>
           )}
