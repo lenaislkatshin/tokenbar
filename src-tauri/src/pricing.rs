@@ -6,7 +6,7 @@ use std::fs;
 use std::path::PathBuf;
 
 pub const APP_IDENTIFIER: &str = "com.tokenbar.desktop";
-pub const PRICING_CHECKED_ON: &str = "2026-12-07";
+pub const PRICING_CHECKED_ON: &str = "2026-12-11";
 pub const CLAUDE_HAIKU_LONG_CTX: u64 = 100_000;
 /// xAI 长上下文阈值：单次请求提示 Token（含缓存读）达到该值时整次请求按长上下文单价计费
 pub const GROK_LONG_CTX: u64 = 200_000;
@@ -370,6 +370,15 @@ impl PricingTable {
                 input: 1.5,
                 cache_read: 0.075,
                 output: 7.5,
+            },
+        );
+        // Gemini 3.8 Flash 官方推广期单价（截至 2026-12-31；2027-01-01 起标准价为 $1.50/$0.15/$7.50）
+        gemini.insert(
+            "Gemini 3.8 Flash".into(),
+            StandardRate {
+                input: 0.75,
+                cache_read: 0.075,
+                output: 3.75,
             },
         );
 
@@ -942,6 +951,14 @@ mod tests {
         assert!((carbon.c_cr - 0.20).abs() < 1e-9);
         assert!((carbon.c_out - 20.0).abs() < 1e-9);
         assert!((carbon.cache_saved - 3.80).abs() < 1e-9);
+
+        let flash38 = tbl
+            .antigravity_cost("Gemini 3.8 Flash", 1_000_000, 1_000_000, 1_000_000)
+            .unwrap();
+        assert!((flash38.c_in - 0.75).abs() < 1e-9);
+        assert!((flash38.c_cr - 0.075).abs() < 1e-9);
+        assert!((flash38.c_out - 3.75).abs() < 1e-9);
+        assert!((flash38.cache_saved - 0.675).abs() < 1e-9);
 
         // Antigravity 复用 Claude 单价表无需堆分配
         let ag_claude = tbl
