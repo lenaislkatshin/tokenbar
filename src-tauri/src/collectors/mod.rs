@@ -5,6 +5,7 @@ pub mod common;
 pub mod dsh;
 #[cfg(test)]
 mod engine_tests;
+mod file_cache;
 pub mod grok;
 pub mod kimi;
 mod log_json;
@@ -22,6 +23,7 @@ use common::{
     calc_live_tps, home_dir, release_unused_memory, round4, valid_agg_duration_ms, valid_ttft_ms,
     MAX_DURATION_MS, MIN_DURATION_MS,
 };
+use file_cache::FileCache;
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BinaryHeap, HashMap};
@@ -320,9 +322,9 @@ impl PlatformSummaryBuilder {
 }
 
 pub struct UsageEngine {
-    ag_cache: HashMap<PathBuf, antigravity::ParsedAgConv>,
-    cx_cache: HashMap<PathBuf, codex::ParsedCodexFile>,
-    cl_cache: HashMap<PathBuf, claude::ParsedClaudeFile>,
+    ag_cache: FileCache<antigravity::AgCacheMeta, antigravity::ParsedAgConv>,
+    cx_cache: FileCache<common::FileSig, codex::ParsedCodexFile>,
+    cl_cache: FileCache<common::FileSig, claude::ParsedClaudeFile>,
     zc_cache: Option<zcode::ParsedZcodeDb>,
     dsh_cache: HashMap<PathBuf, dsh::ParsedDshFile>,
     gk_cache: HashMap<PathBuf, grok::ParsedGrokSession>,
@@ -363,9 +365,9 @@ impl UsageEngine {
 
     pub fn with_config(home: PathBuf, pricing: PricingTable, preferences: AppPreferences) -> Self {
         Self {
-            ag_cache: HashMap::new(),
-            cx_cache: HashMap::new(),
-            cl_cache: HashMap::new(),
+            ag_cache: FileCache::default(),
+            cx_cache: FileCache::default(),
+            cl_cache: FileCache::default(),
             zc_cache: None,
             dsh_cache: HashMap::new(),
             gk_cache: HashMap::new(),
@@ -407,8 +409,14 @@ impl UsageEngine {
     /// 因 SQLite 降级读取而需要稍后重读的平台：缓存为降级结果，或为降级期间保留的上一次完整结果
     pub fn stale_platforms(&self) -> Vec<String> {
         let mut out = Vec::new();
-        if self.ag_cache.values().any(|c| c.stale) {
+        if self.ag_cache.has_read_failure() || self.ag_cache.metadata().any(|c| c.stale) {
             out.push("antigravity".to_string());
+        }
+        if self.cx_cache.has_read_failure() {
+            out.push("codex".to_string());
+        }
+        if self.cl_cache.has_read_failure() {
+            out.push("claude".to_string());
         }
         if self.mm_cache.as_ref().is_some_and(|c| c.stale) {
             out.push("minimax".to_string());

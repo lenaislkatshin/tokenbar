@@ -4,6 +4,7 @@ use super::common::{
     valid_agg_duration_ms, FileSig, Key128, LocalClock, OptKey128, StrPool, TextLines,
     READ_BUF_BYTES,
 };
+use super::file_cache::FileCache;
 use super::log_json::LogJson::{self, Array, Object, Value};
 use super::{PlatformSummary, PlatformSummaryBuilder, UnifiedEvent};
 use crate::models::{ClaudeDetail, ClaudeSessionRow, ClaudeUsageRow};
@@ -11,7 +12,8 @@ use crate::pricing::{CostBreakdown, PricingTable};
 use chrono::{DateTime, Local, NaiveDate, TimeZone, Timelike};
 use rayon::prelude::*;
 use rustc_hash::{FxHashMap, FxHashSet};
-use std::collections::{BTreeMap, HashMap, HashSet};
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, HashSet};
 use std::fs::File;
 use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom, Take};
 use std::path::{Path, PathBuf};
@@ -82,7 +84,7 @@ const FLAG_PROMPT: u8 = 1 << 0;
 const FLAG_IMAGE: u8 = 1 << 1;
 const FLAG_INTERRUPT: u8 = 1 << 2;
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
 struct ClaudeIterRec {
     model: u32,
     input: u64,
@@ -93,14 +95,14 @@ struct ClaudeIterRec {
 }
 
 /// 计入按日运行事件的 system 记录子类型
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ClaudeSystemEvent {
     ApiError,
     CompactBoundary,
     RefusalFallback,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 struct ClaudeTitleRec {
     uuid: OptKey128,
     session: u32,
@@ -108,7 +110,7 @@ struct ClaudeTitleRec {
     title: Box<str>,
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
 struct ClaudeSystemRec {
     uuid: OptKey128,
     ts_ms: i64,
@@ -116,7 +118,7 @@ struct ClaudeSystemRec {
 }
 
 /// 仅记录会影响会话首工作目录判断的 `(session, cwd)` 首次出现
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
 struct SessionFirstCwd {
     uuid: OptKey128,
     session: u32,
@@ -125,7 +127,7 @@ struct SessionFirstCwd {
 }
 
 /// 包含提问、中断或代码行变更的 user 记录（同时计入活跃时长）
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
 struct ClaudeUserEventRec {
     uuid: OptKey128,
     ts_ms: i64,
@@ -138,7 +140,7 @@ struct ClaudeUserEventRec {
 }
 
 /// 纯活跃度采样（普通 tool_result 与无工具调用的 assistant 记录）
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
 struct ClaudeActivityRec {
     uuid: OptKey128,
     ts_sec: i64,
@@ -147,7 +149,7 @@ struct ClaudeActivityRec {
 }
 
 /// 带工具调用的 assistant 记录（`cwd != NO_STR` 时同时计入活跃时长）
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
 struct ClaudeToolBatch {
     uuid: OptKey128,
     ts_ms: i64,
@@ -158,7 +160,7 @@ struct ClaudeToolBatch {
 }
 
 /// 文件内按 `dedup_key` 合并终帧后的紧凑用量记录，迭代列表扁平存放在 `iters` 中
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
 struct ClaudeUsageRec {
     dedup_key: Key128,
     ts_ms: i64,
@@ -173,7 +175,7 @@ struct ClaudeUsageRec {
 
 /// 单文件解析后的紧凑列式缓存：文件内字符串表扁平存放在连续 `str_buf` 中并按 `u32` 索引共享，
 /// 流式分片在解析阶段即按 `dedup_key` 合并，大幅降低常驻内存与堆分配次数
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 struct ClaudeFileData {
     str_buf: String,
     str_ends: Vec<u32>,
@@ -321,20 +323,20 @@ impl FileStrings {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ParsedClaudeFile {
     pub sig: FileSig,
     data: ClaudeFileData,
     checkpoint: Option<ClaudeCheckpoint>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 struct ClaudeCheckpoint {
     digest: u128,
     state: ClaudeParseState,
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 struct ClaudeParseState {
     requests: FxHashMap<u128, i64>,
     last_input_ts: Option<i64>,
@@ -1036,8 +1038,8 @@ fn parse_claude_lines(
     Ok(data)
 }
 
-pub fn sync_and_aggregate(
-    cache: &mut HashMap<PathBuf, ParsedClaudeFile>,
+pub(super) fn sync_and_aggregate(
+    cache: &mut FileCache<FileSig, ParsedClaudeFile>,
     home: &Path,
     pricing: &PricingTable,
     today: NaiveDate,
@@ -1056,16 +1058,14 @@ pub fn sync_and_aggregate(
     };
     files.sort();
 
-    let prev_len = cache.len();
-    let live_set: HashSet<PathBuf> = files.iter().cloned().collect();
-    cache.retain(|k, _| live_set.contains(k));
-    let removed_any = cache.len() != prev_len;
+    let live_set: HashSet<&Path> = files.iter().map(PathBuf::as_path).collect();
+    let removed_any = cache.retain(|path| live_set.contains(path));
 
     let mut to_parse = Vec::new();
     for p in &files {
         let Some(sig) = file_sig(p) else { continue };
-        if cache.get(p).is_none_or(|e| e.sig != sig) {
-            to_parse.push((p.clone(), sig, cache.remove(p)));
+        if cache.current_metadata(p) != Some(&sig) {
+            to_parse.push((p.clone(), sig, cache.take(p)));
         }
     }
 
@@ -1083,14 +1083,22 @@ pub fn sync_and_aggregate(
             .collect();
         for (p, item) in parsed {
             if let Some(f) = item {
-                cache.insert(p, f);
+                cache.insert(p, f.sig.clone(), f);
             }
         }
     }
 
     // 跨文件去重（uuid、请求 ID）以文件路径顺序为准，先出现者生效
-    let ordered: Vec<&ParsedClaudeFile> = files.iter().filter_map(|p| cache.get(p)).collect();
-    Some(aggregate(&ordered, home, pricing, today))
+    let cached = files
+        .iter()
+        .filter_map(|path| cache.get(path).transpose())
+        .collect::<Result<Vec<_>, _>>()
+        .ok()?;
+    let ordered: Vec<_> = cached.iter().map(|file| file.as_ref()).collect();
+    let result = aggregate(&ordered, home, pricing, today);
+    drop(cached);
+    cache.spill_cold(|sig| Some(sig.mtime_ms));
+    Some(result)
 }
 
 /// 会话的项目归属：会话首个工作目录所在的 Git 根为该会话的项目根；

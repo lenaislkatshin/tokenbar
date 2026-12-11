@@ -4,6 +4,7 @@ use super::common::{
     shorten_home, should_replace_db_cache, top_key_stable, valid_agg_duration_ms, valid_ttft_ms,
     DbReadState, OptKey128, ReadonlyDb, StrPool,
 };
+use super::file_cache::FileCache;
 use super::{PlatformSummary, PlatformSummaryBuilder, UnifiedEvent};
 use crate::models::{AgSessionRow, AgUsageRow, AntigravityDetail};
 use crate::pricing::{CostBreakdown, PricingTable};
@@ -11,13 +12,14 @@ use chrono::{DateTime, Local, NaiveDate, TimeZone, Timelike};
 use rayon::prelude::*;
 use rusqlite::Connection;
 use rustc_hash::FxHashSet;
+use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 pub const THINKING_ORDER: [&str; 5] = ["Low", "Medium", "High", "XHigh", "未记录"];
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AgFileSig {
     pub db_mtime_ms: u128,
     pub db_size: u64,
@@ -27,7 +29,7 @@ pub struct AgFileSig {
     pub tx_size: u64,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RawAgGen {
     pub mid: OptKey128,
     pub ts_sec: Option<i64>,
@@ -41,7 +43,7 @@ pub struct RawAgGen {
     pub e2e_ms: Option<u64>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RawAgTranscriptItem {
     pub ts_sec: Option<i64>,
     pub is_user_prompt: bool,
@@ -50,13 +52,18 @@ pub struct RawAgTranscriptItem {
     pub tool_names: Box<[Arc<str>]>,
 }
 
-#[derive(Debug, Clone)]
-pub struct ParsedAgConv {
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub(super) struct AgCacheMeta {
     pub sig: AgFileSig,
     /// 数据来自降级读取，可能缺少 WAL 中的最新写入
     pub degraded: bool,
     /// 待重读：降级读取的结果，或因降级读取而保留的上一次完整结果；即使文件签名未变也需要重读
     pub stale: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub(super) struct ParsedAgConv {
+    meta: AgCacheMeta,
     pub cid: String,
     pub project: String,
     pub title: String,
@@ -64,7 +71,7 @@ pub struct ParsedAgConv {
     pub transcript: Vec<RawAgTranscriptItem>,
 }
 
-impl DbReadState for ParsedAgConv {
+impl DbReadState for AgCacheMeta {
     fn degraded(&self) -> bool {
         self.degraded
     }
@@ -456,9 +463,11 @@ fn parse_single_conv(
     transcript.shrink_to_fit();
 
     Some(ParsedAgConv {
-        sig,
-        degraded,
-        stale: degraded,
+        meta: AgCacheMeta {
+            sig,
+            degraded,
+            stale: degraded,
+        },
         cid,
         project,
         title,
@@ -467,8 +476,8 @@ fn parse_single_conv(
     })
 }
 
-pub fn sync_and_aggregate(
-    cache: &mut HashMap<PathBuf, ParsedAgConv>,
+pub(super) fn sync_and_aggregate(
+    cache: &mut FileCache<AgCacheMeta, ParsedAgConv>,
     home: &Path,
     pricing: &PricingTable,
     today: NaiveDate,
@@ -493,10 +502,8 @@ pub fn sync_and_aggregate(
     let mut removed_any = false;
     let mut to_parse: Vec<(PathBuf, PathBuf, AgFileSig)> = Vec::new();
     if listed_ok {
-        let prev_len = cache.len();
-        let live_set: HashSet<PathBuf> = db_files.iter().cloned().collect();
-        cache.retain(|k, _| live_set.contains(k));
-        removed_any = cache.len() != prev_len;
+        let live_set: HashSet<&Path> = db_files.iter().map(PathBuf::as_path).collect();
+        removed_any = cache.retain(|path| live_set.contains(path));
 
         for db_path in &db_files {
             let cid = db_path
@@ -519,7 +526,7 @@ pub fn sync_and_aggregate(
                 tx_size,
             };
             if cache
-                .get(db_path)
+                .current_metadata(db_path)
                 .is_none_or(|entry| entry.sig != sig || entry.stale)
             {
                 to_parse.push((db_path.clone(), tx_path, sig));
@@ -541,8 +548,8 @@ pub fn sync_and_aggregate(
             .collect();
         for (p, item) in parsed {
             if let Some(conv) = item {
-                if should_replace_db_cache(cache.get_mut(&p), &conv) {
-                    cache.insert(p, conv);
+                if should_replace_db_cache(cache.metadata_mut(&p), &conv.meta) {
+                    cache.insert(p, conv.meta.clone(), conv);
                 }
             }
         }
@@ -596,7 +603,7 @@ pub fn sync_and_aggregate(
     let mut sessions: HashMap<String, SessAcc> = HashMap::new();
 
     for db_path in &db_files {
-        let Some(conv) = cache.get(db_path) else {
+        let Some(conv) = cache.get(db_path).ok()? else {
             continue;
         };
         let cid = conv.cid.clone();
@@ -952,6 +959,10 @@ pub fn sync_and_aggregate(
         sessions: session_rows,
     };
 
+    cache.spill_cold(|meta| {
+        let sig = &meta.sig;
+        (!meta.stale).then_some(sig.db_mtime_ms.max(sig.wal_mtime_ms).max(sig.tx_mtime_ms))
+    });
     Some(AgAggregateResult {
         summary: summary_builder.finish(),
         detail: Arc::new(detail),
@@ -1150,7 +1161,7 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
 
         assert_eq!(conv.cid, "c1");
-        assert!(!conv.degraded && !conv.stale);
+        assert!(!conv.meta.degraded && !conv.meta.stale);
         assert_eq!(conv.project, "~/work/app");
         assert_eq!(conv.gens.len(), 2);
 

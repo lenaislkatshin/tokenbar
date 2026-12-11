@@ -1,8 +1,9 @@
 use super::common::{
     build_ranked_index, compute_active_minutes, day_offset, fallback_session_title, file_sig,
     find_first_day, list_files, read_text_lines, resolve_project_root, round1, round2, round4,
-    top_key_stable, valid_agg_duration_ms, FileSig, OptKey128, StrPool, TextLines,
+    top_key_stable, valid_agg_duration_ms, FileSig, LocalClock, OptKey128, StrPool, TextLines,
 };
+use super::file_cache::FileCache;
 use super::log_json::LogJson::{self, Array, Object, Value};
 use super::{PlatformSummary, PlatformSummaryBuilder, UnifiedEvent};
 use crate::models::{CodexDetail, CodexSessionRow, CodexUsageRow};
@@ -10,6 +11,7 @@ use crate::pricing::{CostBreakdown, PricingTable};
 use chrono::{DateTime, Local, NaiveDate, TimeZone, Timelike};
 use rayon::prelude::*;
 use rustc_hash::FxHashSet;
+use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::io::BufRead;
@@ -73,7 +75,7 @@ const LOG_RECORD: LogJson = Object(&[
     ),
 ]);
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RawCodexTokenEvent {
     pub response_id: OptKey128,
     pub ts_ms: i64,
@@ -89,21 +91,21 @@ pub struct RawCodexTokenEvent {
     pub e2e_ms: Option<u64>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RawCodexPrompt {
     pub ts_sec: i64,
     pub project: Arc<str>,
     pub entry: Arc<str>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RawCodexTool {
     pub ts_sec: Option<i64>,
     pub project: Arc<str>,
     pub name: Arc<str>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ParsedCodexFile {
     pub sig: FileSig,
     pub sid: String,
@@ -655,8 +657,8 @@ fn list_session_files(codex_root: &Path) -> Option<Vec<PathBuf>> {
     Some(by_sid.into_values().map(|(_, _, p)| p).collect())
 }
 
-pub fn sync_and_aggregate(
-    cache: &mut HashMap<PathBuf, ParsedCodexFile>,
+pub(super) fn sync_and_aggregate(
+    cache: &mut FileCache<FileSig, ParsedCodexFile>,
     home: &Path,
     pricing: &PricingTable,
     today: NaiveDate,
@@ -670,15 +672,13 @@ pub fn sync_and_aggregate(
     };
     candidates.sort();
 
-    let prev_len = cache.len();
-    let live_set: HashSet<PathBuf> = candidates.iter().cloned().collect();
-    cache.retain(|k, _| live_set.contains(k));
-    let removed_any = cache.len() != prev_len;
+    let live_set: HashSet<&Path> = candidates.iter().map(PathBuf::as_path).collect();
+    let removed_any = cache.retain(|path| live_set.contains(path));
 
     let mut to_parse: Vec<(PathBuf, FileSig)> = Vec::new();
     for p in &candidates {
         let Some(sig) = file_sig(p) else { continue };
-        if cache.get(p).is_none_or(|e| e.sig != sig) {
+        if cache.current_metadata(p) != Some(&sig) {
             to_parse.push((p.clone(), sig));
         }
     }
@@ -697,7 +697,7 @@ pub fn sync_and_aggregate(
             .collect();
         for (p, item) in parsed {
             if let Some(f) = item {
-                cache.insert(p, f);
+                cache.insert(p, f.sig.clone(), f);
             }
         }
     }
@@ -730,7 +730,8 @@ pub fn sync_and_aggregate(
     // 按日运行事件：(自动审查, 上下文压缩, 回合中止, 长上下文)
     let mut events_map: BTreeMap<NaiveDate, (u64, u64, u64, u64)> = BTreeMap::new();
     let mut session_days: HashSet<(NaiveDate, String)> = HashSet::new();
-    let mut activity: Vec<(i64, String, String)> = Vec::new();
+    let mut activity: Vec<(i64, Arc<str>, Arc<str>)> = Vec::new();
+    let mut clock = LocalClock::default();
 
     struct SessAcc {
         id: String,
@@ -751,7 +752,9 @@ pub fn sync_and_aggregate(
     let mut sessions: HashMap<String, SessAcc> = HashMap::new();
 
     for p in &candidates {
-        let Some(file) = cache.get(p) else { continue };
+        let Some(file) = cache.get(p).ok()? else {
+            continue;
+        };
         let sid = file.sid.clone();
         // 自动安全审查（guardian_review）为 OpenAI 免费后台子线程，仅统计触发次数，不计入用量、会话与流水
         if file.is_auto_review {
@@ -759,8 +762,8 @@ pub fn sync_and_aggregate(
                 if !seen_token_keys.insert(token_dedup_key(&sid, ev)) {
                     continue;
                 }
-                if let Some(dt) = Local.timestamp_millis_opt(ev.ts_ms).single() {
-                    events_map.entry(dt.date_naive()).or_insert((0, 0, 0, 0)).0 += 1;
+                if let Some(dt) = clock.local(ev.ts_ms) {
+                    events_map.entry(dt.date()).or_insert((0, 0, 0, 0)).0 += 1;
                 }
             }
             continue;
@@ -793,24 +796,26 @@ pub fn sync_and_aggregate(
             sess.title = file.title.clone();
         }
 
+        let session: Arc<str> = sid.as_str().into();
+        let title: Arc<str> = fallback_session_title(&sess.title, &sid).into();
         for &(s, ref proj) in &file.activities {
-            activity.push((s, proj.to_string(), sid.clone()));
+            activity.push((s, Arc::clone(proj), Arc::clone(&session)));
         }
         for &s in &file.compactions {
-            if let Some(dt) = Local.timestamp_opt(s, 0).single() {
-                events_map.entry(dt.date_naive()).or_insert((0, 0, 0, 0)).1 += 1;
+            if let Some(dt) = clock.local(s * 1000) {
+                events_map.entry(dt.date()).or_insert((0, 0, 0, 0)).1 += 1;
             }
         }
         for &s in &file.aborts {
-            if let Some(dt) = Local.timestamp_opt(s, 0).single() {
-                events_map.entry(dt.date_naive()).or_insert((0, 0, 0, 0)).2 += 1;
+            if let Some(dt) = clock.local(s * 1000) {
+                events_map.entry(dt.date()).or_insert((0, 0, 0, 0)).2 += 1;
             }
         }
         for t in &file.tools {
             sess.tools += 1;
             if let Some(s) = t.ts_sec {
-                if let Some(dt) = Local.timestamp_opt(s, 0).single() {
-                    let day = dt.date_naive();
+                if let Some(dt) = clock.local(s * 1000) {
+                    let day = dt.date();
                     *tools_map
                         .entry((day, t.project.to_string(), t.name.to_string()))
                         .or_insert(0) += 1;
@@ -818,8 +823,8 @@ pub fn sync_and_aggregate(
             }
         }
         for pr in &file.prompts {
-            if let Some(dt) = Local.timestamp_opt(pr.ts_sec, 0).single() {
-                let day = dt.date_naive();
+            if let Some(dt) = clock.local(pr.ts_sec * 1000) {
+                let day = dt.date();
                 session_days.insert((day, sid.clone()));
                 *prompts_map
                     .entry((day, dt.hour(), pr.project.to_string(), pr.entry.to_string()))
@@ -832,18 +837,18 @@ pub fn sync_and_aggregate(
             if !seen_token_keys.insert(token_dedup_key(&sid, ev)) {
                 continue;
             }
-            let Some(dt) = Local.timestamp_millis_opt(ev.ts_ms).single() else {
+            let Some(dt) = clock.local(ev.ts_ms) else {
                 continue;
             };
-            let day = dt.date_naive();
+            let day = dt.date();
             if &*ev.model == "codex-auto-review" {
                 events_map.entry(day).or_insert((0, 0, 0, 0)).0 += 1;
                 continue;
             }
             activity.push((
                 ev.ts_ms.div_euclid(1000),
-                ev.project.to_string(),
-                sid.clone(),
+                Arc::clone(&ev.project),
+                Arc::clone(&session),
             ));
             session_days.insert((day, sid.clone()));
 
@@ -908,9 +913,9 @@ pub fn sync_and_aggregate(
             summary_builder.push(UnifiedEvent {
                 platform: "codex",
                 requests: 1,
-                session: sid.as_str().into(),
+                session: Arc::clone(&session),
                 project: Arc::clone(&ev.project),
-                session_title: fallback_session_title(&sess.title, &sid).into(),
+                session_title: Arc::clone(&title),
                 ts_ms: ev.ts_ms,
                 date: day,
                 model: Arc::clone(&ev.model),
@@ -932,6 +937,7 @@ pub fn sync_and_aggregate(
     }
 
     let active_stats = compute_active_minutes(&mut activity);
+    drop(activity);
     let mut valid_sessions: Vec<SessAcc> = sessions
         .into_values()
         .filter(|s| s.start_ts.is_some() && (s.requests > 0 || s.prompts > 0))
@@ -964,7 +970,7 @@ pub fn sync_and_aggregate(
         proj_score.entry(proj.clone()).or_insert(0);
     }
     for (_, _, proj) in active_stats.by_slot.keys() {
-        proj_score.entry(proj.clone()).or_insert(0);
+        proj_score.entry(proj.to_string()).or_insert(0);
     }
     for (_, proj, _) in tools_map.keys() {
         proj_score.entry(proj.clone()).or_insert(0);
@@ -1052,7 +1058,7 @@ pub fn sync_and_aggregate(
             Some((
                 day_offset(first_day, d),
                 hr,
-                *proj_i.get(&proj)?,
+                *proj_i.get(proj.as_ref())?,
                 round2(mins),
             ))
         })
@@ -1099,7 +1105,7 @@ pub fn sync_and_aggregate(
                 minute: dt.minute(),
                 entry_idx: entry_i[&s.entry],
                 prompts: s.prompts,
-                active_min: round1(*active_stats.by_session.get(&s.id).unwrap_or(&0.0)),
+                active_min: round1(*active_stats.by_session.get(s.id.as_str()).unwrap_or(&0.0)),
                 reqs: s.requests,
                 tools: s.tools,
                 r#in: s.inp,
@@ -1137,6 +1143,7 @@ pub fn sync_and_aggregate(
         sessions: session_rows,
     };
 
+    cache.spill_cold(|sig| Some(sig.mtime_ms));
     Some(CodexAggregateResult {
         summary: summary_builder.finish(),
         detail: Arc::new(detail),

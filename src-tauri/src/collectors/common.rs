@@ -1,6 +1,7 @@
 use chrono::{DateTime, FixedOffset, Local, NaiveDate, NaiveDateTime, TimeZone, Timelike};
 use rusqlite::{Connection, OpenFlags};
 use rustc_hash::FxHashMap;
+use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::ffi::c_void;
@@ -24,7 +25,7 @@ pub const MAX_DURATION_MS: u64 = 600_000;
 pub const MAX_TTFT_MS: u64 = 300_000;
 pub const MAX_REASONABLE_TPS: f64 = 2000.0;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FileSig {
     pub mtime_ms: u128,
     pub size: u64,
@@ -477,7 +478,7 @@ pub fn key128(s: &str) -> u128 {
 }
 
 /// 8 字节对齐的 128 位去重键，避免原生 `u128` 的 16 字节对齐在紧凑记录中引入填充空洞
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct Key128([u64; 2]);
 
 impl Key128 {
@@ -495,7 +496,7 @@ impl Key128 {
 }
 
 /// 可选 128 位去重键（16 字节、8 字节对齐，全零表示空），替代占 32 字节的 `Option<u128>`
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 pub struct OptKey128([u64; 2]);
 
 impl OptKey128 {

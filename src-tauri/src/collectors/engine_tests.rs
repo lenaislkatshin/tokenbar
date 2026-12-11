@@ -398,6 +398,19 @@ fn verify_fixture_home_consistency_and_cache_retention() {
     write_minimax(&home);
     write_zcode(&home);
 
+    // 让历史文件进入临时磁盘缓存，后续强制刷新及瞬态失败检查走磁盘读取。
+    let old = SystemTime::now() - Duration::from_secs(8 * 86400);
+    for source in [".claude", ".codex", ".gemini"] {
+        for file in super::common::list_files(&home.join(source), usize::MAX, |_| true).unwrap() {
+            fs::File::options()
+                .write(true)
+                .open(file)
+                .unwrap()
+                .set_modified(old)
+                .unwrap();
+        }
+    }
+
     let mut engine = UsageEngine::with_config(
         home.clone(),
         PricingTable::default_table(),
